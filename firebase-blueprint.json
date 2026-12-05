@@ -152,6 +152,7 @@
         "replyToName": { "type": "string", "maxLength": 60 },
         "replyToPreview": { "type": "string", "maxLength": 120 },
         "readBy": { "type": "array" },
+        "reactions": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -203,6 +204,7 @@
         "replyToName": { "type": "string", "maxLength": 60 },
         "replyToPreview": { "type": "string", "maxLength": 120 },
         "readBy": { "type": "array" },
+        "reactions": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [

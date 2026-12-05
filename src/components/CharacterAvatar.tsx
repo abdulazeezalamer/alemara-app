@@ -20,6 +20,10 @@ const LEGACY_PRESETS: Record<string, string> = {
   'preset:tea': CHAR_IMAGE_BY_KEY['char:dhari'],
 };
 
+/** Image URL for a built-in character / legacy preset key, if any. */
+export const getCharacterImageSrc = (avatarKey: string): string | undefined =>
+  CHAR_IMAGE_BY_KEY[avatarKey] || LEGACY_PRESETS[avatarKey];
+
 interface SvgCharStyle {
   bg: string;
   shirt: string;
@@ -41,7 +45,7 @@ const SVG_STYLES: Record<string, SvgCharStyle> = {
   'svg:7': { bg: '#27201B', shirt: '#3E4C3A', skin: '#E1AF87', hair: '#241A13', keffiyeh: 'none' },
 };
 
-const IllustratedSvgCharacter: React.FC<{ styleKey: string; label: string }> = ({
+export const IllustratedSvgCharacter: React.FC<{ styleKey: string; label: string }> = ({
   styleKey,
   label,
 }) => {

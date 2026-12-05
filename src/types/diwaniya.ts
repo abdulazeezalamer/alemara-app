@@ -329,6 +329,8 @@ export interface ChatMessage {
   replyToName: string;
   replyToPreview: string;
   readBy: string[];
+  /** uid -> emoji reaction */
+  reactions?: Record<string, string>;
   createdAt: Timestamp | null;
 }
 

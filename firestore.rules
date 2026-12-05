@@ -182,7 +182,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'senderUid', 'senderName', 'senderAvatarKey', 'isGuest',
         'type', 'text', 'mediaId', 'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform',
-        'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'createdAt'
+        'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'reactions', 'createdAt'
       ]) &&
       isValidId(data.senderUid) &&
       isValidString(data.senderName, 1, 60) &&
@@ -200,6 +200,7 @@ service cloud.firestore {
       isValidString(data.replyToName, 0, 60) &&
       isValidString(data.replyToPreview, 0, 120) &&
       isValidReadBy(data.readBy, 25) &&
+      (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 40)) &&
       data.createdAt is timestamp;
     }
 
@@ -227,7 +228,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'senderUid', 'senderName', 'type', 'text', 'mediaId',
         'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform', 'replyToId', 'replyToName',
-        'replyToPreview', 'readBy', 'createdAt'
+        'replyToPreview', 'readBy', 'reactions', 'createdAt'
       ]) &&
       isValidId(data.senderUid) &&
       isValidString(data.senderName, 1, 60) &&
@@ -243,7 +244,17 @@ service cloud.firestore {
       isValidString(data.replyToName, 0, 60) &&
       isValidString(data.replyToPreview, 0, 120) &&
       isValidReadBy(data.readBy, 2) &&
+      (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 2)) &&
       data.createdAt is timestamp;
+    }
+
+    // A user may only add, change or remove their own emoji reaction.
+    function isValidReactionChange(newData, oldData) {
+      let after = newData.get('reactions', {});
+      let before = oldData.get('reactions', {});
+      return after.diff(before).affectedKeys().hasOnly([request.auth.uid]) &&
+        (!(request.auth.uid in after) ||
+          after[request.auth.uid] in ['❤️', '😂', '👍', '😮', '😢', '🙏']);
     }
 
     function isValidTypingIndicator(data) {
@@ -490,7 +501,8 @@ service cloud.firestore {
         isValidGroupMessage(incoming()) &&
         incoming().senderUid == existing().senderUid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['readBy']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'reactions']) &&
+        isValidReactionChange(incoming(), existing());
       allow delete: if isValidId(msgId) && (isAdmin() || (isVerifiedUser() && existing().senderUid == request.auth.uid));
     }
 
@@ -529,7 +541,8 @@ service cloud.firestore {
           request.auth.uid in get(/databases/$(database)/documents/privateThreads/$(threadId)).data.participants &&
           incoming().senderUid == existing().senderUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['readBy']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'reactions']) &&
+          isValidReactionChange(incoming(), existing());
         allow delete: if isValidId(threadId) && isValidId(msgId) && (isAdmin() || existing().senderUid == request.auth.uid);
       }
     }
