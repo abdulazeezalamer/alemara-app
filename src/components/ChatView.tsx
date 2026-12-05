@@ -63,7 +63,8 @@ import {
   VALIDATION_LIMITS,
   getStatusMeta,
 } from '../types/diwaniya';
-import { formatTimeArabic } from '../utils/arabicTime';
+import { formatRelativeArabic, formatTimeArabic } from '../utils/arabicTime';
+import { useLockBodyScroll, useViewport } from '../utils/viewport';
 import {
   blobToDataUrl,
   compressImageToDataUrl,
@@ -97,6 +98,8 @@ interface ChatViewProps {
   onMarkRead?: (threadId: string) => void;
   /** "@name " to drop into the composer (from the member menu's منشن). */
   mentionDraft?: { text: string; nonce: number } | null;
+  /** A conversation (not the list) is on screen: App drops its page padding. */
+  onThreadOpenChange?: (open: boolean) => void;
 }
 
 /** Last "open the group" request handled, so a remount doesn't replay an old one. */
@@ -491,8 +494,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   unreadByThread = {},
   onMarkRead,
   mentionDraft = null,
+  onThreadOpenChange,
 }) => {
   const calls = useCalls();
+  const viewport = useViewport();
   const memberMenu = useMemberMenu();
   // The tab opens on the chat list; a direct request (bubble, "سولف معه") opens a chat.
   const [view, setView] = useState<'list' | 'chat'>(() =>
@@ -562,6 +567,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (!activePeer) return null;
     return [currentUid, activePeer.uid].sort().join('_');
   }, [view, isGuest, mode, activePeer, currentUid]);
+
+  // Full-screen conversation: tell App (it drops its padding) and lock page scroll.
+  const threadOpen = !(view === 'list' && !isGuest);
+  useEffect(() => {
+    onThreadOpenChange?.(threadOpen);
+  }, [threadOpen, onThreadOpenChange]);
+  useEffect(() => () => onThreadOpenChange?.(false), [onThreadOpenChange]);
+  useLockBodyScroll(threadOpen);
 
   // Tell the service worker which chat is open (no push for it while focused).
   useEffect(() => {
@@ -720,6 +733,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const feed = messagesEndRef.current?.parentElement;
     feed?.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
   }, [displayedMessages.length, mode, activeThreadId]);
+
+  // Keyboard opening/closing resizes the feed: if we were at the bottom, stay there
+  // so the last message is still visible right above the composer.
+  const stickToBottomRef = useRef(true);
+  useEffect(() => {
+    const feed = messagesEndRef.current?.parentElement;
+    if (!feed || typeof ResizeObserver === 'undefined') return;
+    const onScroll = () => {
+      stickToBottomRef.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+    };
+    let lastH = feed.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const h = feed.clientHeight;
+      if (h !== lastH && stickToBottomRef.current) feed.scrollTop = feed.scrollHeight;
+      lastH = h;
+    });
+    feed.addEventListener('scroll', onScroll, { passive: true });
+    ro.observe(feed);
+    return () => {
+      feed.removeEventListener('scroll', onScroll);
+      ro.disconnect();
+    };
+  }, [activeThreadId, threadOpen]);
 
   // Mark incoming messages as read (throttled per unread message)
   useEffect(() => {
@@ -1685,60 +1721,58 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   /* ---------- Render ---------- */
 
+  // Fresh copy of the peer (presence / lastSeen change while the chat is open).
+  const livePeer = activePeer ? memberByUid.get(activePeer.uid) ?? activePeer : null;
+  const livePeerOnline = livePeer?.presence === 'online';
+  const peerTyping = mode === 'private' && activeTypers.length > 0;
+  const groupOnlineFaces = onlineMembers.filter((m) => m.uid !== currentUid);
+
+  // Full screen between the top and the nav; with the keyboard up, exactly the
+  // visible area (visualViewport) so the composer sits right on the keyboard.
+  const shellStyle: React.CSSProperties = viewport.keyboardOpen
+    ? { top: viewport.offsetTop, height: viewport.height }
+    : { top: 0, bottom: 'var(--app-nav-h)' };
+
   return (
     <div
       dir="rtl"
-      style={CHAT_BACKGROUND}
-      className="chat-shell-h relative flex flex-col overflow-hidden rounded-3xl border border-[#D4AF37]/20 shadow-2xl"
+      style={{ ...CHAT_BACKGROUND, ...shellStyle }}
+      className="fixed inset-x-0 flex flex-col overflow-hidden"
     >
-      {/* Header */}
-      <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-[#D4AF37]/20 bg-[#160D07]/95 px-3 py-2.5 backdrop-blur-md">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+      {/* Header: slim, like Messenger */}
+      <header className="z-20 flex shrink-0 items-center justify-between gap-2 border-b border-[#D4AF37]/20 bg-[#160D07]/95 px-2 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+        <div className="flex h-14 min-w-0 flex-1 items-center gap-2">
           {!isGuest && (
             <button
               type="button"
               onClick={backToList}
               aria-label="رجوع للسوالف"
-              className="-me-1 flex h-9 w-8 items-center justify-center text-[#D4AF37]"
+              className="flex h-10 w-9 shrink-0 items-center justify-center text-[#D4AF37]"
             >
               <ArrowRight weight="duotone" className="h-5 w-5" />
             </button>
           )}
 
-          {inPrivateThread && activePeer ? (
-            <button type="button" onClick={() => memberMenu.open(activePeer)} className="shrink-0 rounded-full" aria-label={activePeer.displayName}>
-            <FaceCircle
-              uid={activePeer.uid}
-              avatarKey={activePeer.avatarKey}
-              name={activePeer.displayName}
-              size={34}
-              offline={!peerOnline}
-            />
+          {inPrivateThread && livePeer ? (
+            <button type="button" onClick={() => memberMenu.open(livePeer)} className="shrink-0 rounded-full" aria-label={livePeer.displayName}>
+              <FaceCircle
+                uid={livePeer.uid}
+                avatarKey={livePeer.avatarKey}
+                name={livePeer.displayName}
+                size={38}
+                offline={!livePeerOnline}
+              />
             </button>
-          ) : mode === 'group' && headerFaces.length > 0 ? (
-            <div className="flex items-center max-[359px]:hidden">
-              {headerFaces.map((m, i) => (
-                <FaceCircle
-                  key={m.uid}
-                  uid={m.uid}
-                  avatarKey={m.avatarKey}
-                  name={m.displayName}
-                  size={34}
-                  className={`${i > 0 ? '-ms-3.5' : ''} ${
-                    i === 2 ? 'max-[419px]:hidden' : ''
-                  } shadow-[0_0_0_2px_#160D07]`}
-                  style={{ zIndex: headerFaces.length - i }}
-                />
-              ))}
-            </div>
+          ) : mode === 'group' ? (
+            <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full border border-[#D4AF37]/35 bg-[#2B1D13]">
+              <UsersThree weight="duotone" color={GOLD} className="h-5 w-5" />
+            </span>
           ) : null}
 
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1">
-              <p className="truncate text-[17px] font-extrabold leading-tight text-[#D4AF37]">
-                {inPrivateThread && activePeer
-                  ? activePeer.displayName
-                  : 'الديوانية'}
+              <p className="truncate text-[16px] font-extrabold leading-tight text-[#D4AF37]">
+                {inPrivateThread && livePeer ? livePeer.displayName : 'الديوانية'}
               </p>
               <button
                 type="button"
@@ -1753,47 +1787,55 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 />
               </button>
             </div>
-            <p className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-[12px] text-[#B9A68A]">
-              {inPrivateThread && activePeer ? (
-                peerOnline ? (
+            <div className="mt-0.5 flex h-[18px] items-center gap-1.5 whitespace-nowrap text-[12px] leading-none text-[#B9A68A]">
+              {inPrivateThread && livePeer ? (
+                peerTyping ? (
+                  <span className="font-bold text-[#3DDC84]">يكتب…</span>
+                ) : livePeerOnline ? (
                   <>
                     {glowDot(true)}
-                    <span>موجود الحين</span>
+                    <span>متصل</span>
                   </>
                 ) : (
-                  <>
-                    <StatusPhosphorIcon
-                      status={activePeer.statusLocation}
-                      className="h-3.5 w-3.5 shrink-0"
-                    />
-                    <span className="truncate">
-                      {getStatusMeta(activePeer.statusLocation).label}
-                    </span>
-                  </>
+                  <span className="truncate">
+                    {livePeer.lastSeen ? `آخر ظهور ${formatRelativeArabic(livePeer.lastSeen)}` : 'مو متصل'}
+                  </span>
                 )
               ) : mode === 'group' ? (
-                <>
-                  {glowDot(onlineMembers.length > 0)}
-                  <span className="truncate">
-                    {onlineMembers.length > 0
-                      ? `${toArabicDigits(onlineMembers.length)} بالمجلس`
-                      : 'ما أحد بالمجلس'}
-                    {' · '}
-                    {membersCountLabel(approvedMembers.length)}
+                groupOnlineFaces.length > 0 ? (
+                  <span className="flex items-center" aria-label={`${toArabicDigits(groupOnlineFaces.length)} متصلين`}>
+                    {groupOnlineFaces.slice(0, 7).map((m, i) => (
+                      <FaceCircle
+                        key={m.uid}
+                        uid={m.uid}
+                        avatarKey={m.avatarKey}
+                        name={m.displayName}
+                        size={18}
+                        className={`${i > 0 ? '-ms-1.5' : ''} shadow-[0_0_0_1.5px_#160D07]`}
+                        style={{ zIndex: 10 - i }}
+                      />
+                    ))}
+                    {groupOnlineFaces.length > 7 && (
+                      <span className="ms-1 text-[11px] font-bold text-[#B9A68A]">
+                        +{toArabicDigits(groupOnlineFaces.length - 7)}
+                      </span>
+                    )}
                   </span>
-                </>
+                ) : (
+                  <span>ما أحد متصل</span>
+                )
               ) : (
                 <span className="truncate">اختر واحد من الربع وسولف معه على جنب</span>
               )}
-            </p>
+            </div>
           </div>
         </div>
 
-        {inPrivateThread && activePeer && calls.enabled && (
+        {inPrivateThread && livePeer && calls.enabled && (
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              onClick={() => calls.startCall(activePeer, 'video')}
+              onClick={() => calls.startCall(livePeer, 'video')}
               aria-label="اتصال فيديو"
               className="flex h-10 w-10 items-center justify-center rounded-full active:bg-white/10"
             >
@@ -1801,7 +1843,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => calls.startCall(activePeer, 'voice')}
+              onClick={() => calls.startCall(livePeer, 'voice')}
               aria-label="اتصال صوتي"
               className="flex h-10 w-10 items-center justify-center rounded-full active:bg-white/10"
             >
@@ -1848,7 +1890,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       ) : (
         <>
           {/* Message Feed */}
-          <div className="flex-1 overflow-y-auto overscroll-contain px-2.5 pb-3 pt-2 sm:px-4">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pb-3 pt-2">
             {visibleMessages.length === 0 && (
               <div className="flex justify-center py-12">
                 <p className="rounded-2xl bg-white/5 px-4 py-2.5 text-center text-[13px] text-[#B9A68A]">

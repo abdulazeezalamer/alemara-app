@@ -286,6 +286,11 @@ select {
 }
 
 /* Chat screens fill the space between the top safe area and the bottom nav. */
+/* Height of the fixed bottom nav (h-14 + pb-safe + 1px border); the chat screen ends above it. */
+:root {
+  --app-nav-h: calc(3.5rem + max(0.5rem, env(safe-area-inset-bottom)) + 1px);
+}
+
 .chat-shell-h {
   height: calc(
     100dvh - max(0.5rem, env(safe-area-inset-top)) - 3.5rem - max(0.5rem, env(safe-area-inset-bottom)) - 0.5rem

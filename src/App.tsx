@@ -53,6 +53,7 @@ import { MemberMenuProvider } from './components/MemberActionSheet';
 import { SheetPortal } from './components/SheetPortal';
 import { CallProvider } from './calls/CallProvider';
 import { StoriesProvider } from './stories/StoriesProvider';
+import { ViewportProvider, useViewportState } from './utils/viewport';
 import {
   refreshPushToken,
   reportOpenView,
@@ -97,6 +98,10 @@ function DiwaniyaAppShell() {
   const [groupMessages, setGroupMessages] = useState<ChatMessage[]>([]);
 
   const [activeTab, setActiveTab] = useState<NavTab>('room');
+  // Keyboard / visible-viewport state, shared with the chat screen.
+  const viewport = useViewportState();
+  // A conversation (not the list) is open: it takes the whole screen above the nav.
+  const [chatThreadOpen, setChatThreadOpen] = useState(false);
   const [privateChatTarget, setPrivateChatTarget] = useState<Member | null>(null);
   const [forceGroupNonce, setForceGroupNonce] = useState(0);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
@@ -627,6 +632,7 @@ function DiwaniyaAppShell() {
       }}
       toast={toast}
     >
+    <ViewportProvider value={viewport}>
     <div dir="rtl" className="min-h-screen diwaniya-wood-surface flex flex-col">
       {activeTab === 'room' ? (
         <DiwaniyaRoom
@@ -667,7 +673,13 @@ function DiwaniyaAppShell() {
           />
         </React.Suspense>
       ) : (
-        <main className="mx-auto w-full max-w-5xl flex-1 px-3 sm:px-6 pt-safe pt-3 pb-24">
+        <main
+          className={
+            activeTab === 'chat' && chatThreadOpen
+              ? 'w-full flex-1'
+              : 'mx-auto w-full max-w-5xl flex-1 px-3 sm:px-6 pt-safe pt-3 pb-24'
+          }
+        >
           {activeTab === 'chat' && (
             <ChatView
               currentUid={user.uid}
@@ -683,6 +695,7 @@ function DiwaniyaAppShell() {
               unreadByThread={chatUnread.byThread}
               onMarkRead={chatUnread.markRead}
               mentionDraft={mentionDraft}
+              onThreadOpenChange={setChatThreadOpen}
             />
           )}
 
@@ -712,7 +725,9 @@ function DiwaniyaAppShell() {
       {/* Fixed Bottom Navigation Bar (6 Tabs) */}
       <nav
         aria-label="التنقل الرئيسي"
-        className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#D4AF37]/25 bg-[#140C07]/88 backdrop-blur-md pb-safe"
+        className={`app-bottom-nav fixed bottom-0 left-0 right-0 z-40 border-t border-[#D4AF37]/25 bg-[#140C07]/88 backdrop-blur-md pb-safe ${
+          viewport.keyboardOpen ? 'hidden' : ''
+        }`}
       >
         <div
           className={`mx-auto grid h-14 max-w-xl items-center px-0.5 ${
@@ -788,6 +803,7 @@ function DiwaniyaAppShell() {
 
       <OfflineIndicator />
     </div>
+    </ViewportProvider>
     </MemberMenuProvider>
     </StoriesProvider>
     </CallProvider>
