@@ -1,0 +1,20 @@
+name = "alemara-push"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+# Event reminders (a day before + 2 hours before) and jamia deadlines.
+[triggers]
+crons = ["*/30 * * * *"]
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0542623972"
+FIRESTORE_DATABASE_ID = "ai-studio-52e8c780-784c-46c7-9c8d-15b0471e994a"
+ALLOWED_ORIGINS = "https://alemara-app.vercel.app"
+BOOTSTRAP_ADMIN_EMAIL = "Stararabss@gmail.com"
+BOOTSTRAP_ADMIN_PHONE = "+9647710777768"
+TZ_OFFSET_MINUTES = "180"
+
+# Secrets (set with `npx wrangler secret put NAME`, never in this file):
+#   FIREBASE_SERVICE_ACCOUNT  – the whole service-account JSON from Firebase
+#   TURN_KEY_ID               – Cloudflare Realtime → TURN key id
+#   TURN_KEY_API_TOKEN        – that TURN key's API token

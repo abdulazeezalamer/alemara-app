@@ -1,0 +1,668 @@
+/**
+ * alemara-push — Cloudflare Worker for الإمارة (free tier is plenty).
+ *
+ *   POST /push   send a push (FCM HTTP v1) to members, honouring each one's notifyPref / mutes
+ *   POST /turn   short-lived Cloudflare TURN credentials for WebRTC calls  → { iceServers }
+ *   cron         event reminders (a day before + two hours before) and jamia deadlines
+ *
+ * Every request needs `Authorization: Bearer <Firebase ID token>`; the Worker verifies it
+ * against Google's public keys and checks the caller's membership in Firestore itself
+ * (with a service account), so nobody outside the family can send or use TURN.
+ */
+
+export interface Env {
+  FIREBASE_PROJECT_ID: string;
+  FIRESTORE_DATABASE_ID: string;
+  ALLOWED_ORIGINS: string;
+  BOOTSTRAP_ADMIN_EMAIL?: string;
+  BOOTSTRAP_ADMIN_PHONE?: string;
+  /** Minutes east of UTC used to read event times typed in the app (Iraq = 180). */
+  TZ_OFFSET_MINUTES?: string;
+  /** Secrets */
+  FIREBASE_SERVICE_ACCOUNT: string;
+  TURN_KEY_ID?: string;
+  TURN_KEY_API_TOKEN?: string;
+}
+
+type PushType = 'message' | 'mention' | 'call' | 'majlis' | 'event' | 'jamia' | 'approval' | 'story' | 'test';
+const PUSH_TYPES: PushType[] = ['message', 'mention', 'call', 'majlis', 'event', 'jamia', 'approval', 'story', 'test'];
+
+interface PushPayload {
+  type: PushType;
+  title: string;
+  body: string;
+  url: string;
+  tag?: string;
+}
+
+/* ============================== HTTP ============================== */
+
+export default {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const origin = req.headers.get('Origin') || '';
+    const cors = corsHeaders(env, origin);
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+    const url = new URL(req.url);
+    try {
+      if (req.method === 'GET' && url.pathname === '/') {
+        return json({ ok: true, service: 'alemara-push' }, 200, cors);
+      }
+      if (req.method !== 'POST') return json({ error: 'method' }, 405, cors);
+      if (origin && !isAllowedOrigin(env, origin)) return json({ error: 'origin' }, 403, cors);
+
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const claims = await verifyIdToken(token, env);
+      if (!claims) return json({ error: 'auth' }, 401, cors);
+
+      if (url.pathname === '/push') return await handlePush(req, env, ctx, claims, cors);
+      if (url.pathname === '/turn') return await handleTurn(env, claims, cors);
+      return json({ error: 'not found' }, 404, cors);
+    } catch (err) {
+      console.error('request failed', err);
+      return json({ error: 'server' }, 500, cors);
+    }
+  },
+
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(runReminders(env).catch((e) => console.error('reminders failed', e)));
+  },
+};
+
+function json(data: unknown, status: number, headers: Record<string, string>) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+function isAllowedOrigin(env: Env, origin: string) {
+  const list = (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return list.includes(origin) || /^http:\/\/localhost(:\d+)?$/.test(origin);
+}
+
+function corsHeaders(env: Env, origin: string): Record<string, string> {
+  const h: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+  if (origin && isAllowedOrigin(env, origin)) h['Access-Control-Allow-Origin'] = origin;
+  return h;
+}
+
+/* ============================== Caller ============================== */
+
+interface Claims {
+  uid: string;
+  email?: string;
+  email_verified?: boolean;
+  phone_number?: string;
+  firebase?: { sign_in_provider?: string };
+}
+
+interface Caller {
+  uid: string;
+  name: string;
+  approved: boolean;
+  pending: boolean;
+  admin: boolean;
+  guest: boolean;
+}
+
+async function loadCaller(env: Env, claims: Claims): Promise<Caller> {
+  const verified = claims.email_verified === true || claims.firebase?.sign_in_provider === 'phone';
+  const [member, adminDoc, guest] = await getDocs(env, [
+    `members/${claims.uid}`,
+    `admins/${claims.uid}`,
+    `guestSessions/${claims.uid}`,
+  ]);
+  const bootstrap =
+    (env.BOOTSTRAP_ADMIN_EMAIL &&
+      claims.email?.toLowerCase() === env.BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
+      claims.email_verified === true) ||
+    (env.BOOTSTRAP_ADMIN_PHONE &&
+      claims.phone_number === env.BOOTSTRAP_ADMIN_PHONE &&
+      claims.firebase?.sign_in_provider === 'phone');
+  const admin = verified && Boolean(bootstrap || adminDoc);
+  const status = member ? String(member.approvalStatus || '') : '';
+  const guestActive =
+    !!guest && Number(guest.seatNumber) >= 1 && Number(guest.expiresAtMs || 0) > Date.now();
+  return {
+    uid: claims.uid,
+    name: String(member?.displayName || guest?.guestName || ''),
+    approved: verified && (admin || status === 'approved'),
+    pending: verified && status === 'pending',
+    admin,
+    guest: verified && guestActive,
+  };
+}
+
+/* ============================== /turn ============================== */
+
+let turnCache: { at: number; servers: unknown[] } | null = null;
+
+async function handleTurn(env: Env, claims: Claims, cors: Record<string, string>) {
+  const caller = await loadCaller(env, claims);
+  if (!caller.approved) return json({ error: 'not a member' }, 403, cors);
+  const stun = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return json({ iceServers: stun }, 200, cors);
+  // Credentials live 24h; hand out the same set for 30 minutes to save API calls.
+  if (!turnCache || Date.now() - turnCache.at > 30 * 60 * 1000) {
+    const res = await fetch(
+      `https://rtc.live.cloudflare.com/v1/turn/keys/${env.TURN_KEY_ID}/credentials/generate-ice-servers`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttl: 86400 }),
+      }
+    );
+    if (!res.ok) {
+      console.error('turn api', res.status, await res.text());
+      return json({ iceServers: stun }, 200, cors);
+    }
+    const data = (await res.json()) as { iceServers?: unknown };
+    const list = (Array.isArray(data.iceServers) ? data.iceServers : data.iceServers ? [data.iceServers] : []) as {
+      urls: string | string[];
+      username?: string;
+      credential?: string;
+    }[];
+    // Port 53 URLs are blocked by some browsers; drop them (Cloudflare's own advice).
+    const cleaned = list
+      .map((s) => ({
+        ...s,
+        urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => !/:53(\?|$)/.test(u)),
+      }))
+      .filter((s) => s.urls.length > 0);
+    turnCache = { at: Date.now(), servers: cleaned };
+  }
+  return json({ iceServers: turnCache.servers }, 200, cors);
+}
+
+/* ============================== /push ============================== */
+
+async function handlePush(
+  req: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  claims: Claims,
+  cors: Record<string, string>
+) {
+  const raw = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!raw || !PUSH_TYPES.includes(raw.type as PushType)) return json({ error: 'bad type' }, 400, cors);
+  const payload: PushPayload = {
+    type: raw.type as PushType,
+    title: clip(raw.title, 80) || 'الإمارة',
+    body: clip(raw.body, 180),
+    url: typeof raw.url === 'string' && raw.url.startsWith('/') && !raw.url.startsWith('//') ? raw.url.slice(0, 200) : '/',
+    tag: clip(raw.tag, 64) || undefined,
+  };
+  const targets = uidList(raw.targets, 30);
+  const exclude = new Set(uidList(raw.exclude, 60));
+  const caller = await loadCaller(env, claims);
+
+  let recipients: string[];
+  if (payload.type === 'test') {
+    recipients = [caller.uid];
+  } else if (payload.type === 'approval' && caller.pending) {
+    // Someone at the door: tell the admins.
+    recipients = await listAdmins(env);
+  } else if (payload.type === 'approval') {
+    if (!caller.admin || !targets) return json({ error: 'forbidden' }, 403, cors);
+    recipients = targets;
+  } else if (caller.approved || (caller.guest && payload.type === 'message' && !targets)) {
+    const approved = await listApprovedMembers(env);
+    recipients = targets ? targets.filter((u) => approved.has(u)) : [...approved.keys()];
+  } else {
+    return json({ error: 'forbidden' }, 403, cors);
+  }
+
+  recipients = [...new Set(recipients)].filter((u) => !exclude.has(u));
+  if (payload.type !== 'test') recipients = recipients.filter((u) => u !== caller.uid);
+  if (recipients.length === 0) return json({ sent: 0 }, 200, cors);
+
+  const isGroupBroadcast = !targets;
+  const work = sendToUsers(env, recipients, payload, { senderUid: caller.uid, isGroupBroadcast });
+  ctx.waitUntil(work.catch((e) => console.error('send failed', e)));
+  return json({ queued: recipients.length }, 202, cors);
+}
+
+/** Who wants which push. Defaults to "all". */
+function wants(pref: string, type: PushType): boolean {
+  if (type === 'test') return true;
+  switch (pref) {
+    case 'none':
+      return false;
+    case 'mentions':
+      return type === 'mention' || type === 'call' || type === 'approval';
+    case 'important':
+      return type === 'call' || type === 'event' || type === 'jamia' || type === 'approval';
+    default:
+      return true;
+  }
+}
+
+async function sendToUsers(
+  env: Env,
+  uids: string[],
+  payload: PushPayload,
+  opts: { senderUid: string | null; isGroupBroadcast: boolean }
+): Promise<number> {
+  const users = await getDocs(env, uids.map((u) => `users/${u}`));
+  const jobs: Promise<void>[] = [];
+  let sent = 0;
+  users.forEach((u, i) => {
+    if (!u) return;
+    const uid = uids[i];
+    const pref = String(u.notifyPref || 'all');
+    if (!wants(pref, payload.type)) return;
+    // Muted members: their group messages and stories stay quiet for me.
+    const muted = Array.isArray(u.mutedUids) ? (u.mutedUids as string[]) : [];
+    if (
+      opts.senderUid &&
+      muted.includes(opts.senderUid) &&
+      ((payload.type === 'message' && opts.isGroupBroadcast) || payload.type === 'story' || payload.type === 'majlis')
+    ) {
+      return;
+    }
+    const tokens = Array.isArray(u.fcmTokens) ? (u.fcmTokens as string[]).filter((t) => typeof t === 'string') : [];
+    for (const token of tokens) {
+      sent += 1;
+      jobs.push(
+        sendFcm(env, token, payload).then(async (gone) => {
+          if (gone) await removeToken(env, uid, token);
+        })
+      );
+    }
+  });
+  await Promise.allSettled(jobs);
+  return sent;
+}
+
+/** Returns true when the token is dead and should be removed. */
+async function sendFcm(env: Env, token: string, p: PushPayload): Promise<boolean> {
+  const access = await googleAccessToken(env);
+  const res = await fetch(`https://fcm.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/messages:send`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: {
+        token,
+        // Data-only: the app's service worker (push-sw.js) builds the notification.
+        data: {
+          type: p.type,
+          title: p.title,
+          body: p.body,
+          url: p.url,
+          tag: p.tag || '',
+          icon: '/pwa-192x192.png',
+        },
+        webpush: {
+          headers: {
+            Urgency: p.type === 'call' ? 'high' : 'normal',
+            TTL: p.type === 'call' ? '45' : String(24 * 3600),
+          },
+        },
+      },
+    }),
+  });
+  if (res.ok) return false;
+  const text = await res.text();
+  const dead = res.status === 404 || /UNREGISTERED|registration-token-not-registered|INVALID_ARGUMENT/.test(text);
+  if (!dead) console.error('fcm', res.status, text.slice(0, 300));
+  return dead;
+}
+
+/* ============================== Reminders (cron) ============================== */
+
+async function runReminders(env: Env) {
+  const state = (await getDoc(env, 'pushState/reminders')) || {};
+  const sent: Record<string, number> = (state.sent as Record<string, number>) || {};
+  const now = Date.now();
+  const offsetMin = Number(env.TZ_OFFSET_MINUTES || '180');
+  const approved = await listApprovedMembers(env);
+  const everyone = [...approved.keys()];
+  let changed = false;
+
+  // Events: a day before, and two hours before.
+  const events = await runQuery(env, { from: [{ collectionId: 'events' }], limit: 50 });
+  for (const ev of events) {
+    const when = parseLocalIso(String(ev.data.dateTimeIso || ''), offsetMin);
+    if (!when || when < now) continue;
+    const left = when - now;
+    const title = String(ev.data.title || 'مناسبة');
+    const place = String(ev.data.place || '');
+    const dayKey = `ev:${ev.id}:day`;
+    const soonKey = `ev:${ev.id}:soon`;
+    if (left <= 2 * 3600e3 && !sent[soonKey]) {
+      sent[soonKey] = now;
+      sent[dayKey] = sent[dayKey] || now;
+      changed = true;
+      await sendToUsers(env, everyone, {
+        type: 'event',
+        title: `${title} بعد شوي ⏰`,
+        body: place ? `في ${place}، لا تتأخر` : 'لا تتأخر',
+        url: '/?tab=events',
+        tag: `event-${ev.id}`,
+      }, { senderUid: null, isGroupBroadcast: false });
+    } else if (left <= 24 * 3600e3 && left > 3 * 3600e3 && !sent[dayKey]) {
+      sent[dayKey] = now;
+      changed = true;
+      await sendToUsers(env, everyone, {
+        type: 'event',
+        title: `تذكير: ${title} بكرة`,
+        body: place ? `في ${place}، نشوفك هناك` : 'نشوفك هناك',
+        url: '/?tab=events',
+        tag: `event-${ev.id}`,
+      }, { senderUid: null, isGroupBroadcast: false });
+    }
+  }
+
+  // Jamia: deadline within a day → remind whoever hasn't paid yet.
+  const cols = await runQuery(env, {
+    from: [{ collectionId: 'collections' }],
+    where: { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: 'open' } } },
+    limit: 25,
+  });
+  for (const c of cols) {
+    const deadline = parseLocalIso(String(c.data.deadlineIso || ''), offsetMin, true);
+    if (!deadline) continue;
+    const left = deadline - now;
+    const key = `jm:${c.id}:due`;
+    if (left > 0 && left <= 24 * 3600e3 && !sent[key]) {
+      sent[key] = now;
+      changed = true;
+      const contribs = await runQuery(env, { from: [{ collectionId: 'contributions' }], limit: 100 }, `collections/${c.id}`);
+      const paid = new Set(contribs.filter((x) => x.data.paid === true).map((x) => x.id));
+      const unpaid = everyone.filter((u) => !paid.has(u));
+      if (unpaid.length > 0) {
+        await sendToUsers(env, unpaid, {
+          type: 'jamia',
+          title: `باقي يوم على «${String(c.data.title || 'الجمعية')}» 💰`,
+          body: 'لا تنسى تدفع حصتك وتأشّر عليها بالتطبيق',
+          url: '/?tab=jamia',
+          tag: `jamia-${c.id}`,
+        }, { senderUid: null, isGroupBroadcast: false });
+      }
+    }
+  }
+
+  // Forget keys older than a week.
+  for (const [k, at] of Object.entries(sent)) {
+    if (now - at > 7 * 24 * 3600e3) {
+      delete sent[k];
+      changed = true;
+    }
+  }
+  if (changed) await setDocFields(env, 'pushState/reminders', { sent: toValue(sent) });
+}
+
+/** "2026-12-05T20:00" typed in the app (local time) → epoch ms. */
+function parseLocalIso(iso: string, offsetMin: number, endOfDay = false): number | null {
+  if (!iso) return null;
+  if (/[zZ]|[+-]\d\d:?\d\d$/.test(iso)) {
+    const t = Date.parse(iso);
+    return Number.isNaN(t) ? null : t;
+  }
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+  if (!m) return null;
+  const [, y, mo, d, h, mi] = m;
+  const hours = h ? Number(h) : endOfDay ? 23 : 0;
+  const mins = mi ? Number(mi) : endOfDay ? 59 : 0;
+  return Date.UTC(Number(y), Number(mo) - 1, Number(d), hours, mins) - offsetMin * 60_000;
+}
+
+/* ============================== Firestore REST ============================== */
+
+type Fields = Record<string, unknown>;
+
+const docsBase = (env: Env) =>
+  `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/${encodeURIComponent(
+    env.FIRESTORE_DATABASE_ID || '(default)'
+  )}/documents`;
+const docName = (env: Env, path: string) =>
+  `projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID || '(default)'}/documents/${path}`;
+
+async function fsFetch(env: Env, url: string, init?: RequestInit) {
+  const access = await googleAccessToken(env);
+  return fetch(url, {
+    ...init,
+    headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json', ...(init?.headers || {}) },
+  });
+}
+
+async function getDoc(env: Env, path: string): Promise<Fields | null> {
+  const res = await fsFetch(env, `${docsBase(env)}/${path}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`firestore get ${path}: ${res.status}`);
+  const d = (await res.json()) as { fields?: Record<string, FsValue> };
+  return decodeFields(d.fields || {});
+}
+
+async function getDocs(env: Env, paths: string[]): Promise<(Fields | null)[]> {
+  if (paths.length === 0) return [];
+  const names = paths.map((p) => docName(env, p));
+  const res = await fsFetch(env, `${docsBase(env)}:batchGet`, {
+    method: 'POST',
+    body: JSON.stringify({ documents: names }),
+  });
+  if (!res.ok) throw new Error(`firestore batchGet: ${res.status} ${await res.text()}`);
+  const rows = (await res.json()) as { found?: { name: string; fields?: Record<string, FsValue> }; missing?: string }[];
+  const byName = new Map<string, Fields>();
+  rows.forEach((r) => {
+    if (r.found) byName.set(r.found.name, decodeFields(r.found.fields || {}));
+  });
+  return names.map((n) => byName.get(n) || null);
+}
+
+async function runQuery(
+  env: Env,
+  structuredQuery: Record<string, unknown>,
+  parentPath = ''
+): Promise<{ id: string; data: Fields }[]> {
+  const url = parentPath ? `${docsBase(env)}/${parentPath}:runQuery` : `${docsBase(env)}:runQuery`;
+  const res = await fsFetch(env, url, { method: 'POST', body: JSON.stringify({ structuredQuery }) });
+  if (!res.ok) throw new Error(`firestore runQuery: ${res.status} ${await res.text()}`);
+  const rows = (await res.json()) as { document?: { name: string; fields?: Record<string, FsValue> } }[];
+  return rows
+    .filter((r) => r.document)
+    .map((r) => ({
+      id: r.document!.name.split('/').pop() as string,
+      data: decodeFields(r.document!.fields || {}),
+    }));
+}
+
+async function listApprovedMembers(env: Env): Promise<Map<string, Fields>> {
+  const rows = await runQuery(env, {
+    from: [{ collectionId: 'members' }],
+    where: { fieldFilter: { field: { fieldPath: 'approvalStatus' }, op: 'EQUAL', value: { stringValue: 'approved' } } },
+    limit: 100,
+  });
+  return new Map(rows.map((r) => [r.id, r.data]));
+}
+
+async function listAdmins(env: Env): Promise<string[]> {
+  const rows = await runQuery(env, { from: [{ collectionId: 'admins' }], limit: 20 });
+  return rows.map((r) => r.id);
+}
+
+async function removeToken(env: Env, uid: string, token: string) {
+  await fsFetch(env, `${docsBase(env)}:commit`, {
+    method: 'POST',
+    body: JSON.stringify({
+      writes: [
+        {
+          transform: {
+            document: docName(env, `users/${uid}`),
+            fieldTransforms: [{ fieldPath: 'fcmTokens', removeAllFromArray: { values: [{ stringValue: token }] } }],
+          },
+        },
+      ],
+    }),
+  }).catch(() => {});
+}
+
+async function setDocFields(env: Env, path: string, fields: Record<string, FsValue>) {
+  const mask = Object.keys(fields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+  const res = await fsFetch(env, `${docsBase(env)}/${path}?${mask}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ fields }),
+  });
+  if (!res.ok) console.error('firestore patch', path, res.status, await res.text());
+}
+
+type FsValue = Record<string, unknown>;
+
+function decodeValue(v: FsValue): unknown {
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return Date.parse(String(v.timestampValue));
+  if ('arrayValue' in v) return ((v.arrayValue as { values?: FsValue[] }).values || []).map(decodeValue);
+  if ('mapValue' in v) return decodeFields((v.mapValue as { fields?: Record<string, FsValue> }).fields || {});
+  return undefined;
+}
+
+function decodeFields(f: Record<string, FsValue>): Fields {
+  const out: Fields = {};
+  for (const [k, v] of Object.entries(f)) out[k] = decodeValue(v);
+  return out;
+}
+
+function toValue(v: unknown): FsValue {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === 'string') return { stringValue: v };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(toValue) } };
+  const fields: Record<string, FsValue> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) fields[k] = toValue(x);
+  return { mapValue: { fields } };
+}
+
+/* ============================== Google auth ============================== */
+
+let accessCache: { token: string; exp: number } | null = null;
+
+async function googleAccessToken(env: Env): Promise<string> {
+  if (accessCache && accessCache.exp - 60_000 > Date.now()) return accessCache.token;
+  const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT) as { client_email: string; private_key: string; token_uri?: string };
+  const now = Math.floor(Date.now() / 1000);
+  const tokenUri = sa.token_uri || 'https://oauth2.googleapis.com/token';
+  const jwt = await signJwt(
+    {
+      iss: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging',
+      aud: tokenUri,
+      iat: now,
+      exp: now + 3600,
+    },
+    sa.private_key
+  );
+  const res = await fetch(tokenUri, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${jwt}`,
+  });
+  if (!res.ok) throw new Error(`google token: ${res.status} ${await res.text()}`);
+  const data = (await res.json()) as { access_token: string; expires_in: number };
+  accessCache = { token: data.access_token, exp: Date.now() + data.expires_in * 1000 };
+  return data.access_token;
+}
+
+async function signJwt(payload: Record<string, unknown>, pem: string): Promise<string> {
+  const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const body = b64url(JSON.stringify(payload));
+  const der = pemToDer(pem);
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(`${header}.${body}`));
+  return `${header}.${body}.${b64urlBytes(new Uint8Array(sig))}`;
+}
+
+function pemToDer(pem: string): ArrayBuffer {
+  const b64 = pem.replace(/-----[^-]+-----/g, '').replace(/\\n/g, '').replace(/\s+/g, '');
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+
+/* ============================== Firebase ID token ============================== */
+
+let jwksCache: { keys: Record<string, JsonWebKey>; exp: number } | null = null;
+
+async function getJwks(): Promise<Record<string, JsonWebKey>> {
+  if (jwksCache && jwksCache.exp > Date.now()) return jwksCache.keys;
+  const res = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+  if (!res.ok) throw new Error(`jwks ${res.status}`);
+  const data = (await res.json()) as { keys: (JsonWebKey & { kid: string })[] };
+  const maxAge = Number((res.headers.get('Cache-Control') || '').match(/max-age=(\d+)/)?.[1] || 3600);
+  const keys: Record<string, JsonWebKey> = {};
+  data.keys.forEach((k) => (keys[k.kid] = k));
+  jwksCache = { keys, exp: Date.now() + maxAge * 1000 };
+  return keys;
+}
+
+async function verifyIdToken(token: string, env: Env): Promise<Claims | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[0]))) as { alg: string; kid: string };
+    const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[1]))) as Record<string, unknown>;
+    if (header.alg !== 'RS256') return null;
+    const now = Math.floor(Date.now() / 1000);
+    const project = env.FIREBASE_PROJECT_ID;
+    if (payload.aud !== project) return null;
+    if (payload.iss !== `https://securetoken.google.com/${project}`) return null;
+    if (typeof payload.exp !== 'number' || payload.exp < now - 30) return null;
+    if (typeof payload.iat !== 'number' || payload.iat > now + 300) return null;
+    if (typeof payload.sub !== 'string' || !payload.sub) return null;
+    let keys = await getJwks();
+    if (!keys[header.kid]) {
+      jwksCache = null;
+      keys = await getJwks();
+    }
+    const jwk = keys[header.kid];
+    if (!jwk) return null;
+    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+    const ok = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      key,
+      b64urlDecode(parts[2]),
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
+    );
+    if (!ok) return null;
+    return { ...(payload as object), uid: payload.sub } as Claims;
+  } catch {
+    return null;
+  }
+}
+
+/* ============================== utils ============================== */
+
+function clip(v: unknown, max: number): string {
+  return typeof v === 'string' ? v.trim().slice(0, max) : '';
+}
+
+function uidList(v: unknown, max: number): string[] | null {
+  if (!Array.isArray(v)) return null;
+  return v.filter((x): x is string => typeof x === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(x)).slice(0, max);
+}
+
+function b64url(s: string) {
+  return b64urlBytes(new TextEncoder().encode(s));
+}
+function b64urlBytes(bytes: Uint8Array) {
+  let bin = '';
+  bytes.forEach((b) => (bin += String.fromCharCode(b)));
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function b64urlDecode(s: string): Uint8Array<ArrayBuffer> {
+  const b64 = s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4);
+  const bin = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
