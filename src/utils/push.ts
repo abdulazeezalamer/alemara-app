@@ -28,7 +28,20 @@ export const NOTIFY_PREF_OPTIONS: { value: NotifyPref; label: string }[] = [
   { value: 'none', label: 'لا شي' },
 ];
 
-const PUSH_ENDPOINT = (import.meta.env.VITE_PUSH_ENDPOINT as string | undefined)?.trim();
+/** Accepts the Worker's bare URL too: "https://x.workers.dev" → "https://x.workers.dev/{path}". */
+function workerUrl(raw: string | undefined, path: string): string {
+  const v = (raw || '').trim();
+  if (!v) return '';
+  try {
+    const u = new URL(v);
+    if (u.pathname === '/' || u.pathname === '') u.pathname = `/${path}`;
+    return u.toString();
+  } catch {
+    return v;
+  }
+}
+
+const PUSH_ENDPOINT = workerUrl(import.meta.env.VITE_PUSH_ENDPOINT as string | undefined, 'push');
 const VAPID_KEY = (import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined)?.trim();
 const TOKEN_KEY = 'alemara:fcmToken';
 
@@ -66,6 +79,54 @@ export function sendPush(payload: {
       // Push is best effort.
     }
   })();
+}
+
+/* ---------- System check (فحص النظام) ---------- */
+
+export const PUSH_ENDPOINT_VALUE = PUSH_ENDPOINT || '';
+export const VAPID_KEY_PRESENT = Boolean(VAPID_KEY);
+export const savedFcmToken = (): string | null => localStorage.getItem(TOKEN_KEY);
+
+/** Test push that waits for the Worker's answer (status + body). */
+export async function sendTestPushDebug(): Promise<{ status: number; body: string }> {
+  if (!PUSH_ENDPOINT) return { status: -1, body: 'VITE_PUSH_ENDPOINT مو موجود' };
+  const user = auth.currentUser;
+  if (!user) return { status: -1, body: 'مو مسجل دخول' };
+  try {
+    const token = await user.getIdToken();
+    const res = await fetch(PUSH_ENDPOINT, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'test',
+        title: 'الإمارة',
+        body: 'إشعار تجربة من فحص النظام 👌',
+        url: '/',
+        targets: [user.uid],
+        tag: 'test',
+      }),
+    });
+    return { status: res.status, body: (await res.text()).slice(0, 600) };
+  } catch (err) {
+    return { status: 0, body: `ما وصل الطلب (CORS أو الشبكة): ${String((err as Error)?.message || err)}` };
+  }
+}
+
+/** Fresh FCM getToken, reporting the exact error instead of swallowing it. */
+export async function debugFcmToken(): Promise<{ token: string | null; error: string | null }> {
+  if (!pushSupported()) return { token: null, error: 'المتصفح ما يدعم Push' };
+  if (!VAPID_KEY) return { token: null, error: 'VITE_FIREBASE_VAPID_KEY مو موجود' };
+  if (Notification.permission !== 'granted') return { token: null, error: `الإذن ${Notification.permission}` };
+  try {
+    const t = await Promise.race([
+      getFcmToken(),
+      new Promise<never>((_, rej) => window.setTimeout(() => rej(new Error('انتهى الوقت (١٠ ثواني)')), 10_000)),
+    ]);
+    return { token: t, error: t ? null : 'getToken رجّع فاضي' };
+  } catch (err) {
+    const e = err as { code?: string; message?: string };
+    return { token: null, error: `${e.code ? e.code + ': ' : ''}${String(e.message || err).slice(0, 300)}` };
+  }
 }
 
 /* ---------- Environment checks ---------- */

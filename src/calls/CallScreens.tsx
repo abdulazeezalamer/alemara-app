@@ -12,7 +12,7 @@ import {
 } from '@phosphor-icons/react';
 import { FaceCircle } from '../components/FaceCircle';
 import { SheetPortal } from '../components/SheetPortal';
-import type { ActiveCall } from './CallProvider';
+import type { ActiveCall, CallNetInfo } from './CallProvider';
 import { formatCallDuration } from './CallProvider';
 
 const FONT: React.CSSProperties = { fontFamily: "'Tajawal', 'Cairo', sans-serif" };
@@ -133,13 +133,14 @@ export const InCallScreen: React.FC<{
   call: ActiveCall;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
+  net: CallNetInfo;
   muted: boolean;
   cameraOff: boolean;
   onToggleMute: () => void;
   onToggleCamera: () => void;
   onFlipCamera: () => void;
   onEnd: () => void;
-}> = ({ call, localStream, remoteStream, muted, cameraOff, onToggleMute, onToggleCamera, onFlipCamera, onEnd }) => {
+}> = ({ call, localStream, remoteStream, net, muted, cameraOff, onToggleMute, onToggleCamera, onFlipCamera, onEnd }) => {
   const isVideo = call.type === 'video';
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -212,6 +213,20 @@ export const InCallScreen: React.FC<{
           ? 'يتصل…'
           : formatCallDuration((now - (call.connectedAt || now)) / 1000);
 
+  // Small diagnostics line: ICE / connection state, then the route once connected.
+  const netLine =
+    call.phase === 'ended' || call.phase === 'incoming'
+      ? ''
+      : call.phase === 'active'
+        ? net.route === 'relay'
+          ? 'المسار: relay (عبر TURN)'
+          : net.route === 'direct'
+            ? 'المسار: مباشر'
+            : ''
+        : net.ice || net.conn
+          ? `ice: ${net.ice || '—'} · conn: ${net.conn || '—'}`
+          : '';
+
   const hasRemoteVideo = isVideo && Boolean(remoteStream?.getVideoTracks().some((t) => t.readyState === 'live'));
 
   return (
@@ -245,6 +260,11 @@ export const InCallScreen: React.FC<{
           />
           <h2 className="mt-4 font-display text-[26px] font-extrabold text-[#F7EFE4]">{call.peerName}</h2>
           <p className="mt-1 text-[16px] font-bold tabular-nums text-[#D4AF37]">{status}</p>
+          {netLine && (
+            <p dir="ltr" className="mt-1 font-mono text-[10.5px] text-[#B9A590]/80">
+              {netLine}
+            </p>
+          )}
         </div>
 
         {/* Compact top bar over video */}

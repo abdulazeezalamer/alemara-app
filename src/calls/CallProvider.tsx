@@ -66,6 +66,36 @@ export interface MajlisParticipant {
 
 export const MAJLIS_MAX = 6;
 const RING_TIMEOUT_MS = 40_000;
+const CONNECT_TIMEOUT_MS = 20_000;
+
+export interface CallNetInfo {
+  ice: RTCIceConnectionState | '';
+  conn: RTCPeerConnectionState | '';
+  /** 'relay' = through TURN, 'direct' = host/srflx/prflx, '' = unknown yet. */
+  route: 'relay' | 'direct' | '';
+}
+const EMPTY_NET: CallNetInfo = { ice: '', conn: '', route: '' };
+
+/** Which path the connected call took (from the selected candidate pair). */
+async function readRoute(pc: RTCPeerConnection): Promise<CallNetInfo['route']> {
+  try {
+    const stats = await pc.getStats();
+    let pairId = '';
+    stats.forEach((r) => {
+      if (r.type === 'transport' && r.selectedCandidatePairId) pairId = r.selectedCandidatePairId;
+    });
+    let pair: RTCIceCandidatePairStats | undefined;
+    stats.forEach((r) => {
+      if (r.type !== 'candidate-pair') return;
+      if (pairId ? r.id === pairId : r.state === 'succeeded' && (r.nominated || r.selected)) pair = r;
+    });
+    if (!pair) return '';
+    const types = [stats.get(pair.localCandidateId)?.candidateType, stats.get(pair.remoteCandidateId)?.candidateType];
+    return types.includes('relay') ? 'relay' : 'direct';
+  } catch {
+    return '';
+  }
+}
 const STALE_RING_MS = 60 * 60 * 1000;
 const MAJLIS_HEARTBEAT_MS = 25_000;
 const MAJLIS_STALE_MS = 75_000;
@@ -152,6 +182,9 @@ export const CallProvider: React.FC<{
   const ringRef = useRef<RingHandle | null>(null);
   const ringTimerRef = useRef<number>(0);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const startSignalingRef = useRef<(() => void) | null>(null);
+  const endCallRef = useRef<(note?: string | null) => void>(() => {});
+  const [net, setNet] = useState<CallNetInfo>(EMPTY_NET);
   const handledIncomingRef = useRef<Set<string>>(new Set());
   const loggedRef = useRef<Set<string>>(new Set());
 
@@ -181,6 +214,8 @@ export const CallProvider: React.FC<{
     localRef.current?.getTracks().forEach((t) => t.stop());
     localRef.current = null;
     pendingCandidatesRef.current = [];
+    startSignalingRef.current = null;
+    setNet(EMPTY_NET);
     setLocalStream(null);
     setRemoteStream(null);
     setMuted(false);
@@ -246,18 +281,38 @@ export const CallProvider: React.FC<{
         callId,
         role === 'caller' ? 'callerCandidates' : 'calleeCandidates'
       );
+      // Candidates can't be written (or read) before calls/{id} exists — the rules
+      // look the call doc up. So they wait in a queue until startSignaling().
+      const sig = { ready: false, queue: [] as RTCIceCandidateInit[] };
+      const writeCand = (c: RTCIceCandidateInit) =>
+        addDoc(myCands, c).catch((err) => console.warn('[calls] candidate write failed', err));
       pc.onicecandidate = (e) => {
-        if (e.candidate) addDoc(myCands, e.candidate.toJSON()).catch(() => {});
+        if (!e.candidate) return;
+        const c = e.candidate.toJSON();
+        if (sig.ready) writeCand(c);
+        else sig.queue.push(c);
+      };
+      const markActive = () => {
+        const cur = callRef.current;
+        if (!cur || cur.id !== callId) return;
+        if (cur.phase !== 'active' && cur.phase !== 'ended') {
+          const next = { ...cur, phase: 'active' as const, connectedAt: cur.connectedAt ?? Date.now() };
+          callRef.current = next;
+          setCall(next);
+          readRoute(pc).then((route) => setNet((n) => ({ ...n, route })));
+        }
+      };
+      pc.oniceconnectionstatechange = () => {
+        const st = pc.iceConnectionState;
+        setNet((n) => ({ ...n, ice: st }));
+        if (st === 'connected' || st === 'completed') markActive();
+        else if (st === 'failed') endCallRef.current('ما زبط الاتصال، جرّب مرة ثانية');
       };
       pc.onconnectionstatechange = () => {
         const st = pc.connectionState;
-        const cur = callRef.current;
-        if (!cur || cur.id !== callId) return;
-        if (st === 'connected' && cur.phase !== 'active') {
-          setCall({ ...cur, phase: 'active', connectedAt: cur.connectedAt ?? Date.now() });
-        } else if (st === 'failed') {
-          endCall('ما زبط الاتصال، جرّب مرة ثانية');
-        }
+        setNet((n) => ({ ...n, conn: st }));
+        if (st === 'connected') markActive();
+        else if (st === 'failed') endCallRef.current('ما زبط الاتصال، جرّب مرة ثانية');
       };
       // Their candidates.
       const theirs = collection(
@@ -266,20 +321,25 @@ export const CallProvider: React.FC<{
         callId,
         role === 'caller' ? 'calleeCandidates' : 'callerCandidates'
       );
-      unsubsRef.current.push(
-        onSnapshot(
-          theirs,
-          (snap) => {
-            snap.docChanges().forEach((ch) => {
-              if (ch.type !== 'added') return;
-              const cand = ch.doc.data() as RTCIceCandidateInit;
-              if (pc.remoteDescription) pc.addIceCandidate(cand).catch(() => {});
-              else pendingCandidatesRef.current.push(cand);
-            });
-          },
-          () => {}
-        )
-      );
+      startSignalingRef.current = () => {
+        if (sig.ready || pcRef.current !== pc) return;
+        sig.ready = true;
+        sig.queue.splice(0).forEach(writeCand);
+        unsubsRef.current.push(
+          onSnapshot(
+            theirs,
+            (snap) => {
+              snap.docChanges().forEach((ch) => {
+                if (ch.type !== 'added') return;
+                const cand = ch.doc.data() as RTCIceCandidateInit;
+                if (pc.remoteDescription) pc.addIceCandidate(cand).catch(() => {});
+                else pendingCandidatesRef.current.push(cand);
+              });
+            },
+            (err) => console.warn('[calls] candidates listener failed', err)
+          )
+        );
+      };
       return pc;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -340,6 +400,21 @@ export const CallProvider: React.FC<{
     },
     [currentUid, currentName, finishCall, postCallLog]
   );
+  endCallRef.current = endCall;
+
+  // Don't hang on "يتصل…" forever: 20s in connecting and we give up.
+  const connectingId = call?.phase === 'connecting' ? call.id : null;
+  useEffect(() => {
+    if (!connectingId) return;
+    const t = window.setTimeout(() => {
+      const cur = callRef.current;
+      if (cur?.id === connectingId && cur.phase === 'connecting') {
+        console.warn('[calls] connecting timeout', pcRef.current?.iceConnectionState, pcRef.current?.connectionState);
+        endCallRef.current('ما زبط الاتصال');
+      }
+    }, CONNECT_TIMEOUT_MS);
+    return () => window.clearTimeout(t);
+  }, [connectingId]);
 
   /* ---------- watch the call doc ---------- */
 
@@ -441,6 +516,7 @@ export const CallProvider: React.FC<{
           createdAt: serverTimestamp(),
         });
         if (callRef.current?.id !== callId) return;
+        startSignalingRef.current?.();
         watchCallDoc(callId);
         ringRef.current = startRing('outgoing');
         sendPush({
@@ -549,6 +625,7 @@ export const CallProvider: React.FC<{
     try {
       const stream = await getMedia(cur.type);
       const pc = await makePeer(cur.id, 'callee');
+      startSignalingRef.current?.();
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
       await pc.setRemoteDescription(d.offer as RTCSessionDescriptionInit);
       flushCandidates(pc);
@@ -737,34 +814,49 @@ export const CallProvider: React.FC<{
       if (!analysersRef.current.has(remoteUid)) attachAnalyser(remoteUid, stream);
     };
     const pending: RTCIceCandidateInit[] = [];
+    // Like 1:1 calls: the pair doc must exist before candidates go in or get read
+    // (the rules look it up), so the offerer queues until start().
+    const sig = { ready: false, queue: [] as RTCIceCandidateInit[] };
+    const writeCand = (c: RTCIceCandidateInit) =>
+      addDoc(collection(db, 'rooms', 'majlis', 'pairs', pairId, 'candidates'), {
+        from: currentUid,
+        candidate: c,
+      }).catch((err) => console.warn('[majlis] candidate write failed', err));
     pc.onicecandidate = (e) => {
-      if (e.candidate) {
-        addDoc(collection(db, 'rooms', 'majlis', 'pairs', pairId, 'candidates'), {
-          from: currentUid,
-          candidate: e.candidate.toJSON(),
-        }).catch(() => {});
-      }
+      if (!e.candidate) return;
+      const c = e.candidate.toJSON();
+      if (sig.ready) writeCand(c);
+      else sig.queue.push(c);
     };
-    entry.unsubs.push(
-      onSnapshot(
-        collection(db, 'rooms', 'majlis', 'pairs', pairId, 'candidates'),
-        (snap) => {
-          snap.docChanges().forEach((ch) => {
-            if (ch.type !== 'added') return;
-            const d = ch.doc.data();
-            if (d.from === currentUid) return;
-            const cand = d.candidate as RTCIceCandidateInit;
-            if (pc.remoteDescription) pc.addIceCandidate(cand).catch(() => {});
-            else pending.push(cand);
-          });
-        },
-        () => {}
-      )
-    );
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed') console.warn('[majlis] ICE failed with', remoteUid);
+    };
+    const start = () => {
+      if (sig.ready) return;
+      sig.ready = true;
+      sig.queue.splice(0).forEach(writeCand);
+      entry.unsubs.push(
+        onSnapshot(
+          collection(db, 'rooms', 'majlis', 'pairs', pairId, 'candidates'),
+          (snap) => {
+            snap.docChanges().forEach((ch) => {
+              if (ch.type !== 'added') return;
+              const d = ch.doc.data();
+              if (d.from === currentUid) return;
+              const cand = d.candidate as RTCIceCandidateInit;
+              if (pc.remoteDescription) pc.addIceCandidate(cand).catch(() => {});
+              else pending.push(cand);
+            });
+          },
+          (err) => console.warn('[majlis] candidates listener failed', err)
+        )
+      );
+    };
+    if (!iAmOfferer) start();
     const flush = () => {
       pending.splice(0).forEach((c) => pc.addIceCandidate(c).catch(() => {}));
     };
-    return { pc, flush, iAmOfferer };
+    return { pc, flush, start, iAmOfferer };
   };
 
   const leaveMajlis = useCallback(async () => {
@@ -847,7 +939,7 @@ export const CallProvider: React.FC<{
       // I offer to everyone already inside.
       for (const p of others) {
         const pairId = `${session}_${p.uid}`;
-        const { pc, flush } = await createMajlisPeer(p.uid, pairId, true);
+        const { pc, flush, start } = await createMajlisPeer(p.uid, pairId, true);
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
         await setDoc(doc(db, 'rooms', 'majlis', 'pairs', pairId), {
@@ -858,6 +950,7 @@ export const CallProvider: React.FC<{
           offer: { type: offer.type, sdp: offer.sdp || '' },
           createdAt: serverTimestamp(),
         });
+        start();
         const entry = peersRef.current.get(p.uid);
         entry?.unsubs.push(
           onSnapshot(
@@ -993,6 +1086,7 @@ export const CallProvider: React.FC<{
           call={call}
           localStream={localStream}
           remoteStream={remoteStream}
+          net={net}
           muted={muted}
           cameraOff={cameraOff}
           onToggleMute={toggleMute}

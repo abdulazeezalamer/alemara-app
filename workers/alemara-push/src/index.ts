@@ -59,7 +59,7 @@ export default {
       return json({ error: 'not found' }, 404, cors);
     } catch (err) {
       console.error('request failed', err);
-      return json({ error: 'server' }, 500, cors);
+      return json({ error: 'server', detail: String((err as Error)?.message || err).slice(0, 300) }, 500, cors);
     }
   },
 
@@ -146,7 +146,9 @@ async function handleTurn(env: Env, claims: Claims, cors: Record<string, string>
   const caller = await loadCaller(env, claims);
   if (!caller.approved) return json({ error: 'not a member' }, 403, cors);
   const stun = [{ urls: 'stun:stun.cloudflare.com:3478' }];
-  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return json({ iceServers: stun }, 200, cors);
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) {
+    return json({ iceServers: stun, turnError: 'TURN_KEY_ID / TURN_KEY_API_TOKEN not set on the Worker' }, 200, cors);
+  }
   // Credentials live 24h; hand out the same set for 30 minutes to save API calls.
   if (!turnCache || Date.now() - turnCache.at > 30 * 60 * 1000) {
     const res = await fetch(
@@ -158,8 +160,9 @@ async function handleTurn(env: Env, claims: Claims, cors: Record<string, string>
       }
     );
     if (!res.ok) {
-      console.error('turn api', res.status, await res.text());
-      return json({ iceServers: stun }, 200, cors);
+      const text = await res.text();
+      console.error('turn api', res.status, text);
+      return json({ iceServers: stun, turnError: `Cloudflare TURN API ${res.status}: ${text.slice(0, 200)}` }, 200, cors);
     }
     const data = (await res.json()) as { iceServers?: unknown };
     const list = (Array.isArray(data.iceServers) ? data.iceServers : data.iceServers ? [data.iceServers] : []) as {
@@ -174,6 +177,9 @@ async function handleTurn(env: Env, claims: Claims, cors: Record<string, string>
         urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => !/:53(\?|$)/.test(u)),
       }))
       .filter((s) => s.urls.length > 0);
+    if (!cleaned.some((s) => s.urls.some((u) => /^turns?:/.test(u)))) {
+      return json({ iceServers: stun, turnError: 'Cloudflare TURN API returned no turn: URLs' }, 200, cors);
+    }
     turnCache = { at: Date.now(), servers: cleaned };
   }
   return json({ iceServers: turnCache.servers }, 200, cors);
@@ -221,6 +227,22 @@ async function handlePush(
   if (payload.type !== 'test') recipients = recipients.filter((u) => u !== caller.uid);
   if (recipients.length === 0) return json({ sent: 0 }, 200, cors);
 
+  if (payload.type === 'test') {
+    // The system check wants to see what FCM said, so wait for it.
+    const report: FcmResult[] = [];
+    const sent = await sendToUsers(env, recipients, payload, { senderUid: null, isGroupBroadcast: false, report });
+    return json(
+      {
+        sent,
+        tokens: report.length,
+        results: report.map((r) => ({ token: `…${r.token.slice(-8)}`, status: r.status, ok: r.ok, removed: r.dead, error: r.error })),
+        note: report.length === 0 ? 'no fcmTokens saved on users/' + caller.uid : undefined,
+      },
+      200,
+      cors
+    );
+  }
+
   const isGroupBroadcast = !targets;
   const work = sendToUsers(env, recipients, payload, { senderUid: caller.uid, isGroupBroadcast });
   ctx.waitUntil(work.catch((e) => console.error('send failed', e)));
@@ -246,7 +268,7 @@ async function sendToUsers(
   env: Env,
   uids: string[],
   payload: PushPayload,
-  opts: { senderUid: string | null; isGroupBroadcast: boolean }
+  opts: { senderUid: string | null; isGroupBroadcast: boolean; report?: FcmResult[] }
 ): Promise<number> {
   const users = await getDocs(env, uids.map((u) => `users/${u}`));
   const jobs: Promise<void>[] = [];
@@ -269,9 +291,12 @@ async function sendToUsers(
     for (const token of tokens) {
       sent += 1;
       jobs.push(
-        sendFcm(env, token, payload).then(async (gone) => {
-          if (gone) await removeToken(env, uid, token);
-        })
+        sendFcm(env, token, payload)
+          .catch((e): FcmResult => ({ token, ok: false, status: 0, dead: false, error: String((e as Error)?.message || e).slice(0, 300) }))
+          .then(async (r) => {
+            opts.report?.push(r);
+            if (r.dead) await removeToken(env, uid, token);
+          })
       );
     }
   });
@@ -279,8 +304,16 @@ async function sendToUsers(
   return sent;
 }
 
-/** Returns true when the token is dead and should be removed. */
-async function sendFcm(env: Env, token: string, p: PushPayload): Promise<boolean> {
+interface FcmResult {
+  token: string;
+  ok: boolean;
+  status: number;
+  /** The token is gone for good (and was removed from the user doc). */
+  dead: boolean;
+  error: string | null;
+}
+
+async function sendFcm(env: Env, token: string, p: PushPayload): Promise<FcmResult> {
   const access = await googleAccessToken(env);
   const res = await fetch(`https://fcm.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/messages:send`, {
     method: 'POST',
@@ -306,11 +339,16 @@ async function sendFcm(env: Env, token: string, p: PushPayload): Promise<boolean
       },
     }),
   });
-  if (res.ok) return false;
+  if (res.ok) return { token, ok: true, status: res.status, dead: false, error: null };
   const text = await res.text();
-  const dead = res.status === 404 || /UNREGISTERED|registration-token-not-registered|INVALID_ARGUMENT/.test(text);
+  // Only a token FCM says is unregistered/invalid is dropped. A plain INVALID_ARGUMENT
+  // can also be our payload's fault, and must not wipe a good device.
+  const dead =
+    res.status === 404 ||
+    /UNREGISTERED|registration-token-not-registered/.test(text) ||
+    (/INVALID_ARGUMENT/.test(text) && /registration token/i.test(text));
   if (!dead) console.error('fcm', res.status, text.slice(0, 300));
-  return dead;
+  return { token, ok: false, status: res.status, dead, error: text.slice(0, 300) };
 }
 
 /* ============================== Reminders (cron) ============================== */

@@ -12,6 +12,7 @@ import {
   setNotifyPref,
   usePushPrefs,
 } from '../utils/push';
+import { SystemCheck } from './SystemCheck';
 
 /** "الإشعارات" section inside حسابي. */
 export const NotificationSettings: React.FC<{ uid: string }> = ({ uid }) => {
@@ -36,6 +37,9 @@ export const NotificationSettings: React.FC<{ uid: string }> = ({ uid }) => {
           <Export weight="duotone" className="mt-0.5 h-4 w-4 shrink-0 text-[#D4AF37]" />
           عشان توصلك الإشعارات: اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية» وافتح الإمارة من هناك
         </p>
+        <div className="mt-2.5">
+          <SystemCheck hasTokenOnAccount={prefs.hasToken} />
+        </div>
       </div>
     );
   }
@@ -123,6 +127,8 @@ export const NotificationSettings: React.FC<{ uid: string }> = ({ uid }) => {
       )}
 
       {note && <p className="text-center text-[12px] font-bold text-[#F3D98B]">{note}</p>}
+
+      <SystemCheck hasTokenOnAccount={prefs.hasToken} />
     </div>
   );
 };
