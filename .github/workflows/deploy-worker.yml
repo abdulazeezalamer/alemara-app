@@ -1,0 +1,68 @@
+name: Deploy alemara-push Worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'workers/alemara-push/**'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Deploy to Cloudflare
+        id: deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # No accountId: wrangler reads the account from the API token.
+          workingDirectory: workers/alemara-push
+          wranglerVersion: '4'
+          command: deploy
+          secrets: |
+            FIREBASE_SERVICE_ACCOUNT
+            TURN_KEY_ID
+            TURN_KEY_API_TOKEN
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          TURN_KEY_ID: ${{ secrets.TURN_KEY_ID }}
+          TURN_KEY_API_TOKEN: ${{ secrets.TURN_KEY_API_TOKEN }}
+
+      - name: Worker URL
+        env:
+          DEPLOY_URL: ${{ steps.deploy.outputs.deployment-url }}
+          DEPLOY_OUTPUT: ${{ steps.deploy.outputs.command-output }}
+        run: |
+          URL="$DEPLOY_URL"
+          if [ -z "$URL" ]; then
+            URL=$(printf '%s' "$DEPLOY_OUTPUT" | grep -oE 'https://[A-Za-z0-9.-]+\.workers\.dev' | head -n1)
+          fi
+          echo "================================================================"
+          if [ -n "$URL" ]; then
+            echo "Worker URL:          $URL"
+            echo "VITE_PUSH_ENDPOINT = $URL/push"
+            echo "VITE_TURN_ENDPOINT = $URL/turn"
+            {
+              echo "### alemara-push deployed"
+              echo ""
+              echo "- Worker: $URL"
+              echo "- \`VITE_PUSH_ENDPOINT\` = \`$URL/push\`"
+              echo "- \`VITE_TURN_ENDPOINT\` = \`$URL/turn\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Deployed, but the workers.dev URL was not found in the output."
+            echo "Check: Cloudflare Dashboard -> Workers & Pages -> alemara-push."
+          fi
+          echo "================================================================"
