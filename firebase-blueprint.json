@@ -67,6 +67,17 @@
       },
       "required": ["uid", "locationMode", "updatedAt"]
     },
+    "UserReads": {
+      "title": "UserReads",
+      "description": "A member's chat read markers for unread counts ('group' or a private thread id -> last read time). Private to that member.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reads": { "type": "object", "additionalProperties": { "type": "string", "format": "date-time" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "reads", "updatedAt"]
+    },
     "MemberPrivate": {
       "title": "MemberPrivate",
       "description": "Isolated PII document for member email or phone number.",
@@ -377,6 +388,10 @@
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserLocation" },
       "description": "Member map location and sharing mode (current spot only)."
+    },
+    "/userReads/{uid}": {
+      "schema": { "$ref": "#/entities/UserReads" },
+      "description": "Chat read markers for unread counts (owner only)."
     },
     "/memberPrivate/{uid}": {
       "schema": { "$ref": "#/entities/MemberPrivate" },

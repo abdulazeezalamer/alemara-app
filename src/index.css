@@ -284,3 +284,10 @@ select {
   .alemara-pulse { animation: none; opacity: 0.35; }
   .alemara-map:not(.is-zooming) .alemara-marker.alemara-glide { transition: none; }
 }
+
+/* Chat screens fill the space between the top safe area and the bottom nav. */
+.chat-shell-h {
+  height: calc(
+    100dvh - max(0.5rem, env(safe-area-inset-top)) - 3.5rem - max(0.5rem, env(safe-area-inset-bottom)) - 0.5rem
+  );
+}

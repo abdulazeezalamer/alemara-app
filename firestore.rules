@@ -523,6 +523,19 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
     }
 
+    // 2c. Chat read markers (unread counts): each member sees and writes only his own.
+    match /userReads/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid &&
+        incoming().keys().hasAll(['uid', 'reads', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'reads', 'updatedAt']) &&
+        incoming().uid == uid &&
+        incoming().reads is map && incoming().reads.size() <= 200 &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+    }
+
     // 3. Member Private PII
     match /memberPrivate/{uid} {
       allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());

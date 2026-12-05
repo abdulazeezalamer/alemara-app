@@ -39,6 +39,7 @@ import {
   Member,
 } from './types/diwaniya';
 import { LocationSharingProvider } from './utils/LocationSharing';
+import { unreadLabel, useChatUnread } from './utils/chatUnread';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthGate } from './components/AuthGate';
 import { ChatView } from './components/ChatView';
@@ -377,6 +378,9 @@ function DiwaniyaAppShell() {
     };
   }, [authReady, user, canEnterRoom, isAdmin, isApproved]);
 
+  // Unread السوالف (group + private) for the list rows and the nav badge.
+  const chatUnread = useChatUnread(user?.uid ?? null, isApproved, groupMessages);
+
   const seatByUid = useMemo(() => buildSeatByUid(buildMemberByCharacterId(members)), [members]);
 
   // One-time migration: legacy 'preset:*' avatar keys -> the character the member is
@@ -551,6 +555,9 @@ function DiwaniyaAppShell() {
               forceGroupNonce={forceGroupNonce}
               onClearInitialTarget={() => setPrivateChatTarget(null)}
               isAdmin={isAdmin}
+              unreadGroup={chatUnread.group}
+              unreadByThread={chatUnread.byThread}
+              onMarkRead={chatUnread.markRead}
             />
           )}
 
@@ -598,7 +605,14 @@ function DiwaniyaAppShell() {
                   active ? 'opacity-100 text-[#F3D98B]' : 'opacity-65 text-[#B9A590] hover:opacity-100'
                 }`}
               >
-                {item.icon}
+                <span className="relative">
+                  {item.icon}
+                  {item.id === 'chat' && chatUnread.total > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[#E5484D] px-1 text-[10px] font-extrabold leading-none text-white ring-2 ring-[#140C07]">
+                      {unreadLabel(chatUnread.total)}
+                    </span>
+                  )}
+                </span>
                 <span className="text-[11px] font-bold leading-tight tracking-tight whitespace-nowrap">
                   {item.label}
                 </span>

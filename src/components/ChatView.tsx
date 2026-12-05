@@ -67,6 +67,7 @@ import {
   uploadMediaAsset,
 } from '../utils/media';
 import { FaceCircle } from './FaceCircle';
+import { ChatList } from './ChatList';
 import { StarredEntry, lightHaptic, saveMediaToDevice, useLocalList } from '../utils/chatLocal';
 import { MediaViewer, MediaViewerItem } from './MediaViewer';
 import { MessageAction, MessageActionsOverlay } from './MessageActionsOverlay';
@@ -83,7 +84,14 @@ interface ChatViewProps {
   forceGroupNonce?: number;
   onClearInitialTarget: () => void;
   isAdmin?: boolean;
+  /** Unread counts (from useChatUnread in App) and the read-marker writer. */
+  unreadGroup?: number;
+  unreadByThread?: Record<string, number>;
+  onMarkRead?: (threadId: string) => void;
 }
+
+/** Last "open the group" request handled, so a remount doesn't replay an old one. */
+let handledGroupNonce = 0;
 
 /* ---------- Visual constants ---------- */
 
@@ -470,8 +478,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   forceGroupNonce = 0,
   onClearInitialTarget,
   isAdmin = false,
+  unreadGroup = 0,
+  unreadByThread = {},
+  onMarkRead,
 }) => {
-  const [mode, setMode] = useState<'group' | 'private'>('group');
+  // The tab opens on the chat list; a direct request (bubble, "سولف معه") opens a chat.
+  const [view, setView] = useState<'list' | 'chat'>(() =>
+    isGuest || initialPrivateTarget || forceGroupNonce > handledGroupNonce ? 'chat' : 'list'
+  );
+  const [mode, setMode] = useState<'group' | 'private'>(
+    initialPrivateTarget && !isGuest ? 'private' : 'group'
+  );
   const [activePeer, setActivePeer] = useState<Member | null>(initialPrivateTarget);
   const [groupMessages, setGroupMessages] = useState<ChatMessage[]>([]);
   const [privateThreads, setPrivateThreads] = useState<PrivateThread[]>([]);
@@ -505,22 +522,50 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (initialPrivateTarget && !isGuest) {
       setMode('private');
       setActivePeer(initialPrivateTarget);
+      setView('chat');
       onClearInitialTarget();
     }
   }, [initialPrivateTarget, isGuest, onClearInitialTarget]);
 
   useEffect(() => {
-    if (forceGroupNonce > 0) {
+    if (forceGroupNonce > handledGroupNonce) {
+      handledGroupNonce = forceGroupNonce;
       setMode('group');
       setActivePeer(null);
+      setView('chat');
     }
   }, [forceGroupNonce]);
 
   const activeThreadId = useMemo(() => {
+    if (view === 'list' && !isGuest) return null;
     if (mode === 'group') return 'group';
     if (!activePeer) return null;
     return [currentUid, activePeer.uid].sort().join('_');
-  }, [mode, activePeer, currentUid]);
+  }, [view, isGuest, mode, activePeer, currentUid]);
+
+  // Switching list <-> chat starts at the top of the page.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [view]);
+
+  const openGroup = () => {
+    setMode('group');
+    setActivePeer(null);
+    setView('chat');
+  };
+  const openPeer = (peer: Member) => {
+    setMode('private');
+    setActivePeer(peer);
+    setView('chat');
+  };
+  const backToList = () => {
+    setView('list');
+    setMode('group');
+    setActivePeer(null);
+    setReplyTo(null);
+    setShowEmoji(false);
+    setShowAttachMenu(false);
+  };
 
   // Listen to Group Messages
   useEffect(() => {
@@ -613,9 +658,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const displayedMessages = mode === 'group' ? groupMessages : privateMessages;
 
+  // Unread badge: mark the open conversation read on open, on new messages, and on return.
+  const activeUnread =
+    activeThreadId === 'group'
+      ? unreadGroup
+      : activeThreadId
+        ? unreadByThread[activeThreadId] ?? 0
+        : 0;
+  const lastMarkedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (isGuest || !onMarkRead || !activeThreadId) {
+      lastMarkedRef.current = null;
+      return;
+    }
+    const mark = () => {
+      if (document.visibilityState !== 'visible') return;
+      lastMarkedRef.current = activeThreadId;
+      onMarkRead(activeThreadId);
+    };
+    if (lastMarkedRef.current !== activeThreadId || activeUnread > 0) mark();
+    document.addEventListener('visibilitychange', mark);
+    return () => document.removeEventListener('visibilitychange', mark);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isGuest, activeThreadId, activeUnread > 0]);
+
   // Scroll to bottom on new messages
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    // Scroll only the message feed, never the page (the page jumping hid the header).
+    const feed = messagesEndRef.current?.parentElement;
+    feed?.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
   }, [displayedMessages.length, mode, activeThreadId]);
 
   // Mark incoming messages as read (throttled per unread message)
@@ -1517,36 +1588,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const inPrivateThread = mode === 'private' && !!activePeer;
   const peerOnline = activePeer?.presence === 'online';
 
-  const segmented = (
-    <div className="flex shrink-0 items-center rounded-full border border-[#D4AF37]/20 bg-[#2B1D13] p-0.5">
-      <button
-        type="button"
-        onClick={() => {
-          setMode('group');
-          setActivePeer(null);
-        }}
-        className={`h-8 rounded-full px-2.5 text-[12px] font-bold transition-colors ${
-          mode === 'group' ? 'bg-[#D4AF37] text-[#1A110B]' : 'text-[#B9A68A] hover:text-[#F1E6D4]'
-        }`}
-      >
-        السوالف
-      </button>
-      {!isGuest && (
-        <button
-          type="button"
-          onClick={() => setMode('private')}
-          className={`h-8 rounded-full px-2.5 text-[12px] font-bold transition-colors ${
-            mode === 'private'
-              ? 'bg-[#D4AF37] text-[#1A110B]'
-              : 'text-[#B9A68A] hover:text-[#F1E6D4]'
-          }`}
-        >
-          الخاص
-        </button>
-      )}
-    </div>
-  );
-
   const glowDot = (on: boolean) => (
     <span
       className={`inline-block h-2 w-2 shrink-0 rounded-full ${
@@ -1555,22 +1596,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
     />
   );
 
+  if (view === 'list' && !isGuest) {
+    return (
+      <ChatList
+        currentUid={currentUid}
+        members={members}
+        groupMessages={groupMessages}
+        privateThreads={privateThreads}
+        unreadGroup={unreadGroup}
+        unreadByThread={unreadByThread}
+        onOpenGroup={openGroup}
+        onOpenPeer={openPeer}
+      />
+    );
+  }
+
   /* ---------- Render ---------- */
 
   return (
     <div
       dir="rtl"
       style={CHAT_BACKGROUND}
-      className="relative flex h-[calc(100dvh-5.75rem)] flex-col overflow-hidden rounded-3xl border border-[#D4AF37]/20 shadow-2xl"
+      className="chat-shell-h relative flex flex-col overflow-hidden rounded-3xl border border-[#D4AF37]/20 shadow-2xl"
     >
       {/* Header */}
       <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-[#D4AF37]/20 bg-[#160D07]/95 px-3 py-2.5 backdrop-blur-md">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          {inPrivateThread && (
+          {!isGuest && (
             <button
               type="button"
-              onClick={() => setActivePeer(null)}
-              aria-label="رجوع للخاص"
+              onClick={backToList}
+              aria-label="رجوع للسوالف"
               className="-me-1 flex h-9 w-8 items-center justify-center text-[#D4AF37]"
             >
               <ArrowRight weight="duotone" className="h-5 w-5" />
@@ -1608,9 +1664,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <p className="truncate text-[17px] font-extrabold leading-tight text-[#D4AF37]">
                 {inPrivateThread && activePeer
                   ? activePeer.displayName
-                  : mode === 'group'
-                    ? 'سوالف الربع'
-                    : 'الخاص'}
+                  : 'الديوانية'}
               </p>
               <button
                 type="button"
@@ -1661,7 +1715,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
 
-        {segmented}
       </header>
 
       {/* Pinned message */}
@@ -1695,66 +1748,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
-      {/* Private Chat Member Selector */}
+      {/* A private chat always has a peer (the list screen picks one). */}
       {mode === 'private' && !activePeer ? (
-        <div className="flex-1 space-y-2 overflow-y-auto overscroll-contain p-3">
-          {approvedPeers.map((peer) => {
-            const tid = [currentUid, peer.uid].sort().join('_');
-            const thread = privateThreads.find((t) => t.id === tid);
-            const online = peer.presence === 'online';
-            return (
-              <button
-                key={peer.uid}
-                type="button"
-                onClick={() => setActivePeer(peer)}
-                className="flex min-h-[66px] w-full items-center justify-between gap-3 rounded-[18px] border border-[#D4AF37]/[0.13] bg-[#2B1D13]/85 px-3.5 py-2.5 text-right transition-colors hover:border-[#D4AF37]/40"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="relative">
-                    <FaceCircle
-                      uid={peer.uid}
-                      avatarKey={peer.avatarKey}
-                      name={peer.displayName}
-                      size={46}
-                      offline={!online}
-                    />
-                    {online && (
-                      <span className="absolute bottom-0 left-0 h-3 w-3 rounded-full border-2 border-[#2B1D13] bg-[#3DDC84]" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="truncate text-[15px] font-extrabold text-[#F1E6D4]">
-                      {peer.displayName}
-                    </p>
-                    <p className="flex items-center gap-1 truncate text-[12.5px] text-[#B9A68A]">
-                      {thread?.lastMessageText ? (
-                        <span className="truncate">{thread.lastMessageText}</span>
-                      ) : (
-                        <>
-                          <StatusPhosphorIcon
-                            status={peer.statusLocation}
-                            className="h-3.5 w-3.5 shrink-0"
-                          />
-                          <span className="truncate">
-                            {getStatusMeta(peer.statusLocation).label} · اضغط وسولف معه
-                          </span>
-                        </>
-                      )}
-                    </p>
-                  </div>
-                </div>
-                <span className="whitespace-nowrap text-[11px] text-[#D4AF37]">
-                  {thread?.lastMessageAt ? formatTimeArabic(thread.lastMessageAt) : 'جديد'}
-                </span>
-              </button>
-            );
-          })}
-          {approvedPeers.length === 0 && (
-            <p className="py-12 text-center text-sm text-[#8E7963]">
-              ما فيه أحد من الربع بالديوانية للحين.
-            </p>
-          )}
-        </div>
+        <div className="flex-1" />
       ) : (
         <>
           {/* Message Feed */}
@@ -2528,16 +2524,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         onClick={() => {
                           setShowStarred(false);
                           if (entry.threadId === 'group') {
-                            setMode('group');
-                            setActivePeer(null);
+                            openGroup();
                           } else {
                             const peer = members.find((m) => m.uid === entry.peerUid);
                             if (!peer || isGuest) {
                               showToast('ما نقدر نفتح هالسالفة');
                               return;
                             }
-                            setMode('private');
-                            setActivePeer(peer);
+                            openPeer(peer);
                           }
                           setPendingScrollId(id);
                         }}
