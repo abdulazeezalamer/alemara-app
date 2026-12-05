@@ -786,15 +786,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
         typeof MediaRecorder !== 'undefined' &&
         typeof MediaRecorder.isTypeSupported === 'function'
       ) {
-        if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
-          chosenMime = 'audio/webm;codecs=opus';
-          chosenBitrate = 64000;
-        } else if (MediaRecorder.isTypeSupported('audio/mp4;codecs=mp4a.40.2')) {
+        // Prefer AAC (audio/mp4): it plays on every iPhone and Android,
+        // whereas WebM/Opus recordings don't play in Safari on older iOS.
+        if (MediaRecorder.isTypeSupported('audio/mp4;codecs=mp4a.40.2')) {
           chosenMime = 'audio/mp4;codecs=mp4a.40.2';
           chosenBitrate = 96000;
         } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
           chosenMime = 'audio/mp4';
           chosenBitrate = 96000;
+        } else if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+          chosenMime = 'audio/webm;codecs=opus';
+          chosenBitrate = 64000;
         }
       }
 
