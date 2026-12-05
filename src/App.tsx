@@ -1,0 +1,593 @@
+import React, { useEffect, useState } from 'react';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  CalendarHeart,
+  ChatsCircle,
+  Coins,
+  Crown,
+  GameController,
+  House,
+} from '@phosphor-icons/react';
+import {
+  ADMIN_BOOTSTRAP_EMAIL,
+  ADMIN_BOOTSTRAP_PHONE,
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from './firebaseConfig';
+import {
+  ChatMessage,
+  DiwaniyaSettings,
+  FamilyEvent,
+  GuestSession,
+  JamiaCollection,
+  Member,
+} from './types/diwaniya';
+import {
+  isLocationAutoEnabled,
+  resolveApproximateStatus,
+} from './utils/locationPrivacy';
+import { AdminPanel } from './components/AdminPanel';
+import { AuthGate } from './components/AuthGate';
+import { ChatView } from './components/ChatView';
+import { DiwaniyaRoom } from './components/DiwaniyaRoom';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { EventsView } from './components/EventsView';
+import { GamesView } from './components/GamesView';
+import { JamiaView } from './components/JamiaView';
+import { OfflineIndicator } from './components/PWABanner';
+import { useDiwaniyaPreload } from './utils/preloadAssets';
+
+type NavTab = 'room' | 'chat' | 'events' | 'jamia' | 'games';
+
+const DEFAULT_SETTINGS: DiwaniyaSettings = {
+  roomTitle: 'ديوانية الإمارة',
+  portraitLeftMediaKey: 'default:elder',
+  portraitLeftTitle: 'تراث الأجداد',
+  portraitRightMediaKey: 'default:baghdad',
+  portraitRightTitle: 'بغداد الأصالة',
+  updatedAt: null,
+};
+
+function DiwaniyaAppShell() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [isAdminDoc, setIsAdminDoc] = useState(false);
+  const [currentMember, setCurrentMember] = useState<Member | null>(null);
+  const [currentGuest, setCurrentGuest] = useState<GuestSession | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+
+  const [members, setMembers] = useState<Member[]>([]);
+  const [guestSessions, setGuestSessions] = useState<GuestSession[]>([]);
+  const [settings, setSettings] = useState<DiwaniyaSettings>(DEFAULT_SETTINGS);
+  const [events, setEvents] = useState<FamilyEvent[]>([]);
+  const [collections, setCollections] = useState<JamiaCollection[]>([]);
+  const [groupMessages, setGroupMessages] = useState<ChatMessage[]>([]);
+
+  const [activeTab, setActiveTab] = useState<NavTab>('room');
+  const [privateChatTarget, setPrivateChatTarget] = useState<Member | null>(null);
+  const [forceGroupNonce, setForceGroupNonce] = useState(0);
+  const [showAdminPanel, setShowAdminPanel] = useState(false);
+
+  const assetsReady = useDiwaniyaPreload();
+  const [splashUnmounted, setSplashUnmounted] = useState(assetsReady);
+
+  useEffect(() => {
+    if (!assetsReady) return;
+    const timer = window.setTimeout(() => setSplashUnmounted(true), 520);
+    return () => window.clearTimeout(timer);
+  }, [assetsReady]);
+
+  const guestInviteParam = React.useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('guest');
+  }, []);
+
+  // 1. Auth Listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setAuthReady(true);
+      if (!u) {
+        setCurrentMember(null);
+        setCurrentGuest(null);
+        setIsAdminDoc(false);
+        setProfileLoaded(true);
+      }
+    });
+    return unsub;
+  }, []);
+
+  const isBootstrappedAdmin = Boolean(
+    user &&
+      ((user.email &&
+        user.email.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase() &&
+        user.emailVerified) ||
+        user.phoneNumber === ADMIN_BOOTSTRAP_PHONE)
+  );
+
+  // 2. Listen to Admin Doc, Own Member Doc, and Own Guest Session
+  useEffect(() => {
+    if (!authReady || !user) return;
+    setProfileLoaded(false);
+
+    let gotMember = false;
+    let gotGuest = false;
+    const checkDone = () => {
+      if (gotMember && gotGuest) setProfileLoaded(true);
+    };
+
+    const unsubAdmin = onSnapshot(
+      doc(db, 'admins', user.uid),
+      (snap) => setIsAdminDoc(snap.exists()),
+      () => setIsAdminDoc(false)
+    );
+
+    const unsubMember = onSnapshot(
+      doc(db, 'members', user.uid),
+      (snap) => {
+        setCurrentMember(snap.exists() ? (snap.data() as Member) : null);
+        gotMember = true;
+        checkDone();
+      },
+      (err) => {
+        gotMember = true;
+        checkDone();
+        handleFirestoreError(err, OperationType.GET, `members/${user.uid}`);
+      }
+    );
+
+    const unsubGuest = onSnapshot(
+      doc(db, 'guestSessions', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const g = snap.data() as GuestSession;
+          setCurrentGuest(g.expiresAtMs > Date.now() ? g : null);
+        } else {
+          setCurrentGuest(null);
+        }
+        gotGuest = true;
+        checkDone();
+      },
+      () => {
+        gotGuest = true;
+        checkDone();
+      }
+    );
+
+    return () => {
+      unsubAdmin();
+      unsubMember();
+      unsubGuest();
+    };
+  }, [authReady, user]);
+
+  const isAdmin = isBootstrappedAdmin || isAdminDoc;
+
+  // Auto-upgrade bootstrapped admin if their member doc was previously created as pending
+  useEffect(() => {
+    if (!authReady || !profileLoaded || !user || !isBootstrappedAdmin) return;
+    const ensureAdminSetup = async () => {
+      try {
+        if (!isAdminDoc) {
+          const adminRef = doc(db, 'admins', user.uid);
+          const adminSnap = await getDoc(adminRef);
+          if (!adminSnap.exists()) {
+            await setDoc(adminRef, {
+              uid: user.uid,
+              email: user.email || '',
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
+        if (
+          currentMember &&
+          (currentMember.approvalStatus !== 'approved' ||
+            currentMember.avatarKey === 'preset:sadr')
+        ) {
+          await updateDoc(doc(db, 'members', user.uid), {
+            approvalStatus: 'approved',
+            seatRole: 'sadr_admin',
+            seatSide: 'center',
+            seatOrder: 1,
+            avatarKey:
+              currentMember.avatarKey === 'preset:sadr'
+                ? 'char:azeez'
+                : currentMember.avatarKey,
+            presence: 'online',
+            lastSeen: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        const settingsRef = doc(db, 'diwaniyaSettings', 'main');
+        const settingsSnap = await getDoc(settingsRef);
+        if (!settingsSnap.exists()) {
+          await setDoc(settingsRef, {
+            roomTitle: 'ديوانية الإمارة',
+            portraitLeftMediaKey: 'default:elder',
+            portraitLeftTitle: 'تراث الأجداد',
+            portraitRightMediaKey: 'default:baghdad',
+            portraitRightTitle: 'بغداد الأصالة',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        console.error('Admin bootstrap sync error:', err);
+      }
+    };
+    ensureAdminSetup();
+  }, [authReady, profileLoaded, user, isBootstrappedAdmin, isAdminDoc, currentMember]);
+
+  const isApproved = Boolean(
+    currentMember && (currentMember.approvalStatus === 'approved' || isAdmin)
+  );
+  const isActiveGuest = Boolean(!isApproved && currentGuest);
+  const canEnterRoom = Boolean(user && (isApproved || isActiveGuest));
+
+  // 3. Real-time Presence & Privacy-Safe Approximate Location on Open
+  useEffect(() => {
+    if (!user || (!isApproved && !isActiveGuest)) return;
+
+    const targetPath = isApproved ? `members/${user.uid}` : `guestSessions/${user.uid}`;
+    const setPresence = (presence: 'online' | 'offline', extraStatus?: string) => {
+      const payload: Record<string, unknown> = {
+        presence,
+        lastSeen: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (extraStatus && isApproved) {
+        payload.statusLocation = extraStatus;
+      }
+      updateDoc(doc(db, targetPath), payload).catch(() => {});
+    };
+
+    if (isApproved && isLocationAutoEnabled()) {
+      resolveApproximateStatus().then((st) => {
+        setPresence('online', st || undefined);
+      });
+    } else {
+      setPresence('online');
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        setPresence('offline');
+      } else {
+        setPresence('online');
+      }
+    };
+    const onPageHide = () => setPresence('offline');
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      setPresence('offline');
+    };
+  }, [user, isApproved, isActiveGuest]);
+
+  // 4. Listen to Shared Room Collections when allowed
+  useEffect(() => {
+    if (!authReady || !user || !canEnterRoom) return;
+
+    const membersQuery = isAdmin
+      ? query(collection(db, 'members'), limit(30))
+      : query(
+          collection(db, 'members'),
+          where('approvalStatus', '==', 'approved'),
+          limit(30)
+        );
+
+    const unsubMembers = onSnapshot(
+      membersQuery,
+      (snap) => {
+        setMembers(snap.docs.map((d) => d.data() as Member));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'members')
+    );
+
+    const unsubGuests = onSnapshot(
+      query(collection(db, 'guestSessions'), where('seatNumber', '>=', 1), limit(10)),
+      (snap) => {
+        setGuestSessions(snap.docs.map((d) => d.data() as GuestSession));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'guestSessions')
+    );
+
+    const unsubSettings = onSnapshot(
+      doc(db, 'diwaniyaSettings', 'main'),
+      (snap) => {
+        if (snap.exists()) {
+          setSettings(snap.data() as DiwaniyaSettings);
+        }
+      },
+      () => {}
+    );
+
+    let unsubEvents = () => {};
+    let unsubCollections = () => {};
+    if (isApproved) {
+      unsubEvents = onSnapshot(
+        query(collection(db, 'events'), orderBy('dateTimeIso', 'asc'), limit(30)),
+        (snap) => {
+          setEvents(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<FamilyEvent, 'id'>),
+            }))
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'events')
+      );
+
+      unsubCollections = onSnapshot(
+        query(collection(db, 'collections'), orderBy('createdAt', 'desc'), limit(25)),
+        (snap) => {
+          setCollections(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<JamiaCollection, 'id'>),
+            }))
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'collections')
+      );
+    }
+
+    const unsubGroupMessages = onSnapshot(
+      query(
+        collection(db, 'groupMessages'),
+        orderBy('createdAt', 'desc'),
+        limit(40)
+      ),
+      (snap) => {
+        setGroupMessages(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ChatMessage, 'id'>),
+          }))
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'groupMessages')
+    );
+
+    return () => {
+      unsubMembers();
+      unsubGuests();
+      unsubSettings();
+      unsubEvents();
+      unsubCollections();
+      unsubGroupMessages();
+    };
+  }, [authReady, user, canEnterRoom, isAdmin, isApproved]);
+
+  if (!authReady || (user && !profileLoaded)) {
+    return (
+      <div
+        dir="rtl"
+        className="min-h-screen bg-[#140C07] flex flex-col items-center justify-center p-6 text-center"
+      >
+        <Crown weight="duotone" className="h-16 w-16 text-[#D4AF37] animate-pulse" />
+        <p className="mt-3 font-display text-2xl font-extrabold text-[#F3D98B] tracking-wide">
+          الإمارة
+        </p>
+      </div>
+    );
+  }
+
+  if (!user || !canEnterRoom) {
+    return (
+      <>
+        <AuthGate
+          user={user}
+          member={currentMember}
+          isAdmin={isAdmin}
+          guestInviteId={guestInviteParam}
+          isActiveGuest={isActiveGuest}
+          onGuestEntered={() => {
+            window.history.replaceState({}, '', '/');
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = isApproved
+    ? [
+        {
+          id: 'room',
+          label: 'الديوانية',
+          icon: <House weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+        },
+        {
+          id: 'chat',
+          label: 'السوالف',
+          icon: <ChatsCircle weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+        },
+        {
+          id: 'events',
+          label: 'المناسبات',
+          icon: <CalendarHeart weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+        },
+        {
+          id: 'jamia',
+          label: 'الجمعية',
+          icon: <Coins weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+        },
+        {
+          id: 'games',
+          label: 'الألعاب',
+          icon: <GameController weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+        },
+      ]
+    : [
+        {
+          id: 'room',
+          label: 'الديوانية',
+          icon: <House weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+        },
+        {
+          id: 'chat',
+          label: 'السوالف',
+          icon: <ChatsCircle weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+        },
+        {
+          id: 'games',
+          label: 'الألعاب',
+          icon: <GameController weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+        },
+      ];
+
+  const myDisplayName = currentMember?.displayName || currentGuest?.guestName || 'ضيف';
+  const myAvatarKey = currentMember?.avatarKey || 'svg:5';
+
+  return (
+    <div dir="rtl" className="min-h-screen diwaniya-wood-surface flex flex-col">
+      {activeTab === 'room' ? (
+        <DiwaniyaRoom
+          currentUid={user.uid}
+          currentMember={currentMember}
+          currentGuest={currentGuest}
+          isAdmin={isAdmin}
+          isGuest={isActiveGuest}
+          members={members}
+          guestSessions={guestSessions}
+          groupMessages={groupMessages}
+          events={events}
+          onStartPrivateChat={(target) => {
+            setPrivateChatTarget(target);
+            setActiveTab('chat');
+          }}
+          onOpenGroupChat={() => {
+            setPrivateChatTarget(null);
+            setForceGroupNonce((n) => n + 1);
+            setActiveTab('chat');
+          }}
+          onNavigateEvents={() => setActiveTab('events')}
+          onOpenAdminPanel={() => setShowAdminPanel(true)}
+          onSignOut={() => signOut(auth)}
+          assetsReady={assetsReady}
+        />
+      ) : (
+        <main className="mx-auto w-full max-w-5xl flex-1 px-3 sm:px-6 pt-safe pt-3 pb-24">
+          {activeTab === 'chat' && (
+            <ChatView
+              currentUid={user.uid}
+              currentName={myDisplayName}
+              currentAvatarKey={myAvatarKey}
+              isGuest={isActiveGuest}
+              members={members}
+              initialPrivateTarget={privateChatTarget}
+              forceGroupNonce={forceGroupNonce}
+              onClearInitialTarget={() => setPrivateChatTarget(null)}
+            />
+          )}
+
+          {activeTab === 'events' && currentMember && (
+            <EventsView
+              currentUid={user.uid}
+              currentMember={currentMember}
+              isAdmin={isAdmin}
+              events={events}
+            />
+          )}
+
+          {activeTab === 'jamia' && currentMember && (
+            <JamiaView
+              currentUid={user.uid}
+              currentMember={currentMember}
+              isAdmin={isAdmin}
+              members={members}
+              collections={collections}
+            />
+          )}
+
+          {activeTab === 'games' && <GamesView />}
+        </main>
+      )}
+
+      {/* Fixed Bottom Navigation Bar (5 Tabs) */}
+      <nav
+        aria-label="التنقل الرئيسي"
+        className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#D4AF37]/25 bg-[#140C07]/88 backdrop-blur-md pb-safe"
+      >
+        <div
+          className={`mx-auto grid h-14 max-w-xl items-center ${
+            navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-3'
+          }`}
+        >
+          {navItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-opacity ${
+                  active ? 'opacity-100 text-[#F3D98B]' : 'opacity-65 text-[#B9A590] hover:opacity-100'
+                }`}
+              >
+                {item.icon}
+                <span className="text-[10.5px] font-bold tracking-tight whitespace-nowrap">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Admin Panel Modal (triggered from حسابي for Admin only) */}
+      {showAdminPanel && isAdmin && (
+        <AdminPanel
+          currentUid={user.uid}
+          members={members}
+          settings={settings}
+          onClose={() => setShowAdminPanel(false)}
+        />
+      )}
+
+      {/* Preload Splash Overlay until background and all 9 WebP characters finish decoding */}
+      {!splashUnmounted && activeTab === 'room' && (
+        <div
+          dir="rtl"
+          aria-hidden={assetsReady}
+          className={`fixed inset-0 z-50 bg-[#140C07] flex flex-col items-center justify-center p-6 text-center transition-opacity duration-500 ${
+            assetsReady ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          }`}
+        >
+          <Crown weight="duotone" className="h-16 w-16 text-[#D4AF37] animate-pulse" />
+          <p className="mt-3 font-display text-2xl font-extrabold text-[#F3D98B] tracking-wide">
+            الإمارة
+          </p>
+        </div>
+      )}
+
+      <OfflineIndicator />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <DiwaniyaAppShell />
+    </ErrorBoundary>
+  );
+}

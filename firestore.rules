@@ -1,0 +1,672 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'phone'
+      );
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'Stararabss@gmail.com' && request.auth.token.email_verified == true) ||
+        (request.auth.token.phone_number == '+9647710777768' && request.auth.token.firebase.sign_in_provider == 'phone')
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isApprovedMember() {
+      return isVerifiedUser() && (
+        isAdmin() || (
+          exists(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/members/$(request.auth.uid)).data.approvalStatus == 'approved'
+        )
+      );
+    }
+
+    function isActiveGuest() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/guestSessions/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/guestSessions/$(request.auth.uid)).data.seatNumber >= 1 &&
+        get(/databases/$(database)/documents/guestSessions/$(request.auth.uid)).data.seatNumber <= 3;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        (!('email' in data) || isValidString(data.email, 0, 120)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'seatRole', 'seatSide', 'seatOrder',
+        'avatarKey', 'approvalStatus', 'presence', 'statusLocation',
+        'lastSeen', 'joinedAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'seatRole', 'seatSide', 'seatOrder',
+        'avatarKey', 'approvalStatus', 'presence', 'statusLocation',
+        'lastSeen', 'joinedAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      isValidString(data.displayName, 1, 60) &&
+      data.seatRole in ['sadr_admin', 'sadr_partner', 'member'] &&
+      data.seatSide in ['center', 'left', 'right'] &&
+      data.seatOrder is number && data.seatOrder >= 0 && data.seatOrder <= 100 &&
+      isValidString(data.avatarKey, 1, 128) &&
+      data.approvalStatus in ['pending', 'approved', 'removed'] &&
+      data.presence in ['online', 'offline'] &&
+      data.statusLocation in ['بالبيت', 'بالدوام', 'بالطريق', 'نايم', 'بالجامع', 'مسافر', 'مشغول', 'يباوع مباراة', 'في البيت', 'في الدوام', 'خارج'] &&
+      data.lastSeen is timestamp &&
+      data.joinedAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMemberPrivate(data) {
+      return data.keys().hasAll(['uid', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'phone', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        (!('email' in data) || isValidString(data.email, 0, 120)) &&
+        (!('phone' in data) || isValidString(data.phone, 0, 32)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDiwaniyaSettings(data) {
+      return data.keys().hasAll([
+        'roomTitle', 'portraitLeftMediaKey', 'portraitLeftTitle',
+        'portraitRightMediaKey', 'portraitRightTitle', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'roomTitle', 'portraitLeftMediaKey', 'portraitLeftTitle',
+        'portraitRightMediaKey', 'portraitRightTitle', 'updatedAt'
+      ]) &&
+      isValidString(data.roomTitle, 1, 60) &&
+      isValidString(data.portraitLeftMediaKey, 1, 128) &&
+      isValidString(data.portraitLeftTitle, 1, 80) &&
+      isValidString(data.portraitRightMediaKey, 1, 128) &&
+      isValidString(data.portraitRightTitle, 1, 80) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidGuestInvite(data) {
+      return data.keys().hasAll([
+        'inviteId', 'createdByUid', 'createdByName', 'guestUid', 'guestName',
+        'seatNumber', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'inviteId', 'createdByUid', 'createdByName', 'guestUid', 'guestName',
+        'seatNumber', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.inviteId) &&
+      isValidId(data.createdByUid) &&
+      isValidString(data.createdByName, 1, 60) &&
+      isValidString(data.guestUid, 0, 128) &&
+      isValidString(data.guestName, 0, 60) &&
+      data.seatNumber is number && data.seatNumber >= 1 && data.seatNumber <= 3 &&
+      data.status in ['open', 'active', 'expired'] &&
+      data.expiresAtMs is number &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidGuestSession(data) {
+      return data.keys().hasAll([
+        'uid', 'inviteId', 'guestName', 'seatNumber',
+        'presence', 'expiresAtMs', 'lastSeen', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'inviteId', 'guestName', 'seatNumber',
+        'presence', 'expiresAtMs', 'lastSeen', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      isValidId(data.inviteId) &&
+      isValidString(data.guestName, 1, 60) &&
+      data.seatNumber is number && data.seatNumber >= 1 && data.seatNumber <= 3 &&
+      data.presence in ['online', 'offline'] &&
+      data.expiresAtMs is number &&
+      data.lastSeen is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidWaveform(arr) {
+      return arr is list && arr.size() <= 40 && (arr.size() == 0 || arr[0] is number);
+    }
+
+    function isValidReadBy(arr, maxSize) {
+      return arr is list && arr.size() <= maxSize && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidGroupMessage(data) {
+      return data.keys().hasAll([
+        'senderUid', 'senderName', 'senderAvatarKey', 'isGuest',
+        'type', 'text', 'mediaId', 'voiceDurationSec', 'waveform',
+        'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'senderUid', 'senderName', 'senderAvatarKey', 'isGuest',
+        'type', 'text', 'mediaId', 'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform',
+        'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'createdAt'
+      ]) &&
+      isValidId(data.senderUid) &&
+      isValidString(data.senderName, 1, 60) &&
+      isValidString(data.senderAvatarKey, 1, 128) &&
+      data.isGuest is bool &&
+      data.type in ['text', 'image', 'voice', 'video', 'file', 'location', 'sticker'] &&
+      isValidString(data.text, 0, 2000) &&
+      isValidString(data.mediaId, 0, 128) &&
+      data.voiceDurationSec is number && data.voiceDurationSec >= 0 && data.voiceDurationSec <= 180 &&
+      (!('voiceMimeType' in data) || isValidString(data.voiceMimeType, 0, 64)) &&
+      (!('videoDurationSec' in data) || (data.videoDurationSec is number && data.videoDurationSec >= 0 && data.videoDurationSec <= 600)) &&
+      (!('fileName' in data) || isValidString(data.fileName, 0, 120)) &&
+      isValidWaveform(data.waveform) &&
+      isValidString(data.replyToId, 0, 128) &&
+      isValidString(data.replyToName, 0, 60) &&
+      isValidString(data.replyToPreview, 0, 120) &&
+      isValidReadBy(data.readBy, 25) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidPrivateThread(data) {
+      return data.keys().hasAll([
+        'participants', 'lastMessageText', 'lastSenderUid', 'lastMessageAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'participants', 'lastMessageText', 'lastSenderUid', 'lastMessageAt', 'updatedAt'
+      ]) &&
+      data.participants is list && data.participants.size() == 2 &&
+      data.participants[0] is string && data.participants[1] is string &&
+      isValidString(data.lastMessageText, 0, 160) &&
+      isValidId(data.lastSenderUid) &&
+      data.lastMessageAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateMessage(data) {
+      return data.keys().hasAll([
+        'senderUid', 'senderName', 'type', 'text', 'mediaId',
+        'voiceDurationSec', 'waveform', 'replyToId', 'replyToName',
+        'replyToPreview', 'readBy', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'senderUid', 'senderName', 'type', 'text', 'mediaId',
+        'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform', 'replyToId', 'replyToName',
+        'replyToPreview', 'readBy', 'createdAt'
+      ]) &&
+      isValidId(data.senderUid) &&
+      isValidString(data.senderName, 1, 60) &&
+      data.type in ['text', 'image', 'voice', 'video', 'file', 'location', 'sticker'] &&
+      isValidString(data.text, 0, 2000) &&
+      isValidString(data.mediaId, 0, 128) &&
+      data.voiceDurationSec is number && data.voiceDurationSec >= 0 && data.voiceDurationSec <= 180 &&
+      (!('voiceMimeType' in data) || isValidString(data.voiceMimeType, 0, 64)) &&
+      (!('videoDurationSec' in data) || (data.videoDurationSec is number && data.videoDurationSec >= 0 && data.videoDurationSec <= 600)) &&
+      (!('fileName' in data) || isValidString(data.fileName, 0, 120)) &&
+      isValidWaveform(data.waveform) &&
+      isValidString(data.replyToId, 0, 128) &&
+      isValidString(data.replyToName, 0, 60) &&
+      isValidString(data.replyToPreview, 0, 120) &&
+      isValidReadBy(data.readBy, 2) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidTypingIndicator(data) {
+      return data.keys().hasAll(['uid', 'name', 'targetId', 'isTyping', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'targetId', 'isTyping', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidString(data.name, 1, 60) &&
+        isValidString(data.targetId, 1, 256) &&
+        data.isTyping is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyEvent(data) {
+      return data.keys().hasAll([
+        'title', 'dateTimeIso', 'place', 'note',
+        'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'title', 'dateTimeIso', 'place', 'note',
+        'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidString(data.title, 2, 120) &&
+      isValidString(data.dateTimeIso, 10, 40) &&
+      isValidString(data.place, 1, 120) &&
+      isValidString(data.note, 0, 600) &&
+      isValidId(data.createdByUid) &&
+      isValidString(data.createdByName, 1, 60) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidEventRsvp(data) {
+      return data.keys().hasAll(['uid', 'memberName', 'avatarKey', 'response', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'memberName', 'avatarKey', 'response', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidString(data.memberName, 1, 60) &&
+        isValidString(data.avatarKey, 1, 128) &&
+        data.response in ['حاضر', 'ما اگدر', 'يمكن'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJamiaCollection(data) {
+      return data.keys().hasAll([
+        'title', 'beneficiary', 'targetAmountIqd', 'deadlineIso',
+        'note', 'status', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'title', 'beneficiary', 'targetAmountIqd', 'deadlineIso',
+        'note', 'status', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidString(data.title, 2, 120) &&
+      isValidString(data.beneficiary, 1, 100) &&
+      data.targetAmountIqd is number && data.targetAmountIqd > 0 && data.targetAmountIqd <= 1000000000 &&
+      isValidString(data.deadlineIso, 8, 40) &&
+      isValidString(data.note, 0, 400) &&
+      data.status in ['open', 'closed'] &&
+      isValidId(data.createdByUid) &&
+      isValidString(data.createdByName, 1, 60) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidJamiaContribution(data) {
+      return data.keys().hasAll(['uid', 'memberName', 'avatarKey', 'amountIqd', 'paid', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'memberName', 'avatarKey', 'amountIqd', 'paid', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidString(data.memberName, 1, 60) &&
+        isValidString(data.avatarKey, 1, 128) &&
+        data.amountIqd is number && data.amountIqd >= 0 && data.amountIqd <= 1000000000 &&
+        data.paid is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'chunkCount', 'createdAt']) &&
+        isValidId(data.ownerUid) &&
+        data.kind in ['avatar', 'portrait', 'chat_image', 'chat_voice', 'chat_video', 'chat_file'] &&
+        isValidString(data.mimeType, 3, 64) &&
+        isValidString(data.dataUrl, 6, 450000) &&
+        (!('chunkCount' in data) || (data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 20)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidVoiceChunk(data) {
+      return data.keys().hasAll(['ownerUid', 'index', 'data', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'index', 'data', 'createdAt']) &&
+        isValidId(data.ownerUid) &&
+        data.index is number && data.index >= 0 && data.index <= 20 &&
+        isValidString(data.data, 1, 680000) &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Match Rules ---
+
+    // 1. Admins
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin() && request.query.limit <= 30;
+      allow create: if isValidId(uid) && isVerifiedUser() && isValidAdmin(incoming()) && (
+        isAdmin() || (isBootstrappedAdmin() && uid == request.auth.uid && incoming().uid == request.auth.uid)
+      ) && incoming().createdAt == request.time;
+      allow update: if isValidId(uid) && isAdmin() && isValidAdmin(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email']);
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 2. Members (Public Diwaniya Roster)
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && isVerifiedUser() && (
+        isAdmin() ||
+        memberId == request.auth.uid ||
+        ((isApprovedMember() || isActiveGuest()) && existing().approvalStatus == 'approved')
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        existing().uid == request.auth.uid ||
+        ((isApprovedMember() || isActiveGuest()) && existing().approvalStatus == 'approved')
+      );
+      allow create: if isValidId(memberId) && isVerifiedUser() && isValidMember(incoming()) &&
+        incoming().joinedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().lastSeen == request.time && (
+          isAdmin() || (
+            memberId == request.auth.uid &&
+            incoming().uid == request.auth.uid &&
+            incoming().approvalStatus == 'pending' &&
+            incoming().seatRole == 'member' &&
+            incoming().seatSide in ['left', 'right']
+          )
+        );
+      allow update: if isValidId(memberId) && isVerifiedUser() && isValidMember(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().joinedAt == existing().joinedAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'seatRole', 'seatSide', 'seatOrder', 'avatarKey',
+            'approvalStatus', 'presence', 'statusLocation', 'lastSeen', 'updatedAt'
+          ])) || (
+            memberId == request.auth.uid &&
+            existing().approvalStatus == 'approved' &&
+            incoming().approvalStatus == existing().approvalStatus &&
+            incoming().seatRole == existing().seatRole &&
+            incoming().seatSide == existing().seatSide &&
+            incoming().seatOrder == existing().seatOrder &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'avatarKey', 'presence', 'statusLocation', 'lastSeen', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(memberId) && isAdmin();
+    }
+
+    // 3. Member Private PII
+    match /memberPrivate/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin() && request.query.limit <= 50;
+      allow create: if isValidId(uid) && isVerifiedUser() && isValidMemberPrivate(incoming()) &&
+        (request.auth.uid == uid || isAdmin()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isVerifiedUser() && isValidMemberPrivate(incoming()) &&
+        (request.auth.uid == uid || isAdmin()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt']);
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 4. Diwaniya Room Settings & Portraits
+    match /diwaniyaSettings/{settingId} {
+      allow get: if isValidId(settingId) && isVerifiedUser() && (isApprovedMember() || isActiveGuest());
+      allow list: if false;
+      allow create: if isValidId(settingId) && isAdmin() && isValidDiwaniyaSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isAdmin() && isValidDiwaniyaSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'roomTitle', 'portraitLeftMediaKey', 'portraitLeftTitle',
+          'portraitRightMediaKey', 'portraitRightTitle', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // 5. Guest Invites
+    match /guestInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && isApprovedMember() && (
+        isAdmin() || existing().createdByUid == request.auth.uid
+      );
+      allow create: if isValidId(inviteId) && isApprovedMember() && isValidGuestInvite(incoming()) &&
+        incoming().inviteId == inviteId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().guestUid == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteId) && isVerifiedUser() && isValidGuestInvite(incoming()) &&
+        incoming().inviteId == existing().inviteId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'guestName', 'updatedAt'])) ||
+          (existing().createdByUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().status == 'open' && incoming().status == 'active' && incoming().guestUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'guestName', 'status', 'updatedAt']))
+        );
+      allow delete: if isValidId(inviteId) && (isAdmin() || (isApprovedMember() && existing().createdByUid == request.auth.uid));
+    }
+
+    // 6. Guest Sessions
+    match /guestSessions/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (isApprovedMember() || isActiveGuest() || request.auth.uid == uid);
+      allow list: if isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
+        request.query.limit <= 20;
+      allow create: if isValidId(uid) && isVerifiedUser() && request.auth.uid == uid &&
+        isValidGuestSession(incoming()) &&
+        incoming().uid == uid &&
+        incoming().lastSeen == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/guestInvites/$(incoming().inviteId));
+      allow update: if isValidId(uid) && isVerifiedUser() && isValidGuestSession(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().inviteId == existing().inviteId &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['presence', 'lastSeen', 'updatedAt', 'guestName'])) || (
+            request.auth.uid == uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['presence', 'lastSeen', 'updatedAt', 'guestName'])
+          )
+        );
+      allow delete: if isValidId(uid) && (isAdmin() || request.auth.uid == uid);
+    }
+
+    // 7. Group Chat Messages (Approved Members + Active Guests)
+    match /groupMessages/{msgId} {
+      allow get: if isValidId(msgId) && isVerifiedUser() && (isApprovedMember() || isActiveGuest());
+      allow list: if isVerifiedUser() && (isApprovedMember() || isActiveGuest()) && request.query.limit <= 100;
+      allow create: if isValidId(msgId) && isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
+        isValidGroupMessage(incoming()) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (isApprovedMember() || incoming().isGuest == true);
+      allow update: if isValidId(msgId) && isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
+        isValidGroupMessage(incoming()) &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['readBy']);
+      allow delete: if isValidId(msgId) && (isAdmin() || (isVerifiedUser() && existing().senderUid == request.auth.uid));
+    }
+
+    // 8. Private 1-to-1 Threads & Messages (Approved Members ONLY)
+    match /privateThreads/{threadId} {
+      allow get: if isValidId(threadId) && isApprovedMember() && request.auth.uid in existing().participants;
+      allow list: if isApprovedMember() && request.auth.uid in existing().participants;
+      allow create: if isValidId(threadId) && isApprovedMember() && isValidPrivateThread(incoming()) &&
+        request.auth.uid in incoming().participants &&
+        incoming().lastSenderUid == request.auth.uid &&
+        incoming().lastMessageAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(threadId) && isApprovedMember() && isValidPrivateThread(incoming()) &&
+        request.auth.uid in existing().participants &&
+        incoming().participants == existing().participants &&
+        incoming().lastSenderUid == request.auth.uid &&
+        incoming().lastMessageAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastSenderUid', 'lastMessageAt', 'updatedAt']);
+      allow delete: if isValidId(threadId) && isAdmin();
+
+      match /messages/{msgId} {
+        allow get: if isValidId(threadId) && isValidId(msgId) && isApprovedMember() &&
+          request.auth.uid in get(/databases/$(database)/documents/privateThreads/$(threadId)).data.participants;
+        allow list: if isValidId(threadId) && isApprovedMember() &&
+          request.auth.uid in get(/databases/$(database)/documents/privateThreads/$(threadId)).data.participants &&
+          request.query.limit <= 100;
+        allow create: if isValidId(threadId) && isValidId(msgId) && isApprovedMember() &&
+          isValidPrivateMessage(incoming()) &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/privateThreads/$(threadId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/privateThreads/$(threadId)).data.participants;
+        allow update: if isValidId(threadId) && isValidId(msgId) && isApprovedMember() &&
+          isValidPrivateMessage(incoming()) &&
+          request.auth.uid in get(/databases/$(database)/documents/privateThreads/$(threadId)).data.participants &&
+          incoming().senderUid == existing().senderUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['readBy']);
+        allow delete: if isValidId(threadId) && isValidId(msgId) && (isAdmin() || existing().senderUid == request.auth.uid);
+      }
+    }
+
+    // 9. Typing Indicators
+    match /typingIndicators/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (isApprovedMember() || isActiveGuest());
+      allow list: if isVerifiedUser() && (isApprovedMember() || isActiveGuest()) && request.query.limit <= 30;
+      allow create: if isValidId(uid) && isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
+        request.auth.uid == uid &&
+        isValidTypingIndicator(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
+        request.auth.uid == uid &&
+        isValidTypingIndicator(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'targetId', 'isTyping', 'updatedAt']);
+      allow delete: if isValidId(uid) && (request.auth.uid == uid || isAdmin());
+    }
+
+    // 10. Events & RSVPs (Approved Members ONLY)
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && isApprovedMember();
+      allow list: if isApprovedMember() && request.query.limit <= 50;
+      allow create: if isValidId(eventId) && isApprovedMember() && isValidFamilyEvent(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(eventId) && isApprovedMember() && isValidFamilyEvent(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'dateTimeIso', 'place', 'note', 'updatedAt']) &&
+        (isAdmin() || existing().createdByUid == request.auth.uid);
+      allow delete: if isValidId(eventId) && isApprovedMember() && (isAdmin() || existing().createdByUid == request.auth.uid);
+
+      match /rsvps/{uid} {
+        allow get: if isValidId(eventId) && isValidId(uid) && isApprovedMember();
+        allow list: if isValidId(eventId) && isApprovedMember() && request.query.limit <= 50;
+        allow create: if isValidId(eventId) && isValidId(uid) && isApprovedMember() &&
+          request.auth.uid == uid &&
+          isValidEventRsvp(incoming()) &&
+          incoming().uid == uid &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/events/$(eventId));
+        allow update: if isValidId(eventId) && isValidId(uid) && isApprovedMember() &&
+          request.auth.uid == uid &&
+          isValidEventRsvp(incoming()) &&
+          incoming().uid == uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberName', 'avatarKey', 'response', 'updatedAt']) &&
+          exists(/databases/$(database)/documents/events/$(eventId));
+        allow delete: if isValidId(eventId) && isValidId(uid) && (isAdmin() || request.auth.uid == uid);
+      }
+    }
+
+    // 11. Jamia Collections & Contributions (Approved Members ONLY)
+    match /collections/{collectionId} {
+      allow get: if isValidId(collectionId) && isApprovedMember();
+      allow list: if isApprovedMember() && request.query.limit <= 50;
+      allow create: if isValidId(collectionId) && isApprovedMember() && isValidJamiaCollection(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(collectionId) && isApprovedMember() && isValidJamiaCollection(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'beneficiary', 'targetAmountIqd', 'deadlineIso', 'note', 'status', 'updatedAt'
+        ]) && (
+          isAdmin() || (
+            existing().createdByUid == request.auth.uid &&
+            existing().status == 'open'
+          )
+        );
+      allow delete: if isValidId(collectionId) && isApprovedMember() && (isAdmin() || existing().createdByUid == request.auth.uid);
+
+      match /contributions/{uid} {
+        allow get: if isValidId(collectionId) && isValidId(uid) && isApprovedMember();
+        allow list: if isValidId(collectionId) && isApprovedMember() && request.query.limit <= 50;
+        allow create: if isValidId(collectionId) && isValidId(uid) && isApprovedMember() &&
+          isValidJamiaContribution(incoming()) &&
+          incoming().uid == uid &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/collections/$(collectionId)) && (
+            isAdmin() || (
+              request.auth.uid == uid &&
+              get(/databases/$(database)/documents/collections/$(collectionId)).data.status == 'open'
+            )
+          );
+        allow update: if isValidId(collectionId) && isValidId(uid) && isApprovedMember() &&
+          isValidJamiaContribution(incoming()) &&
+          incoming().uid == uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberName', 'avatarKey', 'amountIqd', 'paid', 'updatedAt']) &&
+          exists(/databases/$(database)/documents/collections/$(collectionId)) && (
+            isAdmin() || (
+              request.auth.uid == uid &&
+              get(/databases/$(database)/documents/collections/$(collectionId)).data.status == 'open'
+            )
+          );
+        allow delete: if isValidId(collectionId) && isValidId(uid) && isAdmin();
+      }
+    }
+
+    // 12. Media Assets & Voice Chunks
+    match /media/{mediaId} {
+      allow get: if isValidId(mediaId) && isVerifiedUser() && (isApprovedMember() || isActiveGuest());
+      allow list: if false;
+      allow create: if isValidId(mediaId) && isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
+        isValidMediaAsset(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(mediaId) && (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
+
+      match /voiceChunks/{chunkId} {
+        allow get: if isValidId(mediaId) && isValidId(chunkId) &&
+          isVerifiedUser() && (isApprovedMember() || isActiveGuest());
+        allow list: if isValidId(mediaId) &&
+          isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
+          request.query.limit <= 25;
+        allow create: if isValidId(mediaId) && isValidId(chunkId) &&
+          isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
+          isValidVoiceChunk(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/media/$(mediaId)) &&
+          get(/databases/$(database)/documents/media/$(mediaId)).data.ownerUid == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(mediaId) && isValidId(chunkId) &&
+          (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
+      }
+    }
+  }
+}

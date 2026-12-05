@@ -1,0 +1,6 @@
+{
+  "name": "الإمارة — الديوانية الافتراضية",
+  "description": "ديوانية عائلية افتراضية خاصة تجمع شباب العائلة في مجلس حي مع الدردشة الصوتية والنصية والمناسبات والجمعية.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,166 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Cairo', sans-serif;
+    --font-body: 'Tajawal', 'Cairo', sans-serif;
+    --diwaniya-bg: #140C07;
+    --diwaniya-surface: #1E130C;
+    --diwaniya-surface-elevated: #2A1B12;
+    --diwaniya-crimson: #8B1E1E;
+    --diwaniya-gold: #D4AF37;
+    --diwaniya-gold-soft: #F3D98B;
+    --diwaniya-cream: #F7EFE4;
+    --diwaniya-muted: #B9A590;
+  }
+
+  html {
+    font-family: var(--font-body);
+    background-color: var(--diwaniya-bg);
+    color: var(--diwaniya-cream);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+/* Subtle traditional woven carpet & dark wood surface patterns */
+.diwaniya-wood-surface {
+  background-color: #1B110A;
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(212, 175, 55, 0.09) 0%, transparent 58%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 224, 178, 0.015) 0px,
+      rgba(255, 224, 178, 0.015) 2px,
+      transparent 2px,
+      transparent 28px
+    );
+}
+
+.diwaniya-carpet-trim {
+  background-image:
+    repeating-linear-gradient(
+      45deg,
+      rgba(212, 175, 55, 0.14) 0px,
+      rgba(212, 175, 55, 0.14) 4px,
+      rgba(139, 30, 30, 0.25) 4px,
+      rgba(139, 30, 30, 0.25) 12px
+    );
+}
+
+/* Subtle breathing animation for online seated characters (bottom-center origin, scaleY up to 1.014) */
+@keyframes characterBreathe {
+  0%, 100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(1.014);
+  }
+}
+
+@keyframes lanternGlow {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.96;
+    transform: scale(1.04);
+  }
+}
+
+.diwaniya-char-img {
+  transform-origin: bottom center;
+  transition: filter 0.6s ease, opacity 0.6s ease;
+  will-change: transform, filter;
+}
+
+.diwaniya-char-online {
+  filter: grayscale(0) brightness(1) contrast(1);
+  animation-name: characterBreathe;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.diwaniya-char-offline {
+  filter: grayscale(1) brightness(0.62) contrast(0.75);
+  animation: none;
+}
+
+.animate-character-idle {
+  animation: characterBreathe 3.8s ease-in-out infinite;
+  transform-origin: bottom center;
+  will-change: transform;
+}
+
+.animate-character-idle-delayed {
+  animation: characterBreathe 4.3s ease-in-out 1.4s infinite;
+  transform-origin: bottom center;
+  will-change: transform;
+}
+
+.animate-lantern-glow {
+  animation: lanternGlow 5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* Comic speech bubble pop-up bounce animation */
+@keyframes comicBubblePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.6) translateY(8px);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1.07) translateY(-2px);
+  }
+  80% {
+    opacity: 1;
+    transform: scale(0.97) translateY(0px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0px);
+  }
+}
+
+.comic-bubble-pop {
+  animation: comicBubblePop 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: bottom center;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .diwaniya-char-online,
+  .animate-character-idle,
+  .animate-character-idle-delayed,
+  .animate-lantern-glow,
+  .comic-bubble-pop {
+    animation: none !important;
+  }
+}
+
+/* iOS safe-area bottom spacing */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(20, 12, 7, 0.6);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.28);
+  border-radius: 9999px;
+}

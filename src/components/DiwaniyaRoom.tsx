@@ -1,0 +1,1742 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Bell,
+  CalendarHeart,
+  ChatsCircle,
+  Check,
+  Coffee,
+  Copy,
+  Crown,
+  FilmStrip,
+  House,
+  Link as LinkIcon,
+  MapPin,
+  Paperclip,
+  Phone,
+  ShieldCheck,
+  SignOut,
+  SpeakerHigh,
+  UserCircle,
+  UserPlus,
+  Users,
+  X,
+} from '@phosphor-icons/react';
+import {
+  doc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebaseConfig';
+import {
+  CanonicalStatusLocation,
+  CharacterId,
+  ChatMessage,
+  DIWANIYA_CHARACTERS,
+  DIWANIYA_ROOM_BG,
+  DiwaniyaCharacterSlot,
+  FamilyEvent,
+  GUEST_SEAT_COORDS,
+  GuestSession,
+  Member,
+  STATUS_OPTIONS,
+  getStatusMeta,
+} from '../types/diwaniya';
+import { formatRelativeArabic, formatTimeArabic, isTodayIso } from '../utils/arabicTime';
+import {
+  hasAskedLocationOnce,
+  hasLocalHomeAnchor,
+  hasLocalWorkAnchor,
+  markLocationAsked,
+  resolveApproximateStatus,
+  saveCurrentSpotLocally,
+} from '../utils/locationPrivacy';
+import { createSafeId, fetchMediaDataUrl } from '../utils/media';
+import { getPreloadedCharAspects } from '../utils/preloadAssets';
+import { CharacterAvatar } from './CharacterAvatar';
+import { StatusPhosphorIcon, StickerPhosphorIcon } from './DiwaniyaIcons';
+import { PWAInstallButton } from './PWABanner';
+
+const ROOM_ASPECT_RATIO = 1080 / 2341;
+const BUBBLE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const BUBBLE_FADE_MS = 900;
+
+interface DiwaniyaRoomProps {
+  currentUid: string;
+  currentMember: Member | null;
+  currentGuest: GuestSession | null;
+  isAdmin: boolean;
+  isGuest: boolean;
+  members: Member[];
+  guestSessions: GuestSession[];
+  groupMessages?: ChatMessage[];
+  events: FamilyEvent[];
+  onStartPrivateChat: (targetMember: Member) => void;
+  onOpenGroupChat: () => void;
+  onNavigateEvents: () => void;
+  onOpenAdminPanel: () => void;
+  onSignOut: () => void;
+  assetsReady?: boolean;
+}
+
+interface SelectedSeatInfo {
+  slot: DiwaniyaCharacterSlot;
+  member: Member | null;
+}
+
+interface ActiveBubbleItem {
+  key: string;
+  message: ChatMessage;
+  sentAtMs: number;
+  centerX: number;
+  headTopPct: number;
+  isFading: boolean;
+}
+
+function formatDurationShort(sec: number): string {
+  const safe = Math.max(0, Math.round(sec || 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function isEmojiOrStickerOnly(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('sticker:')) return true;
+  const hasPictographic = /\p{Extended_Pictographic}/u.test(trimmed);
+  if (!hasPictographic) return false;
+  const stripped = trimmed.replace(
+    /[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}\s]/gu,
+    ''
+  );
+  return stripped.length === 0;
+}
+
+const BubbleImageThumb: React.FC<{ mediaId: string }> = ({ mediaId }) => {
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!mediaId) return;
+    fetchMediaDataUrl(mediaId)
+      .then((url) => {
+        if (active) setSrc(url);
+      })
+      .catch(() => {
+        if (active) setSrc(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mediaId]);
+
+  if (!src) {
+    return (
+      <div className="h-[60px] w-[60px] rounded-xl bg-[#E9DFD3] animate-pulse" />
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt="صورة"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      className="h-[60px] w-[60px] rounded-xl object-cover border border-black/10"
+    />
+  );
+};
+
+const SeatedGuestSilhouette: React.FC<{
+  online: boolean;
+  name: string;
+}> = ({ online, name }) => (
+  <svg
+    viewBox="0 0 180 210"
+    className={`w-full h-auto block diwaniya-char-img ${
+      online ? 'diwaniya-char-online' : 'diwaniya-char-offline'
+    }`}
+    style={
+      online
+        ? { animationDuration: '3.7s', animationDelay: '0.9s' }
+        : undefined
+    }
+    role="img"
+    aria-label={`الضيف ${name}`}
+  >
+    <defs>
+      <linearGradient id="guestThobe" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#F5EFE6" />
+        <stop offset="100%" stopColor="#DDD0BE" />
+      </linearGradient>
+      <linearGradient id="guestBisht" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stopColor="#3B2518" />
+        <stop offset="100%" stopColor="#23140B" />
+      </linearGradient>
+    </defs>
+    <path
+      d="M22 182 C20 154, 48 140, 92 140 C138 140, 162 156, 158 184 C154 202, 128 206, 90 206 C50 206, 24 200, 22 182 Z"
+      fill="url(#guestThobe)"
+    />
+    <path
+      d="M42 158 C44 106, 62 90, 92 90 C124 90, 142 106, 144 158 Z"
+      fill="url(#guestThobe)"
+    />
+    <path
+      d="M42 158 C44 106, 64 90, 82 90 L76 164 L36 168 Z"
+      fill="url(#guestBisht)"
+    />
+    <path
+      d="M144 158 C142 106, 122 90, 106 90 L114 164 L152 168 Z"
+      fill="url(#guestBisht)"
+    />
+    <path d="M80 94 L75 162 M108 94 L114 162" stroke="#D4AF37" strokeWidth="3" />
+    <rect x="78" y="72" width="24" height="22" rx="8" fill="#D59E74" />
+    <path
+      d="M52 54 C50 18, 130 18, 128 54 L138 118 L44 114 Z"
+      fill="#FBF6EF"
+      stroke="#9B2226"
+      strokeWidth="2.5"
+      strokeDasharray="5 3"
+    />
+    <ellipse cx="88" cy="56" rx="22" ry="26" fill="#DDA87E" />
+    <path d="M62 34 C66 20, 110 20, 114 34 Z" fill="#FFFFFF" />
+    <ellipse cx="88" cy="27" rx="23" ry="5.5" fill="#181210" stroke="#D4AF37" strokeWidth="1" />
+    <path
+      d="M66 60 C68 77, 77 83, 88 83 C99 83, 108 77, 110 60 C106 68, 98 72, 88 72 C78 72, 70 68, 66 60 Z"
+      fill="#231914"
+    />
+    <circle cx="79" cy="54" r="2.7" fill="#1B120D" />
+    <circle cx="96" cy="54" r="2.7" fill="#1B120D" />
+    <path d="M74 47 Q79 45 83 47" stroke="#231914" strokeWidth="2.3" fill="none" strokeLinecap="round" />
+    <path d="M92 47 Q96 45 101 47" stroke="#231914" strokeWidth="2.3" fill="none" strokeLinecap="round" />
+    <path d="M81 67 Q88 71 94 67" stroke="#FFFDF9" strokeWidth="2.2" fill="none" strokeLinecap="round" />
+    <circle cx="64" cy="144" r="9" fill="#DDA87E" />
+    <rect x="52" y="132" width="12" height="16" rx="3" fill="#A16207" stroke="#F3D98B" strokeWidth="1.4" />
+  </svg>
+);
+
+export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
+  currentUid,
+  currentMember,
+  currentGuest,
+  isAdmin,
+  isGuest,
+  members,
+  guestSessions,
+  groupMessages = [],
+  events,
+  onStartPrivateChat,
+  onOpenGroupChat,
+  onNavigateEvents,
+  onOpenAdminPanel,
+  onSignOut,
+  assetsReady = true,
+}) => {
+  const [selectedSeat, setSelectedSeat] = useState<SelectedSeatInfo | null>(null);
+  const [showStatusPicker, setShowStatusPicker] = useState(false);
+  const [selectedGuest, setSelectedGuest] = useState<GuestSession | null>(null);
+
+  // Toolbar sheets
+  const [showContactsSheet, setShowContactsSheet] = useState(false);
+  const [showAlertsSheet, setShowAlertsSheet] = useState(false);
+  const [showProfileSheet, setShowProfileSheet] = useState(false);
+
+  // Exact height ratio per character image to anchor speech bubbles right above name/status pill
+  const [charAspectById, setCharAspectById] = useState<Record<string, number>>(() =>
+    getPreloadedCharAspects()
+  );
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // Location privacy prompt & anchors
+  const [showLocationAsk, setShowLocationAsk] = useState<boolean>(
+    !isGuest && !hasAskedLocationOnce()
+  );
+  const [locationBusy, setLocationBusy] = useState(false);
+  const [locationHint, setLocationHint] = useState('');
+
+  // Guest invite modal
+  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [generatedLink, setGeneratedLink] = useState('');
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [inviteBusy, setInviteBusy] = useState(false);
+
+  const [linkingBusy, setLinkingBusy] = useState(false);
+
+  const approvedMembers = useMemo(
+    () =>
+      members
+        .filter((m) => m.approvalStatus === 'approved')
+        .sort((a, b) => a.seatOrder - b.seatOrder),
+    [members]
+  );
+
+  const memberByCharacterId = useMemo(() => {
+    const map = new Map<CharacterId, Member>();
+    const claimedUids = new Set<string>();
+
+    for (const char of DIWANIYA_CHARACTERS) {
+      const targetKey = `char:${char.id}`;
+      const match = approvedMembers.find((m) => m.avatarKey === targetKey);
+      if (match) {
+        map.set(char.id, match);
+        claimedUids.add(match.uid);
+      }
+    }
+
+    if (!map.has('azeez')) {
+      const sadr = approvedMembers.find(
+        (m) => m.seatRole === 'sadr_admin' && !claimedUids.has(m.uid)
+      );
+      if (sadr) {
+        map.set('azeez', sadr);
+        claimedUids.add(sadr.uid);
+      }
+    }
+
+    return map;
+  }, [approvedMembers]);
+
+  const activeGuest = useMemo(() => {
+    return guestSessions.find((g) => g.expiresAtMs > nowMs) || null;
+  }, [guestSessions, nowMs]);
+
+  const todayEvents = useMemo(
+    () => events.filter((ev) => isTodayIso(ev.dateTimeIso)),
+    [events]
+  );
+
+  const onlineCount = useMemo(() => {
+    let count = 0;
+    for (const char of DIWANIYA_CHARACTERS) {
+      const m = memberByCharacterId.get(char.id);
+      if (m && m.presence === 'online') count += 1;
+    }
+    if (activeGuest && activeGuest.presence === 'online') count += 1;
+    return count;
+  }, [memberByCharacterId, activeGuest]);
+
+  const latestGroupMessage = useMemo(() => {
+    if (groupMessages.length === 0) return null;
+    let best = groupMessages[0];
+    let bestMs = best.createdAt ? best.createdAt.toMillis() : 0;
+    for (const msg of groupMessages) {
+      const ms = msg.createdAt ? msg.createdAt.toMillis() : Date.now();
+      if (ms >= bestMs) {
+        best = msg;
+        bestMs = ms;
+      }
+    }
+    return best;
+  }, [groupMessages]);
+
+  // Build map of each sender's latest group message
+  const latestMessageByUid = useMemo(() => {
+    const map = new Map<string, { msg: ChatMessage; sentAtMs: number }>();
+    for (const msg of groupMessages) {
+      const sentAtMs = msg.createdAt ? msg.createdAt.toMillis() : Date.now();
+      const prev = map.get(msg.senderUid);
+      if (!prev || sentAtMs >= prev.sentAtMs) {
+        map.set(msg.senderUid, { msg, sentAtMs });
+      }
+    }
+    return map;
+  }, [groupMessages]);
+
+  // Refresh clock smoothly whenever bubbles are within 10-minute lifecycle
+  useEffect(() => {
+    if (latestMessageByUid.size === 0) return;
+    const currentNow = Date.now();
+    setNowMs(currentNow);
+
+    let nextWakeMs = 30000;
+    latestMessageByUid.forEach(({ sentAtMs }) => {
+      const fadeAt = sentAtMs + BUBBLE_TTL_MS - BUBBLE_FADE_MS;
+      const expireAt = sentAtMs + BUBBLE_TTL_MS;
+      if (fadeAt > currentNow) {
+        nextWakeMs = Math.min(nextWakeMs, fadeAt - currentNow + 30);
+      } else if (expireAt > currentNow) {
+        nextWakeMs = Math.min(nextWakeMs, expireAt - currentNow + 30);
+      }
+    });
+
+    const timer = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, Math.max(250, nextWakeMs));
+
+    return () => window.clearTimeout(timer);
+  }, [latestMessageByUid, nowMs]);
+
+  // Compute active comic speech bubbles for seated characters (+ guest seat)
+  const activeBubbles = useMemo(() => {
+    const list: ActiveBubbleItem[] = [];
+
+    for (const char of DIWANIYA_CHARACTERS) {
+      const linkedMember = memberByCharacterId.get(char.id);
+      if (!linkedMember) continue;
+      const latest = latestMessageByUid.get(linkedMember.uid);
+      if (!latest) continue;
+
+      const ageMs = nowMs - latest.sentAtMs;
+      if (ageMs >= BUBBLE_TTL_MS) continue;
+
+      const imgRatio = charAspectById[char.id] ?? 1.25;
+      const charHeightPct = char.widthPct * imgRatio * ROOM_ASPECT_RATIO;
+      const headTopPct = char.feetYPct - charHeightPct;
+
+      list.push({
+        key: `${char.id}-${latest.msg.id}`,
+        message: latest.msg,
+        sentAtMs: latest.sentAtMs,
+        centerX: char.leftPct + char.widthPct / 2,
+        headTopPct,
+        isFading: ageMs >= BUBBLE_TTL_MS - BUBBLE_FADE_MS,
+      });
+    }
+
+    if (activeGuest) {
+      const latest = latestMessageByUid.get(activeGuest.uid);
+      if (latest) {
+        const ageMs = nowMs - latest.sentAtMs;
+        if (ageMs < BUBBLE_TTL_MS) {
+          const guestHeightPct =
+            GUEST_SEAT_COORDS.widthPct * (210 / 180) * ROOM_ASPECT_RATIO;
+          list.push({
+            key: `guest-${latest.msg.id}`,
+            message: latest.msg,
+            sentAtMs: latest.sentAtMs,
+            centerX: GUEST_SEAT_COORDS.leftPct + GUEST_SEAT_COORDS.widthPct / 2,
+            headTopPct: GUEST_SEAT_COORDS.feetYPct - guestHeightPct,
+            isFading: ageMs >= BUBBLE_TTL_MS - BUBBLE_FADE_MS,
+          });
+        }
+      }
+    }
+
+    // Sort oldest -> newest so newest renders last with highest z-index
+    list.sort((a, b) => a.sentAtMs - b.sentAtMs);
+    return list;
+  }, [memberByCharacterId, activeGuest, latestMessageByUid, nowMs, charAspectById]);
+
+  useEffect(() => {
+    if (!currentMember || isGuest) return;
+    const raw = currentMember.statusLocation as string;
+    if (raw === 'في البيت' || raw === 'في الدوام' || raw === 'خارج') {
+      const meta = getStatusMeta(raw);
+      updateDoc(doc(db, 'members', currentUid), {
+        statusLocation: meta.value,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  }, [currentMember, currentUid, isGuest]);
+
+  const handleManualStatus = async (status: CanonicalStatusLocation) => {
+    if (!currentMember || isGuest) return;
+    try {
+      await updateDoc(doc(db, 'members', currentUid), {
+        statusLocation: status,
+        lastSeen: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `members/${currentUid}`);
+    }
+  };
+
+  const handleEnableAutoLocation = async () => {
+    setLocationBusy(true);
+    try {
+      const resolved = await resolveApproximateStatus();
+      if (resolved) {
+        markLocationAsked(true);
+        setShowLocationAsk(false);
+        await handleManualStatus(resolved);
+        setLocationHint(`تم تحديث حالتك لحالها: ${resolved}`);
+      } else {
+        markLocationAsked(false);
+        setShowLocationAsk(false);
+        setLocationHint('ما عطيتنا صلاحية الموقع — تقدر تختار حالتك بيدك.');
+      }
+    } finally {
+      setLocationBusy(false);
+    }
+  };
+
+  const handleSetLocalAnchor = async (kind: 'home' | 'work') => {
+    setLocationBusy(true);
+    const ok = await saveCurrentSpotLocally(kind);
+    setLocationBusy(false);
+    if (ok) {
+      setLocationHint(
+        kind === 'home'
+          ? 'انحفظ موقع البيت بجهازك بس (ما يطلع لأحد أبد).'
+          : 'انحفظ موقع الدوام بجهازك بس (ما يطلع لأحد أبد).'
+      );
+      handleManualStatus(kind === 'home' ? 'بالبيت' : 'بالدوام');
+    } else {
+      setLocationHint('ما قدرنا نحدد موقعك الحين، تأكد إن الموقع مفعّل بالمتصفح.');
+    }
+  };
+
+  const handleCreateGuestInvite = async () => {
+    if (!isAdmin || !currentMember) return;
+    setShowInviteModal(true);
+    setInviteBusy(true);
+    setGeneratedLink('');
+    setCopiedLink(false);
+    try {
+      const inviteId = createSafeId('gst');
+      const expiresAtMs = Date.now() + 6 * 60 * 60 * 1000;
+      await setDoc(doc(db, 'guestInvites', inviteId), {
+        inviteId,
+        createdByUid: currentUid,
+        createdByName: currentMember.displayName,
+        guestUid: '',
+        guestName: '',
+        seatNumber: 1,
+        status: 'open',
+        expiresAtMs,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setGeneratedLink(`${window.location.origin}/?guest=${inviteId}`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'guestInvites');
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const handleCopyInvite = async () => {
+    if (!generatedLink) return;
+    try {
+      await navigator.clipboard.writeText(generatedLink);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      // Clipboard fallback ignored cleanly
+    }
+  };
+
+  const handleAdminLinkCharacter = async (
+    charId: CharacterId,
+    targetUid: string
+  ) => {
+    if (!isAdmin) return;
+    setLinkingBusy(true);
+    try {
+      const charKey = `char:${charId}`;
+      const previousOwner = approvedMembers.find(
+        (m) => m.avatarKey === charKey && m.uid !== targetUid
+      );
+      if (previousOwner) {
+        await updateDoc(doc(db, 'members', previousOwner.uid), {
+          avatarKey: 'svg:1',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (targetUid) {
+        await updateDoc(doc(db, 'members', targetUid), {
+          avatarKey: charKey,
+          updatedAt: serverTimestamp(),
+        });
+        const nextMember = approvedMembers.find((m) => m.uid === targetUid) || null;
+        if (selectedSeat && selectedSeat.slot.id === charId) {
+          setSelectedSeat({
+            slot: selectedSeat.slot,
+            member: nextMember ? { ...nextMember, avatarKey: charKey } : null,
+          });
+        }
+      } else if (selectedSeat && selectedSeat.slot.id === charId) {
+        setSelectedSeat({ slot: selectedSeat.slot, member: null });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'members');
+    } finally {
+      setLinkingBusy(false);
+    }
+  };
+
+  const handleCharacterTap = (slot: DiwaniyaCharacterSlot, linkedMember: Member | null) => {
+    if (!isGuest && linkedMember && linkedMember.uid === currentUid) {
+      setShowStatusPicker(true);
+      return;
+    }
+    setSelectedSeat({ slot, member: linkedMember });
+  };
+
+  const renderBubbleContent = (msg: ChatMessage) => {
+    switch (msg.type) {
+      case 'voice':
+        return (
+          <span
+            dir="rtl"
+            className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-extrabold text-[#1A110B] tabular-nums whitespace-nowrap"
+          >
+            <SpeakerHigh weight="duotone" className="h-4 w-4 text-[#B6891B] shrink-0" />
+            <span>{formatDurationShort(msg.voiceDurationSec)}</span>
+          </span>
+        );
+      case 'image':
+        return <BubbleImageThumb mediaId={msg.mediaId} />;
+      case 'video':
+        return (
+          <span
+            dir="rtl"
+            className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-extrabold text-[#1A110B] tabular-nums whitespace-nowrap"
+          >
+            <FilmStrip weight="duotone" className="h-4 w-4 text-[#B6891B] shrink-0" />
+            <span>
+              {formatDurationShort(msg.videoDurationSec ?? msg.voiceDurationSec ?? 0)}
+            </span>
+          </span>
+        );
+      case 'file':
+        return (
+          <span
+            dir="rtl"
+            className="inline-flex items-center gap-1.5 max-w-full text-[11px] sm:text-xs font-bold text-[#1A110B]"
+          >
+            <Paperclip weight="duotone" className="h-4 w-4 text-[#B6891B] shrink-0" />
+            <span className="truncate">{msg.fileName || msg.text || 'ملف'}</span>
+          </span>
+        );
+      case 'location':
+        return (
+          <span
+            dir="rtl"
+            className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-extrabold text-[#1A110B] whitespace-nowrap"
+          >
+            <MapPin weight="duotone" className="h-4 w-4 text-[#B6891B] shrink-0" />
+            <span>موقع</span>
+          </span>
+        );
+      case 'sticker':
+        return (
+          <span className="flex items-center justify-center py-0.5">
+            <StickerPhosphorIcon
+              value={msg.text}
+              color="#B6891B"
+              className="h-8 w-8"
+            />
+          </span>
+        );
+      case 'text':
+      default: {
+        if (isEmojiOrStickerOnly(msg.text)) {
+          if (msg.text.trim().startsWith('sticker:')) {
+            return (
+              <span className="flex items-center justify-center py-0.5">
+                <StickerPhosphorIcon
+                  value={msg.text.trim()}
+                  color="#B6891B"
+                  className="h-8 w-8"
+                />
+              </span>
+            );
+          }
+          return (
+            <span className="block text-center text-2xl sm:text-3xl leading-none py-0.5">
+              {msg.text.trim()}
+            </span>
+          );
+        }
+        return (
+          <p
+            dir="rtl"
+            className="text-[11px] sm:text-xs font-bold leading-snug text-[#1A110B] line-clamp-2 break-words text-right"
+          >
+            {msg.text}
+          </p>
+        );
+      }
+    }
+  };
+
+  const renderFloorFeedPreview = (msg: ChatMessage) => {
+    switch (msg.type) {
+      case 'voice':
+        return (
+          <span className="inline-flex items-center gap-1 text-[#B9A590]">
+            <SpeakerHigh weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37]" />
+            <span className="tabular-nums">رسالة صوتية {formatDurationShort(msg.voiceDurationSec)}</span>
+          </span>
+        );
+      case 'image':
+        return <span className="text-[#B9A590]">أرسل صورة</span>;
+      case 'video':
+        return (
+          <span className="inline-flex items-center gap-1 text-[#B9A590]">
+            <FilmStrip weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37]" />
+            <span>مقطع فيديو</span>
+          </span>
+        );
+      case 'file':
+        return (
+          <span className="inline-flex items-center gap-1 text-[#B9A590] truncate">
+            <Paperclip weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37] shrink-0" />
+            <span className="truncate">{msg.fileName || 'ملف'}</span>
+          </span>
+        );
+      case 'location':
+        return (
+          <span className="inline-flex items-center gap-1 text-[#B9A590]">
+            <MapPin weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37]" />
+            <span>موقع</span>
+          </span>
+        );
+      case 'sticker':
+        return (
+          <span className="inline-flex items-center gap-1 text-[#B9A590]">
+            <StickerPhosphorIcon value={msg.text} className="h-3.5 w-3.5" />
+            <span>ملصق</span>
+          </span>
+        );
+      default:
+        return <span className="truncate text-[#E8DAC6]">{msg.text}</span>;
+    }
+  };
+
+  const myDisplayName = currentMember?.displayName || currentGuest?.guestName || 'ضيف';
+
+  return (
+    <div
+      className={`fixed inset-0 overflow-hidden bg-[#140C07] select-none transition-opacity duration-500 ${
+        assetsReady ? 'opacity-100' : 'opacity-0'
+      }`}
+    >
+      {/* FULL-SCREEN FIXED DIWANIYA ROOM BOX (1080/2341, width max(100vw, 100dvh * 1080 / 2341), centered horizontally, aligned to top) */}
+      <div
+        dir="ltr"
+        style={{
+          aspectRatio: '1080 / 2341',
+          width: 'max(100vw, calc(100dvh * 1080 / 2341))',
+          left: '50%',
+          top: 0,
+          transform: 'translateX(-50%)',
+        }}
+        className="absolute select-none"
+      >
+        {/* Full-bleed Room Background */}
+        <img
+          src={DIWANIYA_ROOM_BG}
+          alt="مجلس ديوانية الإمارة"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className="block h-full w-full object-cover pointer-events-none"
+        />
+
+        {/* 9 Family Member Characters in exact back-to-front order */}
+        {DIWANIYA_CHARACTERS.map((char) => {
+          const linkedMember = memberByCharacterId.get(char.id) || null;
+          const isOnline = Boolean(linkedMember && linkedMember.presence === 'online');
+          const isSelf = Boolean(linkedMember && linkedMember.uid === currentUid);
+          const labelName = linkedMember ? linkedMember.displayName : char.name;
+
+          return (
+            <button
+              key={char.id}
+              type="button"
+              onClick={() => handleCharacterTap(char, linkedMember)}
+              aria-label={labelName}
+              style={{
+                left: `${char.leftPct}%`,
+                width: `${char.widthPct}%`,
+                top: `${char.feetYPct}%`,
+                transform: 'translateY(-100%)',
+              }}
+              className="group absolute cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] rounded-xl"
+            >
+              {/* Name & status pill directly above character's head */}
+              <div
+                dir="rtl"
+                style={{ transition: 'opacity 0.6s ease, border-color 0.6s ease' }}
+                className={`pointer-events-none absolute -top-5 sm:-top-6 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
+                  isSelf
+                    ? 'border border-[#D4AF37] bg-[#140C07]/95 text-[#F3D98B] shadow-[0_0_10px_rgba(212,175,55,0.45)]'
+                    : isOnline
+                      ? 'border border-[#D4AF37]/30 bg-[#140C07]/90 text-[#F7EFE4]'
+                      : 'border border-white/10 bg-[#120A06]/70 text-[#B9A590] opacity-65'
+                }`}
+              >
+                {linkedMember && (
+                  <StatusPhosphorIcon
+                    status={linkedMember.statusLocation}
+                    className="h-3 w-3 shrink-0"
+                  />
+                )}
+                <span className="max-w-[66px] sm:max-w-[78px] truncate">
+                  {labelName}
+                </span>
+              </div>
+
+              {/* Soft dark elliptical floor shadow underneath the seated character */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[1%] w-[90%] h-[11%] rounded-full"
+                style={{
+                  background:
+                    'radial-gradient(ellipse at center, rgba(10, 6, 3, 0.72) 0%, rgba(10, 6, 3, 0.32) 55%, transparent 80%)',
+                }}
+              />
+
+              {/* Cutout Character Image */}
+              <img
+                src={char.imageSrc}
+                alt={labelName}
+                decoding="async"
+                referrerPolicy="no-referrer"
+                draggable={false}
+                onLoad={(e) => {
+                  const img = e.currentTarget;
+                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    const ratio = img.naturalHeight / img.naturalWidth;
+                    setCharAspectById((prev) =>
+                      prev[char.id] === ratio
+                        ? prev
+                        : { ...prev, [char.id]: ratio }
+                    );
+                  }
+                }}
+                style={
+                  isOnline
+                    ? {
+                        animationDuration: `${char.breathDurationSec}s`,
+                        animationDelay: `${char.breathDelaySec}s`,
+                      }
+                    : undefined
+                }
+                className={`relative z-10 block w-full h-auto diwaniya-char-img ${
+                  isOnline ? 'diwaniya-char-online' : 'diwaniya-char-offline'
+                }`}
+              />
+            </button>
+          );
+        })}
+
+        {/* FRONT-RIGHT GUEST SEAT (left 77.5%, width 19%, feetY 56.33%) */}
+        {activeGuest ? (
+          <button
+            type="button"
+            onClick={() => setSelectedGuest(activeGuest)}
+            aria-label={`ضيف: ${activeGuest.guestName}`}
+            style={{
+              left: `${GUEST_SEAT_COORDS.leftPct}%`,
+              width: `${GUEST_SEAT_COORDS.widthPct}%`,
+              top: `${GUEST_SEAT_COORDS.feetYPct}%`,
+              transform: 'translateY(-100%)',
+            }}
+            className="group absolute cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] rounded-xl"
+          >
+            <div
+              dir="rtl"
+              style={{ transition: 'opacity 0.6s ease' }}
+              className={`pointer-events-none absolute -top-5 sm:-top-6 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
+                activeGuest.uid === currentUid
+                  ? 'border border-[#D4AF37] bg-[#140C07]/95 text-[#F3D98B]'
+                  : activeGuest.presence === 'online'
+                    ? 'border border-[#D4AF37]/35 bg-[#140C07]/90 text-[#F7EFE4]'
+                    : 'border border-white/10 bg-[#120A06]/70 text-[#B9A590] opacity-65'
+              }`}
+            >
+              <Coffee weight="duotone" className="h-3 w-3 text-[#D4AF37]" />
+              <span>ضيف</span>
+            </div>
+
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[1%] w-[90%] h-[11%] rounded-full"
+              style={{
+                background:
+                  'radial-gradient(ellipse at center, rgba(10, 6, 3, 0.72) 0%, rgba(10, 6, 3, 0.32) 55%, transparent 80%)',
+              }}
+            />
+
+            <SeatedGuestSilhouette
+              online={activeGuest.presence === 'online'}
+              name={activeGuest.guestName}
+            />
+          </button>
+        ) : (
+          isAdmin && (
+            <button
+              type="button"
+              onClick={handleCreateGuestInvite}
+              aria-label="اعزم ضيف للمقعد الأمامي"
+              style={{
+                left: `${GUEST_SEAT_COORDS.leftPct}%`,
+                width: `${GUEST_SEAT_COORDS.widthPct}%`,
+                top: `${GUEST_SEAT_COORDS.feetYPct}%`,
+                transform: 'translateY(-100%)',
+              }}
+              className="group absolute flex flex-col items-center justify-end pb-[8%] pt-[12%] cursor-pointer focus:outline-none"
+            >
+              <span
+                dir="rtl"
+                className="inline-flex items-center gap-1 rounded-full border border-dashed border-[#D4AF37]/65 bg-[#140C07]/85 px-2 py-1 text-[9px] sm:text-[10px] font-bold text-[#F3D98B] shadow-lg group-hover:bg-[#2A1B12] group-active:scale-95 transition-transform"
+              >
+                <UserPlus weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37] shrink-0" />
+                <span>اعزم ضيف</span>
+              </span>
+            </button>
+          )
+        )}
+
+        {/* COMIC-STYLE SPEECH BUBBLES OVERLAY (sorted oldest -> newest so newest sits on top) */}
+        {activeBubbles.map((bubble, idx) => {
+          let newerNearbyCount = 0;
+          for (let j = idx + 1; j < activeBubbles.length; j += 1) {
+            const newer = activeBubbles[j];
+            if (
+              Math.abs(bubble.centerX - newer.centerX) < 34 &&
+              Math.abs(bubble.headTopPct - newer.headTopPct) < 18
+            ) {
+              newerNearbyCount += 1;
+            }
+          }
+
+          const overlapScale =
+            newerNearbyCount > 0 ? Math.max(0.84, 1 - newerNearbyCount * 0.06) : 1;
+          const overlapOpacity = bubble.isFading
+            ? 0
+            : newerNearbyCount > 0
+              ? Math.max(0.72, 1 - newerNearbyCount * 0.12)
+              : 1;
+
+          const anchorBias =
+            bubble.centerX <= 22 ? 20 : bubble.centerX >= 78 ? 80 : 50;
+
+          return (
+            <div
+              key={bubble.key}
+              style={{
+                left: `${bubble.centerX}%`,
+                top: `calc(${bubble.headTopPct}% - 30px)`,
+                maxWidth: '40%',
+                zIndex: 30 + idx,
+                transform: `translate(-${anchorBias}%, -100%) scale(${overlapScale})`,
+                transformOrigin: `${anchorBias}% bottom`,
+                opacity: overlapOpacity,
+                transition: 'opacity 0.8s ease, transform 0.35s ease',
+              }}
+              className="absolute pointer-events-auto"
+            >
+              <button
+                type="button"
+                onClick={onOpenGroupChat}
+                aria-label="افتح السوالف"
+                className="comic-bubble-pop relative block w-full rounded-2xl bg-white px-2.5 py-1.5 text-[#1A110B] shadow-[0_6px_18px_rgba(0,0,0,0.45)] border border-black/10 hover:brightness-[0.98] active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37]"
+              >
+                {renderBubbleContent(bubble.message)}
+                <span
+                  aria-hidden="true"
+                  style={{ left: `${anchorBias}%` }}
+                  className="pointer-events-none absolute -bottom-1.5 -translate-x-1/2 h-3 w-3 rotate-45 bg-white border-r border-b border-black/10"
+                />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* TRANSPARENT FLOATING TOP TOOLBAR */}
+      <header
+        dir="rtl"
+        className="fixed top-0 left-0 right-0 z-30 pt-safe px-3 py-2 bg-gradient-to-b from-black/70 via-black/30 to-transparent pointer-events-none"
+      >
+        <div className="mx-auto flex max-w-2xl items-center justify-between gap-2">
+          {/* Right side: Crown "الإمارة" + Online count pill */}
+          <div className="pointer-events-auto flex items-center gap-2 min-w-0">
+            <div className="inline-flex items-center gap-1.5">
+              <Crown weight="duotone" className="h-5 w-5 text-[#D4AF37] shrink-0" />
+              <span className="font-display text-base sm:text-lg font-extrabold text-[#F3D98B] drop-shadow whitespace-nowrap">
+                الإمارة
+              </span>
+            </div>
+
+            <div className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/35 bg-[#140C07]/65 px-2.5 py-1 text-[11px] font-bold text-[#F7EFE4] backdrop-blur-md tabular-nums whitespace-nowrap">
+              <Users weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37] shrink-0" />
+              <span>{onlineCount} متواجد</span>
+            </div>
+          </div>
+
+          {/* Left side: House status, Phone, Bell, UserCircle حسابي */}
+          <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+            {!isGuest && currentMember && (
+              <button
+                type="button"
+                onClick={() => setShowStatusPicker(true)}
+                aria-label="حالتي بالمجلس"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border border-[#D4AF37]/30 bg-[#140C07]/65 backdrop-blur-md hover:border-[#D4AF37]/70 active:scale-95 transition-transform"
+              >
+                <House weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowContactsSheet(true)}
+              aria-label="تواصل سريع مع الربع"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border border-[#D4AF37]/30 bg-[#140C07]/65 backdrop-blur-md hover:border-[#D4AF37]/70 active:scale-95 transition-transform"
+            >
+              <Phone weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAlertsSheet(true)}
+              aria-label="التنبيهات"
+              className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border border-[#D4AF37]/30 bg-[#140C07]/65 backdrop-blur-md hover:border-[#D4AF37]/70 active:scale-95 transition-transform"
+            >
+              <Bell weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+              {todayEvents.length > 0 && (
+                <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[#D4AF37]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowProfileSheet(true)}
+              aria-label="حسابي"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-full border border-[#D4AF37]/35 bg-[#140C07]/70 px-2.5 backdrop-blur-md text-xs font-bold text-[#F3D98B] hover:border-[#D4AF37] active:scale-95 transition-transform whitespace-nowrap"
+            >
+              <UserCircle weight="duotone" className="h-5 w-5 text-[#D4AF37] shrink-0" />
+              <span>حسابي</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* ACTIVITY FEED CARDS ON THE FLOOR (above bottom navigation) */}
+      <div
+        dir="rtl"
+        className="fixed bottom-[4.65rem] left-0 right-0 z-20 px-3 pointer-events-none"
+      >
+        <div className="mx-auto max-w-md space-y-1.5">
+          {showLocationAsk && !isGuest && (
+            <div className="pointer-events-auto rounded-2xl border border-[#D4AF37]/30 bg-[#140C07]/80 px-3.5 py-2.5 backdrop-blur-md shadow-lg">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#F3D98B]">
+                    تحديث وضعك تلقائي بالمجلس
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-[#B9A590]">
+                    تحديث تقريبي (بالبيت / بالدوام / بالطريق) بجهازك بس بدون إرسال موقعك لأحد.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={locationBusy}
+                    onClick={handleEnableAutoLocation}
+                    className="min-h-[36px] rounded-xl bg-[#D4AF37] px-3 text-[11px] font-extrabold text-[#1A110B]"
+                  >
+                    {locationBusy ? 'ثواني...' : 'فعّلها'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markLocationAsked(false);
+                      setShowLocationAsk(false);
+                    }}
+                    className="min-h-[36px] rounded-xl border border-[#D4AF37]/25 px-2.5 text-[11px] font-bold text-[#B9A590]"
+                  >
+                    يدوي
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {todayEvents.length > 0 && (
+            <button
+              type="button"
+              onClick={onNavigateEvents}
+              className="pointer-events-auto w-full min-h-[46px] flex items-center justify-between gap-3 rounded-2xl border border-[#D4AF37]/35 bg-[#140C07]/75 px-3.5 py-2 text-right backdrop-blur-md shadow-lg hover:bg-[#1E130C]/85 transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <CalendarHeart weight="duotone" className="h-5 w-5 text-[#D4AF37] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-[#F3D98B]">مناسبة اليوم</p>
+                  <p className="truncate text-xs font-semibold text-[#F7EFE4]">
+                    {todayEvents[0].title} · {todayEvents[0].place}
+                  </p>
+                </div>
+              </div>
+              <span className="text-[11px] font-bold text-[#D4AF37] whitespace-nowrap shrink-0">
+                التفاصيل
+              </span>
+            </button>
+          )}
+
+          {latestGroupMessage ? (
+            <button
+              type="button"
+              onClick={onOpenGroupChat}
+              className="pointer-events-auto w-full min-h-[46px] flex items-center justify-between gap-3 rounded-2xl border border-[#D4AF37]/25 bg-[#140C07]/72 px-3.5 py-2 text-right backdrop-blur-md shadow-lg hover:bg-[#1E130C]/85 transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ChatsCircle weight="duotone" className="h-5 w-5 text-[#D4AF37] shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#F3D98B]">
+                    <span className="truncate">{latestGroupMessage.senderName}</span>
+                    <span className="text-[#8E7963]">·</span>
+                    <span className="text-[#B9A590] font-medium shrink-0">
+                      {formatRelativeArabic(latestGroupMessage.createdAt)}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-xs flex items-center gap-1 truncate">
+                    {renderFloorFeedPreview(latestGroupMessage)}
+                  </div>
+                </div>
+              </div>
+              <span className="text-[11px] font-bold text-[#D4AF37] whitespace-nowrap shrink-0">
+                السوالف
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenGroupChat}
+              className="pointer-events-auto w-full min-h-[46px] flex items-center justify-between gap-3 rounded-2xl border border-[#D4AF37]/25 bg-[#140C07]/72 px-3.5 py-2 text-right backdrop-blur-md shadow-lg hover:bg-[#1E130C]/85 transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ChatsCircle weight="duotone" className="h-5 w-5 text-[#D4AF37] shrink-0" />
+                <p className="text-xs font-semibold text-[#F7EFE4] truncate">
+                  مجلس السوالف مفتوح — ابدأ السلام مع الربع
+                </p>
+              </div>
+              <span className="text-[11px] font-bold text-[#D4AF37] whitespace-nowrap shrink-0">
+                دخول
+              </span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* STATUS PICKER BOTTOM SHEET */}
+      {showStatusPicker && !isGuest && currentMember && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => setShowStatusPicker(false)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto h-1.5 w-10 rounded-full bg-[#D4AF37]/30 sm:hidden" />
+
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-lg font-extrabold text-[#F3D98B]">
+                  وش علومك الحين؟
+                </h3>
+                <p className="text-xs text-[#B9A590]">
+                  اختر وضعك الحين أو خلّه يتحدث لحاله من موقعك التقريبي
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStatusPicker(false)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#B9A590] hover:text-white"
+                aria-label="إغلاق"
+              >
+                <X weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {STATUS_OPTIONS.map((opt) => {
+                const currentMeta = getStatusMeta(currentMember.statusLocation);
+                const active = currentMeta.value === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={async () => {
+                      await handleManualStatus(opt.value);
+                      setShowStatusPicker(false);
+                    }}
+                    className={`min-h-[48px] flex items-center justify-start gap-2.5 rounded-2xl border px-3.5 text-sm font-bold transition-colors ${
+                      active
+                        ? 'border-[#D4AF37] bg-[#8B1E1E] text-[#FFF8EB] shadow-md'
+                        : 'border-[#D4AF37]/20 bg-[#140C07] text-[#F7EFE4] hover:border-[#D4AF37]/50'
+                    }`}
+                  >
+                    <StatusPhosphorIcon
+                      iconKey={opt.iconKey}
+                      color={active ? '#F3D98B' : '#D4AF37'}
+                      className="h-5 w-5 shrink-0"
+                    />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="rounded-2xl border border-[#D4AF37]/20 bg-[#140C07]/80 p-3 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#F3D98B]">
+                <MapPin weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+                <span>تحديث تلقائي من الموقع التقريبي</span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-[#B9A590]">
+                موقع البيت والدوام ينحفظ بجهازك بس عشان يبين إنك بالبيت أو بالدوام أو بالطريق، بدون ما يطلع موقعك الدقيق لأحد.
+              </p>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  disabled={locationBusy}
+                  onClick={() => handleSetLocalAnchor('home')}
+                  className={`min-h-[40px] rounded-xl border px-2 text-[11px] font-bold transition-colors ${
+                    hasLocalHomeAnchor()
+                      ? 'border-[#D4AF37]/55 bg-[#D4AF37]/15 text-[#F3D98B]'
+                      : 'border-[#D4AF37]/20 bg-[#1E130C] text-[#B9A590]'
+                  }`}
+                >
+                  حفظ بيتي
+                </button>
+                <button
+                  type="button"
+                  disabled={locationBusy}
+                  onClick={() => handleSetLocalAnchor('work')}
+                  className={`min-h-[40px] rounded-xl border px-2 text-[11px] font-bold transition-colors ${
+                    hasLocalWorkAnchor()
+                      ? 'border-[#D4AF37]/55 bg-[#D4AF37]/15 text-[#F3D98B]'
+                      : 'border-[#D4AF37]/20 bg-[#1E130C] text-[#B9A590]'
+                  }`}
+                >
+                  حفظ دوامي
+                </button>
+                <button
+                  type="button"
+                  disabled={locationBusy}
+                  onClick={handleEnableAutoLocation}
+                  className="min-h-[40px] rounded-xl bg-[#D4AF37] px-2 text-[11px] font-extrabold text-[#1A110B]"
+                >
+                  حدّث الحين
+                </button>
+              </div>
+              {locationHint && (
+                <p className="text-[11px] text-[#D4AF37]">{locationHint}</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* QUICK CONTACTS SHEET (Phone Button) */}
+      {showContactsSheet && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => setShowContactsSheet(false)}
+        >
+          <div
+            className="max-h-[85dvh] w-full sm:max-w-md overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto h-1.5 w-10 rounded-full bg-[#D4AF37]/30 sm:hidden" />
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Phone weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+                <h3 className="font-display text-lg font-extrabold text-[#F3D98B]">
+                  الربع في الديوانية
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowContactsSheet(false)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#B9A590]"
+                aria-label="إغلاق"
+              >
+                <X weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+              </button>
+            </div>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowContactsSheet(false);
+                  handleCreateGuestInvite();
+                }}
+                className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-2xl border border-[#D4AF37]/40 bg-[#140C07] text-xs font-bold text-[#F3D98B]"
+              >
+                <UserPlus weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+                <span>اعزم ضيف للمقعد الأمامي</span>
+              </button>
+            )}
+
+            <div className="space-y-2">
+              {approvedMembers
+                .filter((m) => m.uid !== currentUid)
+                .map((m) => {
+                  const meta = getStatusMeta(m.statusLocation);
+                  return (
+                    <button
+                      key={m.uid}
+                      type="button"
+                      disabled={isGuest}
+                      onClick={() => {
+                        setShowContactsSheet(false);
+                        onStartPrivateChat(m);
+                      }}
+                      className="w-full min-h-[56px] flex items-center justify-between gap-3 rounded-2xl border border-[#D4AF37]/20 bg-[#140C07] px-3.5 py-2.5 text-right hover:border-[#D4AF37]/50 disabled:opacity-60"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <CharacterAvatar
+                          avatarKey={m.avatarKey}
+                          name={m.displayName}
+                          offline={m.presence !== 'online'}
+                          sizeClass="h-11 w-11"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#F7EFE4] truncate">
+                            {m.displayName}
+                          </p>
+                          <p className="flex items-center gap-1 text-[11px] text-[#B9A590]">
+                            <StatusPhosphorIcon iconKey={meta.iconKey} className="h-3.5 w-3.5" />
+                            <span>{meta.label}</span>
+                            <span>·</span>
+                            <span>
+                              {m.presence === 'online'
+                                ? 'متواجد الحين'
+                                : formatRelativeArabic(m.lastSeen)}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+                      {!isGuest && (
+                        <ChatsCircle weight="duotone" className="h-5 w-5 text-[#D4AF37] shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ALERTS & ACTIVITY SHEET (Bell Button) */}
+      {showAlertsSheet && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => setShowAlertsSheet(false)}
+        >
+          <div
+            className="max-h-[85dvh] w-full sm:max-w-md overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto h-1.5 w-10 rounded-full bg-[#D4AF37]/30 sm:hidden" />
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Bell weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+                <h3 className="font-display text-lg font-extrabold text-[#F3D98B]">
+                  أخبار الديوانية والتنبيهات
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAlertsSheet(false)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#B9A590]"
+                aria-label="إغلاق"
+              >
+                <X weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+              </button>
+            </div>
+
+            {todayEvents.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-[#F3D98B]">مناسبات اليوم</p>
+                {todayEvents.map((ev) => (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    onClick={() => {
+                      setShowAlertsSheet(false);
+                      onNavigateEvents();
+                    }}
+                    className="w-full flex items-center justify-between gap-2 rounded-2xl border border-[#D4AF37]/40 bg-[#8B1E1E]/35 px-3.5 py-3 text-right"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#F7EFE4] truncate">{ev.title}</p>
+                      <p className="text-xs text-[#B9A590] truncate">{ev.place}</p>
+                    </div>
+                    <CalendarHeart weight="duotone" className="h-5 w-5 text-[#D4AF37] shrink-0" />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-[#F3D98B]">آخر السوالف</p>
+              {groupMessages.slice(0, 5).map((msg) => (
+                <button
+                  key={msg.id}
+                  type="button"
+                  onClick={() => {
+                    setShowAlertsSheet(false);
+                    onOpenGroupChat();
+                  }}
+                  className="w-full flex items-center justify-between gap-2 rounded-2xl border border-[#D4AF37]/15 bg-[#140C07] px-3.5 py-2.5 text-right"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[#F3D98B]">
+                      {msg.senderName} ·{' '}
+                      <span className="font-normal text-[#B9A590]">
+                        {formatRelativeArabic(msg.createdAt)}
+                      </span>
+                    </p>
+                    <div className="mt-0.5 text-xs truncate">
+                      {renderFloorFeedPreview(msg)}
+                    </div>
+                  </div>
+                  <ChatsCircle weight="duotone" className="h-4 w-4 text-[#D4AF37] shrink-0" />
+                </button>
+              ))}
+              {groupMessages.length === 0 && todayEvents.length === 0 && (
+                <p className="py-6 text-center text-xs text-[#B9A590]">
+                  ما فيه تنبيهات جديدة الحين.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MY ACCOUNT SHEET ("حسابي" — Status, Add to Home Screen, Admin Panel for Admin only, Logout) */}
+      {showProfileSheet && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => setShowProfileSheet(false)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6 shadow-2xl space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto h-1.5 w-10 rounded-full bg-[#D4AF37]/30 sm:hidden" />
+
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <CharacterAvatar
+                  avatarKey={currentMember?.avatarKey || 'svg:5'}
+                  name={myDisplayName}
+                  sizeClass="h-16 w-16"
+                />
+                <div>
+                  <h3 className="font-display text-lg font-extrabold text-[#F7EFE4]">
+                    {myDisplayName}
+                  </h3>
+                  <p className="mt-0.5 flex items-center gap-1 text-xs font-bold text-[#D4AF37]">
+                    {isAdmin ? (
+                      <>
+                        <Crown weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+                        <span>مدير الديوانية</span>
+                      </>
+                    ) : isGuest ? (
+                      <>
+                        <Coffee weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+                        <span>ضيف بالمجلس</span>
+                      </>
+                    ) : (
+                      <span>عضو بالديوانية</span>
+                    )}
+                  </p>
+                  {currentMember && (
+                    <p className="mt-1 flex items-center gap-1 text-xs text-[#B9A590]">
+                      <StatusPhosphorIcon
+                        status={currentMember.statusLocation}
+                        className="h-3.5 w-3.5"
+                      />
+                      <span>{getStatusMeta(currentMember.statusLocation).label}</span>
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowProfileSheet(false)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#B9A590]"
+                aria-label="إغلاق"
+              >
+                <X weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {!isGuest && currentMember && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowProfileSheet(false);
+                    setShowStatusPicker(true);
+                  }}
+                  className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-2xl border border-[#D4AF37]/30 bg-[#140C07] px-4 text-xs font-bold text-[#F7EFE4] hover:border-[#D4AF37]"
+                >
+                  <House weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+                  <span>تحديث وضعي والموقع</span>
+                </button>
+              )}
+
+              {/* Add to Home Screen moved inside حسابي */}
+              <PWAInstallButton inProfile />
+
+              {/* Admin Panel inside حسابي — visible to Admin ONLY */}
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowProfileSheet(false);
+                    onOpenAdminPanel();
+                  }}
+                  className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-2xl border border-[#D4AF37]/45 bg-[#2A1B12] px-4 text-xs font-extrabold text-[#F3D98B] hover:bg-[#382418]"
+                >
+                  <ShieldCheck weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+                  <span>إدارة الديوانية والأعضاء</span>
+                </button>
+              )}
+
+              {/* Logout moved inside حسابي */}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowProfileSheet(false);
+                  onSignOut();
+                }}
+                className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-2xl border border-red-500/35 bg-red-950/40 px-4 text-xs font-bold text-red-200 hover:bg-red-950/60"
+              >
+                <SignOut weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+                <span>تسجيل الخروج</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* OTHER CHARACTER DETAIL BOTTOM SHEET */}
+      {selectedSeat && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => setSelectedSeat(null)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-[#D4AF37]/30 sm:hidden" />
+
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-4">
+                <CharacterAvatar
+                  avatarKey={`char:${selectedSeat.slot.id}`}
+                  name={selectedSeat.member?.displayName || selectedSeat.slot.name}
+                  offline={!selectedSeat.member || selectedSeat.member.presence !== 'online'}
+                  sizeClass="h-20 w-20"
+                />
+                <div>
+                  <h3 className="font-display text-xl font-extrabold text-[#F7EFE4]">
+                    {selectedSeat.member?.displayName || selectedSeat.slot.name}
+                  </h3>
+                  {selectedSeat.slot.isSadr && (
+                    <p className="mt-0.5 text-xs font-semibold text-[#D4AF37]">
+                      مقعد الصدر
+                    </p>
+                  )}
+
+                  {selectedSeat.member ? (
+                    <>
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-[#F3D98B]">
+                        <StatusPhosphorIcon
+                          status={selectedSeat.member.statusLocation}
+                          className="h-4 w-4"
+                        />
+                        <span>{getStatusMeta(selectedSeat.member.statusLocation).label}</span>
+                      </div>
+                      <p className="mt-1 text-xs text-[#B9A590]">
+                        {selectedSeat.member.presence === 'online'
+                          ? 'متواجد الحين'
+                          : `آخر ظهور ${formatRelativeArabic(selectedSeat.member.lastSeen)}`}
+                      </p>
+                      {selectedSeat.member.presence !== 'online' &&
+                        selectedSeat.member.lastSeen && (
+                          <p className="mt-0.5 text-[11px] text-[#8E7963]">
+                            الساعة {formatTimeArabic(selectedSeat.member.lastSeen)}
+                          </p>
+                        )}
+                    </>
+                  ) : (
+                    <p className="mt-2 text-xs text-[#B9A590]">
+                      ما ارتبط بحساب عضو للحين — يطلع غير متواجد
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedSeat(null)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#B9A590] hover:text-white"
+                aria-label="إغلاق"
+              >
+                <X weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+              </button>
+            </div>
+
+            <div className="mt-5 space-y-3">
+              {!isGuest &&
+                selectedSeat.member &&
+                selectedSeat.member.uid !== currentUid && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedSeat.member!;
+                      setSelectedSeat(null);
+                      onStartPrivateChat(target);
+                    }}
+                    className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4AF37] text-sm font-extrabold text-[#1A110B] transition-transform active:scale-[0.98]"
+                  >
+                    <ChatsCircle weight="duotone" className="h-5 w-5 text-[#1A110B]" />
+                    <span>رسالة خاصة</span>
+                  </button>
+                )}
+
+              {isAdmin && (
+                <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140C07] p-3 space-y-2">
+                  <label className="block text-xs font-bold text-[#F3D98B]">
+                    اربط شخصية «{selectedSeat.slot.name}» بحساب عضو:
+                  </label>
+                  <select
+                    disabled={linkingBusy}
+                    value={selectedSeat.member?.uid || ''}
+                    onChange={(e) =>
+                      handleAdminLinkCharacter(selectedSeat.slot.id, e.target.value)
+                    }
+                    className="w-full min-h-[42px] rounded-xl border border-[#D4AF37]/30 bg-[#1E130C] px-3 text-xs text-[#F7EFE4] focus:border-[#D4AF37] focus:outline-none"
+                  >
+                    <option value="">غير مربوط (يطلع غير متواجد)</option>
+                    {approvedMembers.map((m) => (
+                      <option key={m.uid} value={m.uid}>
+                        {m.displayName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* GUEST DETAIL SHEET */}
+      {selectedGuest && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setSelectedGuest(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-[#D4AF37]/30 bg-[#1E130C] p-6 text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <CharacterAvatar
+              avatarKey="svg:5"
+              name={selectedGuest.guestName}
+              offline={selectedGuest.presence !== 'online'}
+              sizeClass="mx-auto h-20 w-20"
+            />
+            <h3 className="mt-3 font-display text-lg font-bold text-[#F7EFE4]">
+              {selectedGuest.guestName}
+            </h3>
+            <p className="mt-1 text-xs text-[#D4AF37]">
+              ضيف في المجلس · يدخل الديوانية والسوالف بس
+            </p>
+            <p className="mt-2 text-xs text-[#B9A590]">
+              {selectedGuest.presence === 'online'
+                ? 'متواجد الحين بالمجلس'
+                : `آخر ظهور ${formatRelativeArabic(selectedGuest.lastSeen)}`}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSelectedGuest(null)}
+              className="mt-5 w-full min-h-[44px] rounded-xl bg-[#2A1B12] text-xs font-bold text-[#F7EFE4]"
+            >
+              سكّر
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* GUEST INVITE LINK GENERATOR SHEET */}
+      {showInviteModal && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setShowInviteModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold text-[#F3D98B]">
+                عزيمة ضيف للمجلس
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowInviteModal(false)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#B9A590]"
+              >
+                <X weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+              </button>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-[#B9A590]">
+              ارسل هالرابط المؤقت للضيف. يجلس بالمقعد الأمامي ٦ ساعات ويدخل الديوانية والسوالف بس (بدون الجمعية والمناسبات الخاصة).
+            </p>
+
+            {inviteBusy ? (
+              <p className="mt-5 text-center text-sm text-[#D4AF37]">
+                قاعدين نجهز رابط الضيافة...
+              </p>
+            ) : (
+              <div className="mt-4 space-y-3">
+                <div className="flex items-center gap-2 rounded-xl border border-[#D4AF37]/25 bg-[#140C07] p-3">
+                  <LinkIcon weight="duotone" className="h-4 w-4 text-[#D4AF37] shrink-0" />
+                  <input
+                    type="text"
+                    readOnly
+                    dir="ltr"
+                    value={generatedLink}
+                    className="w-full bg-transparent text-xs text-[#F7EFE4] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyInvite}
+                  className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4AF37] text-sm font-extrabold text-[#1A110B]"
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check weight="duotone" className="h-5 w-5 text-[#1A110B]" />
+                      <span>تم نسخ الرابط</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy weight="duotone" className="h-5 w-5 text-[#1A110B]" />
+                      <span>انسخ رابط العزيمة</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

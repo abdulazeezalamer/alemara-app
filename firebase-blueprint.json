@@ -1,0 +1,401 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Trusted administrator UID record for Al-Imara diwaniya management.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Public family member profile rendered in the diwaniya room (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "seatRole": { "type": "string", "enum": ["sadr_admin", "sadr_partner", "member"] },
+        "seatSide": { "type": "string", "enum": ["center", "left", "right"] },
+        "seatOrder": { "type": "number" },
+        "avatarKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "removed"] },
+        "presence": { "type": "string", "enum": ["online", "offline"] },
+        "statusLocation": { "type": "string", "enum": ["بالبيت", "بالدوام", "بالطريق", "نايم", "بالجامع", "مسافر", "مشغول", "يباوع مباراة", "في البيت", "في الدوام", "خارج"] },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "seatRole",
+        "seatSide",
+        "seatOrder",
+        "avatarKey",
+        "approvalStatus",
+        "presence",
+        "statusLocation",
+        "lastSeen",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "MemberPrivate": {
+      "title": "MemberPrivate",
+      "description": "Isolated PII document for member email or phone number.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "DiwaniyaSettings": {
+      "title": "DiwaniyaSettings",
+      "description": "Room title and back-wall portrait configuration controlled by admin.",
+      "type": "object",
+      "properties": {
+        "roomTitle": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "portraitLeftMediaKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "portraitLeftTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "portraitRightMediaKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "portraitRightTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomTitle",
+        "portraitLeftMediaKey",
+        "portraitLeftTitle",
+        "portraitRightMediaKey",
+        "portraitRightTitle",
+        "updatedAt"
+      ]
+    },
+    "GuestInvite": {
+      "title": "GuestInvite",
+      "description": "Temporary invite link allowing a guest to sit in one of 3 guest seats with chat-only access.",
+      "type": "object",
+      "properties": {
+        "inviteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "guestUid": { "type": "string", "maxLength": 128 },
+        "guestName": { "type": "string", "maxLength": 60 },
+        "seatNumber": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "active", "expired"] },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "inviteId",
+        "createdByUid",
+        "createdByName",
+        "guestUid",
+        "guestName",
+        "seatNumber",
+        "status",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GuestSession": {
+      "title": "GuestSession",
+      "description": "Active guest seated in the diwaniya room.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "seatNumber": { "type": "number" },
+        "presence": { "type": "string", "enum": ["online", "offline"] },
+        "expiresAtMs": { "type": "number" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "inviteId",
+        "guestName",
+        "seatNumber",
+        "presence",
+        "expiresAtMs",
+        "lastSeen",
+        "updatedAt"
+      ]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Message in the main diwaniya group chat.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "senderAvatarKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "isGuest": { "type": "boolean" },
+        "type": { "type": "string", "enum": ["text", "image", "voice", "video", "file", "location", "sticker"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "mediaId": { "type": "string", "maxLength": 128 },
+        "voiceDurationSec": { "type": "number" },
+        "voiceMimeType": { "type": "string", "maxLength": 64 },
+        "videoDurationSec": { "type": "number" },
+        "fileName": { "type": "string", "maxLength": 120 },
+        "waveform": { "type": "array" },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToName": { "type": "string", "maxLength": 60 },
+        "replyToPreview": { "type": "string", "maxLength": 120 },
+        "readBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "senderUid",
+        "senderName",
+        "senderAvatarKey",
+        "isGuest",
+        "type",
+        "text",
+        "mediaId",
+        "voiceDurationSec",
+        "waveform",
+        "replyToId",
+        "replyToName",
+        "replyToPreview",
+        "readBy",
+        "createdAt"
+      ]
+    },
+    "PrivateThread": {
+      "title": "PrivateThread",
+      "description": "1-to-1 private chat thread metadata between two approved family members.",
+      "type": "object",
+      "properties": {
+        "participants": { "type": "array" },
+        "lastMessageText": { "type": "string", "maxLength": 160 },
+        "lastSenderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participants", "lastMessageText", "lastSenderUid", "lastMessageAt", "updatedAt"]
+    },
+    "PrivateMessage": {
+      "title": "PrivateMessage",
+      "description": "Message inside a 1-to-1 private chat thread.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "type": { "type": "string", "enum": ["text", "image", "voice", "video", "file", "location", "sticker"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "mediaId": { "type": "string", "maxLength": 128 },
+        "voiceDurationSec": { "type": "number" },
+        "voiceMimeType": { "type": "string", "maxLength": 64 },
+        "videoDurationSec": { "type": "number" },
+        "fileName": { "type": "string", "maxLength": 120 },
+        "waveform": { "type": "array" },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToName": { "type": "string", "maxLength": 60 },
+        "replyToPreview": { "type": "string", "maxLength": 120 },
+        "readBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "senderUid",
+        "senderName",
+        "type",
+        "text",
+        "mediaId",
+        "voiceDurationSec",
+        "waveform",
+        "replyToId",
+        "replyToName",
+        "replyToPreview",
+        "readBy",
+        "createdAt"
+      ]
+    },
+    "TypingIndicator": {
+      "title": "TypingIndicator",
+      "description": "Ephemeral typing indicator state for a member or guest.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "isTyping": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "targetId", "isTyping", "updatedAt"]
+    },
+    "FamilyEvent": {
+      "title": "FamilyEvent",
+      "description": "Family gathering or diwaniya event.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "dateTimeIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "place": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 600 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "dateTimeIso", "place", "note", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "EventRsvp": {
+      "title": "EventRsvp",
+      "description": "Member RSVP response for an event.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "avatarKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "response": { "type": "string", "enum": ["حاضر", "ما اگدر", "يمكن"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "memberName", "avatarKey", "response", "updatedAt"]
+    },
+    "JamiaCollection": {
+      "title": "JamiaCollection",
+      "description": "Family money collection tracker in IQD (tracking only).",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "beneficiary": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "targetAmountIqd": { "type": "number" },
+        "deadlineIso": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "beneficiary",
+        "targetAmountIqd",
+        "deadlineIso",
+        "note",
+        "status",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JamiaContribution": {
+      "title": "JamiaContribution",
+      "description": "Member contribution record inside a collection.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "avatarKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amountIqd": { "type": "number" },
+        "paid": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "memberName", "avatarKey", "amountIqd", "paid", "updatedAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Compressed image or voice note metadata (with optional voiceChunks subcollection for lossless high-bitrate audio).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["avatar", "portrait", "chat_image", "chat_voice", "chat_video", "chat_file"] },
+        "mimeType": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "dataUrl": { "type": "string", "minLength": 6, "maxLength": 450000 },
+        "chunkCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "kind", "mimeType", "dataUrl", "createdAt"]
+    },
+    "VoiceChunk": {
+      "title": "VoiceChunk",
+      "description": "Ordered base64 audio chunk (<700KB) inside media/{mediaId}/voiceChunks.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "number" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 680000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "index", "data", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Administrator privilege documents."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Family members displayed in the diwaniya room."
+    },
+    "/memberPrivate/{uid}": {
+      "schema": { "$ref": "#/entities/MemberPrivate" },
+      "description": "Isolated member PII (email/phone)."
+    },
+    "/diwaniyaSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/DiwaniyaSettings" },
+      "description": "Singleton diwaniya room configuration and portraits."
+    },
+    "/guestInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/GuestInvite" },
+      "description": "Temporary guest invites for 3 guest seats."
+    },
+    "/guestSessions/{uid}": {
+      "schema": { "$ref": "#/entities/GuestSession" },
+      "description": "Active guest session occupying a guest seat."
+    },
+    "/groupMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "Diwaniya group chat messages."
+    },
+    "/privateThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/PrivateThread" },
+      "description": "1-to-1 private chat thread metadata."
+    },
+    "/privateThreads/{threadId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/PrivateMessage" },
+      "description": "Messages in a 1-to-1 private chat thread."
+    },
+    "/typingIndicators/{uid}": {
+      "schema": { "$ref": "#/entities/TypingIndicator" },
+      "description": "Typing status per user."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/FamilyEvent" },
+      "description": "Family events and gatherings."
+    },
+    "/events/{eventId}/rsvps/{uid}": {
+      "schema": { "$ref": "#/entities/EventRsvp" },
+      "description": "RSVP responses per event."
+    },
+    "/collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/JamiaCollection" },
+      "description": "Family jamia money collection trackers."
+    },
+    "/collections/{collectionId}/contributions/{uid}": {
+      "schema": { "$ref": "#/entities/JamiaContribution" },
+      "description": "Member contribution records inside a jamia."
+    },
+    "/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Uploaded compressed images and voice note headers."
+    },
+    "/media/{mediaId}/voiceChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/VoiceChunk" },
+      "description": "Ordered audio chunks under 700KB each for lossless voice messages."
+    }
+  }
+}
