@@ -32,6 +32,7 @@ import { pushUrls, sendPush } from '../utils/push';
 import { toArabicDigits } from '../utils/memberLocations';
 import { getSharedAudioContext, installAudioUnlock, playEndTone, RingHandle, startRing } from './ringtone';
 import { IncomingCallScreen, InCallScreen } from './CallScreens';
+import { stopAllMedia } from '../utils/mediaPlayback';
 import { MajlisSheet } from './MajlisSheet';
 
 /* ============================================================================
@@ -169,6 +170,12 @@ export const CallProvider: React.FC<{
   const [call, setCall] = useState<ActiveCall | null>(null);
   const callRef = useRef<ActiveCall | null>(null);
   callRef.current = call;
+
+  // A call (ringing in or out) silences any voice note or video that's playing.
+  const callIdForMedia = call && call.phase !== 'ended' ? call.id : null;
+  useEffect(() => {
+    if (callIdForMedia) stopAllMedia();
+  }, [callIdForMedia]);
 
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -693,6 +700,9 @@ export const CallProvider: React.FC<{
   const [allParticipants, setAllParticipants] = useState<MajlisParticipant[]>([]);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [inMajlis, setInMajlis] = useState(false);
+  useEffect(() => {
+    if (inMajlis) stopAllMedia();
+  }, [inMajlis]);
   const [majlisOpen, setMajlisOpen] = useState(false);
   const [majlisBusy, setMajlisBusy] = useState(false);
   const [majlisMuted, setMajlisMuted] = useState(false);

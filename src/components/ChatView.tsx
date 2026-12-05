@@ -65,6 +65,7 @@ import {
 } from '../types/diwaniya';
 import { formatRelativeArabic, formatTimeArabic } from '../utils/arabicTime';
 import { useLockBodyScroll, useViewport } from '../utils/viewport';
+import { pauseVoice, playVoice, registerVoice, seekVoice, stopVoice, useVoiceView } from '../utils/mediaPlayback';
 import {
   blobToDataUrl,
   compressImageToDataUrl,
@@ -306,89 +307,46 @@ const StickerView: React.FC<{ value: string; size: number }> = ({ value, size })
 /* ---------- Voice ---------- */
 
 const VoiceWaveformPlayer: React.FC<{
+  /** The message id: the shared player's key (and the chain to the next voice note). */
+  messageId: string;
+  /** Next message's id when it's a voice note from the same sender (auto-plays after). */
+  nextVoiceId: string | null;
   mediaId: string;
   durationSec: number;
   voiceMimeType?: string;
   waveform: number[];
   isOwn: boolean;
-}> = ({ mediaId, durationSec, voiceMimeType, waveform, isOwn }) => {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
-  const [playing, setPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [audioDuration, setAudioDuration] = useState(durationSec || 0);
-  const [loadingAudio, setLoadingAudio] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const pendingPlayRef = useRef(false);
+}> = ({ messageId, nextVoiceId, mediaId, durationSec, voiceMimeType, waveform, isOwn }) => {
+  const v = useVoiceView(messageId);
+  const playing = v.playing;
+  const loadingAudio = v.loading;
+  const loadFailed = v.failed;
+  const currentTime = v.active ? v.time : 0;
+
+  useEffect(
+    () =>
+      registerVoice(messageId, {
+        load: () => fetchVoiceBlobUrl(mediaId, voiceMimeType),
+        nextId: nextVoiceId,
+      }),
+    [messageId, mediaId, voiceMimeType, nextVoiceId]
+  );
 
   const bars = useMemo(() => buildWaveBars(waveform, mediaId), [waveform, mediaId]);
 
   const effectiveDuration =
-    audioDuration > 0 && Number.isFinite(audioDuration)
-      ? audioDuration
+    v.active && v.duration > 0 && Number.isFinite(v.duration)
+      ? v.duration
       : Math.max(1, durationSec || 1);
   const progressPct = Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100));
 
-  useEffect(() => {
-    return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (blobUrl && pendingPlayRef.current && audioRef.current) {
-      pendingPlayRef.current = false;
-      audioRef.current
-        .play()
-        .then(() => setPlaying(true))
-        .catch(() => setPlaying(false));
-    }
-  }, [blobUrl]);
-
-  const togglePlay = async () => {
-    if (playing && audioRef.current) {
-      audioRef.current.pause();
-      setPlaying(false);
-      return;
-    }
-
-    if (!blobUrl) {
-      setLoadingAudio(true);
-      setLoadFailed(false);
-      try {
-        const url = await fetchVoiceBlobUrl(mediaId, voiceMimeType);
-        if (!url) {
-          setLoadFailed(true);
-          return;
-        }
-        pendingPlayRef.current = true;
-        setBlobUrl(url);
-      } catch {
-        setLoadFailed(true);
-      } finally {
-        setLoadingAudio(false);
-      }
-      return;
-    }
-
-    if (audioRef.current) {
-      try {
-        await audioRef.current.play();
-        setPlaying(true);
-      } catch {
-        setPlaying(false);
-      }
-    }
+  const togglePlay = () => {
+    if (playing) pauseVoice();
+    else void playVoice(messageId);
   };
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const nextTime = Number(e.target.value);
-    setCurrentTime(nextTime);
-    if (audioRef.current && Number.isFinite(nextTime)) {
-      audioRef.current.currentTime = nextTime;
-    }
+    seekVoice(messageId, Number(e.target.value));
   };
 
   const barColor = isOwn ? '#FFFFFF' : GOLD;
@@ -396,27 +354,6 @@ const VoiceWaveformPlayer: React.FC<{
   return (
     <div className="min-w-[220px] py-0.5">
       <div className="flex items-center gap-2.5">
-        <audio
-          ref={audioRef}
-          src={blobUrl ?? undefined}
-          preload="metadata"
-          className="hidden"
-          onLoadedMetadata={(e) => {
-            const d = e.currentTarget.duration;
-            if (d && Number.isFinite(d) && d > 0) {
-              setAudioDuration(d);
-            }
-          }}
-          onTimeUpdate={(e) => {
-            setCurrentTime(e.currentTarget.currentTime);
-          }}
-          onEnded={() => {
-            setPlaying(false);
-            setCurrentTime(0);
-          }}
-          onPause={() => setPlaying(false)}
-          onPlay={() => setPlaying(true)}
-        />
 
         <button
           type="button"
@@ -458,7 +395,7 @@ const VoiceWaveformPlayer: React.FC<{
             step={0.1}
             value={Math.min(currentTime, effectiveDuration)}
             onChange={handleSeek}
-            disabled={!blobUrl}
+            disabled={!v.active || loadingAudio}
             dir="rtl"
             aria-label="شريط تقدم الفويس"
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
@@ -567,6 +504,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (!activePeer) return null;
     return [currentUid, activePeer.uid].sort().join('_');
   }, [view, isGuest, mode, activePeer, currentUid]);
+
+  // Leaving a conversation stops its voice note.
+  useEffect(() => () => stopVoice(), [activeThreadId]);
 
   // Full-screen conversation: tell App (it drops its padding) and lock page scroll.
   const threadOpen = !(view === 'list' && !isGuest);
@@ -2040,6 +1980,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
               } else if (msg.type === 'voice' && msg.mediaId) {
                 content = (
                   <VoiceWaveformPlayer
+                    messageId={msg.id}
+                    nextVoiceId={
+                      next && next.type === 'voice' && next.mediaId && !next.deleted && next.senderUid === msg.senderUid
+                        ? next.id
+                        : null
+                    }
                     mediaId={msg.mediaId}
                     durationSec={msg.voiceDurationSec}
                     voiceMimeType={msg.voiceMimeType}
