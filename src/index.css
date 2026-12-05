@@ -242,8 +242,9 @@ select {
   background: #0e0a07;
   font-family: 'Tajawal', 'Cairo', sans-serif;
 }
+/* Dark map from the standard OSM tiles — tile layer only, never the markers. */
 .alemara-map .alemara-tiles {
-  filter: sepia(0.25) saturate(0.8);
+  filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) sepia(0.25) saturate(0.8);
 }
 .alemara-map.leaflet-container .leaflet-control-attribution {
   background: rgba(20, 12, 7, 0.72);

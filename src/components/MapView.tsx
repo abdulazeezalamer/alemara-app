@@ -52,9 +52,12 @@ interface MapPerson {
 
 const DEFAULT_CENTER: [number, number] = [28.5, 45];
 const DEFAULT_ZOOM = 5;
-const TILE_URL = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+// Free OpenStreetMap standard tiles (no key). Usage policy: keep the attribution visible
+// and only load what's on screen (no prefetching).
+const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const TILE_MAX_ZOOM = 19;
 const TILE_ATTRIBUTION =
-  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions" target="_blank" rel="noreferrer">CARTO</a>';
+  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors';
 const FONT = "'Tajawal', 'Cairo', sans-serif";
 
 /* ---------- A Leaflet marker whose content is React ---------- */
@@ -665,7 +668,7 @@ const MapView: React.FC<{
         center={DEFAULT_CENTER}
         zoom={DEFAULT_ZOOM}
         minZoom={3}
-        maxZoom={18}
+        maxZoom={TILE_MAX_ZOOM}
         zoomControl={false}
         worldCopyJump
         className="alemara-map h-full w-full"
@@ -673,8 +676,9 @@ const MapView: React.FC<{
         <TileLayer
           url={TILE_URL}
           attribution={TILE_ATTRIBUTION}
-          subdomains="abcd"
-          maxZoom={20}
+          maxZoom={TILE_MAX_ZOOM}
+          updateWhenIdle
+          keepBuffer={1}
           className="alemara-tiles"
         />
         <MapHandle onReady={setMap} />

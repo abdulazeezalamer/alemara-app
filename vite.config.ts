@@ -53,7 +53,7 @@ export default defineConfig(() => {
           runtimeCaching: [
             {
               // Map tiles (الخريطة): keep recently seen areas for a week.
-              urlPattern: /^https:\/\/[a-d]\.basemaps\.cartocdn\.com\/.*/i,
+              urlPattern: /^https:\/\/tile\.openstreetmap\.org\/.*/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'map-tiles',
