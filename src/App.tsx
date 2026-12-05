@@ -20,6 +20,7 @@ import {
   Crown,
   GameController,
   House,
+  MapTrifold,
 } from '@phosphor-icons/react';
 import {
   ADMIN_BOOTSTRAP_EMAIL,
@@ -37,10 +38,7 @@ import {
   JamiaCollection,
   Member,
 } from './types/diwaniya';
-import {
-  isLocationAutoEnabled,
-  resolveApproximateStatus,
-} from './utils/locationPrivacy';
+import { LocationSharingProvider } from './utils/LocationSharing';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthGate } from './components/AuthGate';
 import { ChatView } from './components/ChatView';
@@ -57,7 +55,10 @@ import {
   buildSeatByUid,
 } from './utils/seating';
 
-type NavTab = 'room' | 'chat' | 'events' | 'jamia' | 'games';
+type NavTab = 'room' | 'chat' | 'map' | 'events' | 'jamia' | 'games';
+
+// Leaflet only loads when the map is opened.
+const MapView = React.lazy(() => import('./components/MapView'));
 
 const DEFAULT_SETTINGS: DiwaniyaSettings = {
   roomTitle: 'ديوانية الإمارة',
@@ -260,13 +261,8 @@ function DiwaniyaAppShell() {
       updateDoc(doc(db, targetPath), payload).catch(() => {});
     };
 
-    if (isApproved && isLocationAutoEnabled()) {
-      resolveApproximateStatus().then((st) => {
-        setPresence('online', st || undefined);
-      });
-    } else {
-      setPresence('online');
-    }
+    // Status from location (home / work / on the road) is handled by LocationSharingProvider.
+    setPresence('online');
 
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -439,44 +435,49 @@ function DiwaniyaAppShell() {
         {
           id: 'room',
           label: 'الديوانية',
-          icon: <House weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+          icon: <House weight="duotone" className="h-6 w-6 text-[#D4AF37]" />,
         },
         {
           id: 'chat',
           label: 'السوالف',
-          icon: <ChatsCircle weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+          icon: <ChatsCircle weight="duotone" className="h-6 w-6 text-[#D4AF37]" />,
+        },
+        {
+          id: 'map',
+          label: 'الخريطة',
+          icon: <MapTrifold weight="duotone" className="h-6 w-6 text-[#D4AF37]" />,
         },
         {
           id: 'events',
           label: 'المناسبات',
-          icon: <CalendarHeart weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+          icon: <CalendarHeart weight="duotone" className="h-6 w-6 text-[#D4AF37]" />,
         },
         {
           id: 'jamia',
           label: 'الجمعية',
-          icon: <Coins weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+          icon: <Coins weight="duotone" className="h-6 w-6 text-[#D4AF37]" />,
         },
         {
           id: 'games',
           label: 'الألعاب',
-          icon: <GameController weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+          icon: <GameController weight="duotone" className="h-6 w-6 text-[#D4AF37]" />,
         },
       ]
     : [
         {
           id: 'room',
           label: 'الديوانية',
-          icon: <House weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+          icon: <House weight="duotone" className="h-6 w-6 text-[#D4AF37]" />,
         },
         {
           id: 'chat',
           label: 'السوالف',
-          icon: <ChatsCircle weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+          icon: <ChatsCircle weight="duotone" className="h-6 w-6 text-[#D4AF37]" />,
         },
         {
           id: 'games',
           label: 'الألعاب',
-          icon: <GameController weight="duotone" className="h-5 w-5 text-[#D4AF37]" />,
+          icon: <GameController weight="duotone" className="h-6 w-6 text-[#D4AF37]" />,
         },
       ];
 
@@ -486,6 +487,13 @@ function DiwaniyaAppShell() {
 
   return (
     <AvatarResolverProvider members={members}>
+    <LocationSharingProvider
+      uid={user.uid}
+      enabled={isApproved}
+      members={members}
+      myStatus={currentMember?.statusLocation}
+      promptReady={splashUnmounted || activeTab !== 'room'}
+    >
     <div dir="rtl" className="min-h-screen diwaniya-wood-surface flex flex-col">
       {activeTab === 'room' ? (
         <DiwaniyaRoom
@@ -508,10 +516,28 @@ function DiwaniyaAppShell() {
             setActiveTab('chat');
           }}
           onNavigateEvents={() => setActiveTab('events')}
+          onOpenMap={() => setActiveTab('map')}
           onOpenAdminPanel={() => setShowAdminPanel(true)}
           onSignOut={() => signOut(auth)}
           assetsReady={assetsReady}
         />
+      ) : activeTab === 'map' && isApproved ? (
+        <React.Suspense
+          fallback={
+            <div className="fixed inset-x-0 top-0 bottom-14 flex items-center justify-center bg-[#0E0A07]">
+              <span className="h-9 w-9 animate-spin rounded-full border-2 border-[#D4AF37] border-t-transparent" />
+            </div>
+          }
+        >
+          <MapView
+            currentUid={user.uid}
+            members={members}
+            onStartPrivateChat={(target) => {
+              setPrivateChatTarget(target);
+              setActiveTab('chat');
+            }}
+          />
+        </React.Suspense>
       ) : (
         <main className="mx-auto w-full max-w-5xl flex-1 px-3 sm:px-6 pt-safe pt-3 pb-24">
           {activeTab === 'chat' && (
@@ -551,14 +577,14 @@ function DiwaniyaAppShell() {
         </main>
       )}
 
-      {/* Fixed Bottom Navigation Bar (5 Tabs) */}
+      {/* Fixed Bottom Navigation Bar (6 Tabs) */}
       <nav
         aria-label="التنقل الرئيسي"
         className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#D4AF37]/25 bg-[#140C07]/88 backdrop-blur-md pb-safe"
       >
         <div
-          className={`mx-auto grid h-14 max-w-xl items-center ${
-            navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-3'
+          className={`mx-auto grid h-14 max-w-xl items-center px-0.5 ${
+            navItems.length === 6 ? 'grid-cols-6' : 'grid-cols-3'
           }`}
         >
           {navItems.map((item) => {
@@ -573,7 +599,7 @@ function DiwaniyaAppShell() {
                 }`}
               >
                 {item.icon}
-                <span className="text-[10.5px] font-bold tracking-tight whitespace-nowrap">
+                <span className="text-[11px] font-bold leading-tight tracking-tight whitespace-nowrap">
                   {item.label}
                 </span>
               </button>
@@ -610,6 +636,7 @@ function DiwaniyaAppShell() {
 
       <OfflineIndicator />
     </div>
+    </LocationSharingProvider>
     </AvatarResolverProvider>
   );
 }

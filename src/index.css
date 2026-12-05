@@ -235,3 +235,51 @@ textarea,
 select {
   font-size: max(16px, 1em) !important;
 }
+
+/* ---------- Map (الخريطة) ---------- */
+.alemara-map {
+  touch-action: none;
+  background: #0e0a07;
+  font-family: 'Tajawal', 'Cairo', sans-serif;
+}
+.alemara-map .alemara-tiles {
+  filter: sepia(0.25) saturate(0.8);
+}
+.alemara-map.leaflet-container .leaflet-control-attribution {
+  background: rgba(20, 12, 7, 0.72);
+  color: #b9a590;
+  font-size: 9px;
+  border-top-left-radius: 8px;
+}
+.alemara-map.leaflet-container .leaflet-control-attribution a {
+  color: #d4af37;
+}
+.alemara-marker {
+  background: none;
+  border: none;
+}
+/* Glide 0.8s to a new spot — but leave zoom animations to Leaflet. */
+.alemara-map:not(.is-zooming) .alemara-marker.alemara-glide {
+  transition: transform 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.alemara-pin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+@keyframes alemara-pulse {
+  0% { transform: scale(1); opacity: 0.55; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+.alemara-pulse {
+  background: radial-gradient(circle, rgba(212, 175, 55, 0.55) 0%, rgba(212, 175, 55, 0.15) 60%, transparent 72%);
+  box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.45);
+  animation: alemara-pulse 2.2s ease-out infinite;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .alemara-pulse { animation: none; opacity: 0.35; }
+  .alemara-map:not(.is-zooming) .alemara-marker.alemara-glide { transition: none; }
+}

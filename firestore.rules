@@ -482,6 +482,47 @@ service cloud.firestore {
       allow delete: if isValidId(memberId) && isAdmin();
     }
 
+    // 2b. Member map location (الخريطة): the current spot only, never a history.
+    function isValidSharedLocation(loc, mode) {
+      return loc is map &&
+        loc.keys().hasAll(['lat', 'lng', 'updatedAt', 'mode']) &&
+        loc.keys().hasOnly(['lat', 'lng', 'updatedAt', 'mode']) &&
+        loc.lat is number && loc.lat >= -90 && loc.lat <= 90 &&
+        loc.lng is number && loc.lng >= -180 && loc.lng <= 180 &&
+        loc.mode in ['precise', 'approx'] &&
+        loc.mode == mode &&
+        loc.updatedAt is timestamp;
+    }
+
+    function isValidUserLocation(data, uid) {
+      return data.keys().hasAll(['uid', 'locationMode', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'locationMode', 'location', 'hiddenUntilMs', 'modeBeforeHidden', 'updatedAt']) &&
+        data.uid == uid &&
+        data.locationMode in ['precise', 'approx', 'hidden'] &&
+        data.updatedAt == request.time &&
+        (!('hiddenUntilMs' in data) || (data.hiddenUntilMs is int && data.hiddenUntilMs >= 0)) &&
+        (!('modeBeforeHidden' in data) || data.modeBeforeHidden in ['precise', 'approx']) &&
+        // Hidden means nothing stored.
+        (!('location' in data) || (data.locationMode != 'hidden' && isValidSharedLocation(data.location, data.locationMode)));
+    }
+
+    // A new or moved spot carries the server time.
+    function isFreshLocationWrite(isCreate) {
+      return !('location' in incoming()) ||
+        incoming().location.updatedAt == request.time ||
+        (!isCreate && 'location' in existing() && incoming().location == existing().location);
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isApprovedMember());
+      allow list: if isApprovedMember() && request.query.limit <= 50;
+      allow create: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid &&
+        isValidUserLocation(incoming(), uid) && isFreshLocationWrite(true);
+      allow update: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid &&
+        isValidUserLocation(incoming(), uid) && isFreshLocationWrite(false);
+      allow delete: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+    }
+
     // 3. Member Private PII
     match /memberPrivate/{uid} {
       allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());

@@ -44,6 +44,29 @@
         "updatedAt"
       ]
     },
+    "UserLocation": {
+      "title": "UserLocation",
+      "description": "A member's current map spot (no history). Only approved members read it; each member writes only his own.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "locationMode": { "type": "string", "enum": ["precise", "approx", "hidden"] },
+        "location": {
+          "type": "object",
+          "properties": {
+            "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+            "lng": { "type": "number", "minimum": -180, "maximum": 180 },
+            "updatedAt": { "type": "string", "format": "date-time" },
+            "mode": { "type": "string", "enum": ["precise", "approx"] }
+          },
+          "required": ["lat", "lng", "updatedAt", "mode"]
+        },
+        "hiddenUntilMs": { "type": "integer", "minimum": 0 },
+        "modeBeforeHidden": { "type": "string", "enum": ["precise", "approx"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "locationMode", "updatedAt"]
+    },
     "MemberPrivate": {
       "title": "MemberPrivate",
       "description": "Isolated PII document for member email or phone number.",
@@ -350,6 +373,10 @@
     "/members/{memberId}": {
       "schema": { "$ref": "#/entities/Member" },
       "description": "Family members displayed in the diwaniya room."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserLocation" },
+      "description": "Member map location and sharing mode (current spot only)."
     },
     "/memberPrivate/{uid}": {
       "schema": { "$ref": "#/entities/MemberPrivate" },

@@ -19,6 +19,7 @@ import {
   SignOut,
   SpeakerHigh,
   UserCircle,
+  MapTrifold,
   UserPlus,
   Users,
   X,
@@ -46,14 +47,9 @@ import {
   getStatusMeta,
 } from '../types/diwaniya';
 import { formatRelativeArabic, formatTimeArabic, isTodayIso } from '../utils/arabicTime';
-import {
-  hasAskedLocationOnce,
-  hasLocalHomeAnchor,
-  hasLocalWorkAnchor,
-  markLocationAsked,
-  resolveApproximateStatus,
-  saveCurrentSpotLocally,
-} from '../utils/locationPrivacy';
+import { markManualStatus, useAreaName, useLocationSharing } from '../utils/LocationSharing';
+import { gatheringLabel } from '../utils/memberLocations';
+import { LocationSettingsSection } from './LocationSettingsSection';
 import { createSafeId, fetchMediaDataUrl } from '../utils/media';
 import { getPreloadedCharAspects } from '../utils/preloadAssets';
 import { buildMemberByCharacterId } from '../utils/seating';
@@ -80,6 +76,7 @@ interface DiwaniyaRoomProps {
   onStartPrivateChat: (targetMember: Member) => void;
   onOpenGroupChat: () => void;
   onNavigateEvents: () => void;
+  onOpenMap?: () => void;
   onOpenAdminPanel: () => void;
   onSignOut: () => void;
   assetsReady?: boolean;
@@ -224,6 +221,27 @@ const SeatedGuestSilhouette: React.FC<{
   </svg>
 );
 
+/** Activity card: "🔥 ٣ من الربع مجتمعين الحين قرب …". */
+const GatheringFeedCard: React.FC<{
+  count: number;
+  center: { lat: number; lng: number };
+  onOpen?: () => void;
+}> = ({ count, center, onOpen }) => {
+  const area = useAreaName(center.lat, center.lng);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="pointer-events-auto w-full flex items-center justify-between gap-2 rounded-2xl border border-[#D4AF37]/45 bg-gradient-to-l from-[#5A1A12]/90 to-[#140C07]/85 px-3.5 py-2.5 text-right backdrop-blur-md shadow-lg"
+    >
+      <span className="min-w-0 text-xs font-extrabold leading-snug text-[#FFF1D0]">
+        {gatheringLabel(count, area)}
+      </span>
+      <MapTrifold weight="duotone" className="h-5 w-5 shrink-0 text-[#D4AF37]" />
+    </button>
+  );
+};
+
 export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   currentUid,
   currentMember,
@@ -237,6 +255,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   onStartPrivateChat,
   onOpenGroupChat,
   onNavigateEvents,
+  onOpenMap,
   onOpenAdminPanel,
   onSignOut,
   assetsReady = true,
@@ -256,12 +275,8 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  // Location privacy prompt & anchors
-  const [showLocationAsk, setShowLocationAsk] = useState<boolean>(
-    !isGuest && !hasAskedLocationOnce()
-  );
-  const [locationBusy, setLocationBusy] = useState(false);
-  const [locationHint, setLocationHint] = useState('');
+  // Members gathering together (3+ within 150 m for 10+ minutes), from the map.
+  const { gatherings } = useLocationSharing();
 
   // Guest invite modal
   const [showInviteModal, setShowInviteModal] = useState(false);
@@ -427,41 +442,6 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `members/${currentUid}`);
-    }
-  };
-
-  const handleEnableAutoLocation = async () => {
-    setLocationBusy(true);
-    try {
-      const resolved = await resolveApproximateStatus();
-      if (resolved) {
-        markLocationAsked(true);
-        setShowLocationAsk(false);
-        await handleManualStatus(resolved);
-        setLocationHint(`تم تحديث حالتك لحالها: ${resolved}`);
-      } else {
-        markLocationAsked(false);
-        setShowLocationAsk(false);
-        setLocationHint('ما عطيتنا صلاحية الموقع — تقدر تختار حالتك بيدك.');
-      }
-    } finally {
-      setLocationBusy(false);
-    }
-  };
-
-  const handleSetLocalAnchor = async (kind: 'home' | 'work') => {
-    setLocationBusy(true);
-    const ok = await saveCurrentSpotLocally(kind);
-    setLocationBusy(false);
-    if (ok) {
-      setLocationHint(
-        kind === 'home'
-          ? 'انحفظ موقع البيت بجهازك بس (ما يطلع لأحد أبد).'
-          : 'انحفظ موقع الدوام بجهازك بس (ما يطلع لأحد أبد).'
-      );
-      handleManualStatus(kind === 'home' ? 'بالبيت' : 'بالدوام');
-    } else {
-      setLocationHint('ما قدرنا نحدد موقعك الحين، تأكد إن الموقع مفعّل بالمتصفح.');
     }
   };
 
@@ -1079,40 +1059,15 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
         className="fixed bottom-[4.65rem] left-0 right-0 z-20 px-3 pointer-events-none"
       >
         <div className="mx-auto max-w-md space-y-1.5">
-          {showLocationAsk && !isGuest && (
-            <div className="pointer-events-auto rounded-2xl border border-[#D4AF37]/30 bg-[#140C07]/80 px-3.5 py-2.5 backdrop-blur-md shadow-lg">
-              <div className="flex items-center justify-between gap-2.5">
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-[#F3D98B]">
-                    تحديث وضعك تلقائي بالمجلس
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-snug text-[#B9A590]">
-                    تحديث تقريبي (بالبيت / بالدوام / بالطريق) بجهازك بس بدون إرسال موقعك لأحد.
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={locationBusy}
-                    onClick={handleEnableAutoLocation}
-                    className="min-h-[36px] rounded-xl bg-[#D4AF37] px-3 text-[11px] font-extrabold text-[#1A110B]"
-                  >
-                    {locationBusy ? 'ثواني...' : 'فعّلها'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      markLocationAsked(false);
-                      setShowLocationAsk(false);
-                    }}
-                    className="min-h-[36px] rounded-xl border border-[#D4AF37]/25 px-2.5 text-[11px] font-bold text-[#B9A590]"
-                  >
-                    يدوي
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+          {!isGuest &&
+            gatherings.slice(0, 1).map((g) => (
+              <GatheringFeedCard
+                key={g.key}
+                count={g.uids.length}
+                center={g.center}
+                onOpen={onOpenMap}
+              />
+            ))}
 
           {todayEvents.length > 0 && (
             <button
@@ -1200,7 +1155,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                   وش علومك الحين؟
                 </h3>
                 <p className="text-xs text-[#B9A590]">
-                  اختر وضعك الحين أو خلّه يتحدث لحاله من موقعك التقريبي
+                  اختر وضعك الحين أو خلّه يتحدث لحاله من موقعك
                 </p>
               </div>
               <button
@@ -1222,6 +1177,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                     key={opt.value}
                     type="button"
                     onClick={async () => {
+                      markManualStatus(currentUid);
                       await handleManualStatus(opt.value);
                       setShowStatusPicker(false);
                     }}
@@ -1242,52 +1198,13 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
               })}
             </div>
 
-            <div className="rounded-2xl border border-[#D4AF37]/20 bg-[#140C07]/80 p-3 space-y-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#F3D98B]">
-                <MapPin weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
-                <span>تحديث تلقائي من الموقع التقريبي</span>
-              </div>
-              <p className="text-[11px] leading-relaxed text-[#B9A590]">
-                موقع البيت والدوام ينحفظ بجهازك بس عشان يبين إنك بالبيت أو بالدوام أو بالطريق، بدون ما يطلع موقعك الدقيق لأحد.
-              </p>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  disabled={locationBusy}
-                  onClick={() => handleSetLocalAnchor('home')}
-                  className={`min-h-[40px] rounded-xl border px-2 text-[11px] font-bold transition-colors ${
-                    hasLocalHomeAnchor()
-                      ? 'border-[#D4AF37]/55 bg-[#D4AF37]/15 text-[#F3D98B]'
-                      : 'border-[#D4AF37]/20 bg-[#1E130C] text-[#B9A590]'
-                  }`}
-                >
-                  حفظ بيتي
-                </button>
-                <button
-                  type="button"
-                  disabled={locationBusy}
-                  onClick={() => handleSetLocalAnchor('work')}
-                  className={`min-h-[40px] rounded-xl border px-2 text-[11px] font-bold transition-colors ${
-                    hasLocalWorkAnchor()
-                      ? 'border-[#D4AF37]/55 bg-[#D4AF37]/15 text-[#F3D98B]'
-                      : 'border-[#D4AF37]/20 bg-[#1E130C] text-[#B9A590]'
-                  }`}
-                >
-                  حفظ دوامي
-                </button>
-                <button
-                  type="button"
-                  disabled={locationBusy}
-                  onClick={handleEnableAutoLocation}
-                  className="min-h-[40px] rounded-xl bg-[#D4AF37] px-2 text-[11px] font-extrabold text-[#1A110B]"
-                >
-                  حدّث الحين
-                </button>
-              </div>
-              {locationHint && (
-                <p className="text-[11px] text-[#D4AF37]">{locationHint}</p>
-              )}
-            </div>
+            <p className="flex items-start gap-1.5 rounded-2xl border border-[#D4AF37]/20 bg-[#140C07]/80 p-3 text-[11.5px] leading-relaxed text-[#B9A590]">
+              <MapPin weight="duotone" className="mt-0.5 h-4 w-4 shrink-0 text-[#D4AF37]" />
+              <span>
+                حالتك تتغير لحالها لما تكون بالبيت أو بالدوام أو بالطريق. اللي تختاره بيدك نتركه ساعة.
+                احفظ بيتك ودوامك من «حسابي» ← مشاركة الموقع.
+              </span>
+            </p>
           </div>
         </div>
         </SheetPortal>
@@ -1419,6 +1336,23 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
               </button>
             </div>
 
+            {!isGuest && gatherings.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-[#F3D98B]">تجمعات الربع</p>
+                {gatherings.map((g) => (
+                  <GatheringFeedCard
+                    key={g.key}
+                    count={g.uids.length}
+                    center={g.center}
+                    onOpen={() => {
+                      setShowAlertsSheet(false);
+                      onOpenMap?.();
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+
             {todayEvents.length > 0 && (
               <div className="space-y-2">
                 <p className="text-xs font-bold text-[#F3D98B]">مناسبات اليوم</p>
@@ -1468,7 +1402,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                   <ChatsCircle weight="duotone" className="h-4 w-4 text-[#D4AF37] shrink-0" />
                 </button>
               ))}
-              {groupMessages.length === 0 && todayEvents.length === 0 && (
+              {groupMessages.length === 0 && todayEvents.length === 0 && gatherings.length === 0 && (
                 <p className="py-6 text-center text-xs text-[#B9A590]">
                   ما فيه تنبيهات جديدة الحين.
                 </p>
@@ -1553,8 +1487,16 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                   className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-2xl border border-[#D4AF37]/30 bg-[#140C07] px-4 text-xs font-bold text-[#F7EFE4] hover:border-[#D4AF37]"
                 >
                   <House weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
-                  <span>تحديث وضعي والموقع</span>
+                  <span>تحديث وضعي</span>
                 </button>
+              )}
+
+              {!isGuest && currentMember && (
+                <LocationSettingsSection
+                  onAnchorSaved={(kind) =>
+                    handleManualStatus(kind === 'home' ? 'بالبيت' : 'بالدوام')
+                  }
+                />
               )}
 
               {/* Add to Home Screen moved inside حسابي */}
