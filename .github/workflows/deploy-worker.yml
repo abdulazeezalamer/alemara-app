@@ -6,6 +6,11 @@ on:
     paths:
       - 'workers/alemara-push/**'
   workflow_dispatch:
+    inputs:
+      subdomain:
+        description: 'workers.dev subdomain to register if the account has none'
+        required: false
+        default: 'alemara'
 
 concurrency:
   group: deploy-worker
@@ -21,6 +26,38 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Ensure workers.dev subdomain
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WANTED: ${{ github.event.inputs.subdomain || 'alemara' }}
+        run: |
+          set -euo pipefail
+          api() { curl -sS -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" "$@"; }
+          ACCOUNT_ID=$(api https://api.cloudflare.com/client/v4/accounts | jq -r '.result[0].id // empty')
+          if [ -z "$ACCOUNT_ID" ]; then
+            echo "::error::The API token can't list accounts. Recreate it from the 'Edit Cloudflare Workers' template."
+            exit 1
+          fi
+          CURRENT=$(api "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" | jq -r '.result.subdomain // empty')
+          if [ -n "$CURRENT" ]; then
+            echo "workers.dev subdomain already set: $CURRENT.workers.dev"
+            exit 0
+          fi
+          for NAME in "$WANTED" "$WANTED-app" "$WANTED-$RANDOM"; do
+            echo "Registering $NAME.workers.dev ..."
+            RES=$(api -X PUT "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
+              --data "{\"subdomain\":\"$NAME\"}")
+            if [ "$(echo "$RES" | jq -r '.success')" = "true" ]; then
+              echo "Registered: $NAME.workers.dev"
+              # Give Cloudflare a moment before the deploy uses it.
+              sleep 10
+              exit 0
+            fi
+            echo "$RES" | jq -c '.errors'
+          done
+          echo "::error::Could not register a workers.dev subdomain (see errors above)."
+          exit 1
 
       - name: Deploy to Cloudflare
         id: deploy
