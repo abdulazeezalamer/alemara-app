@@ -28,6 +28,7 @@ import {
   VALIDATION_LIMITS,
 } from '../types/diwaniya';
 import { formatDateTimeArabic, isTodayIso } from '../utils/arabicTime';
+import { pushUrls, sendPush } from '../utils/push';
 import { createSafeId } from '../utils/media';
 import { CharacterAvatar } from './CharacterAvatar';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
@@ -250,6 +251,13 @@ export const EventsView: React.FC<EventsViewProps> = ({
         createdByName: currentMember.displayName.slice(0, VALIDATION_LIMITS.NAME_MAX),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+      sendPush({
+        type: 'event',
+        title: `مناسبة جديدة: ${title.trim()}`,
+        body: `${place.trim()} · ${formatDateTimeArabic(dateTimeIso)}`,
+        url: pushUrls.events(),
+        tag: `event-${id}`,
       });
       setTitle('');
       setDateTimeIso('');

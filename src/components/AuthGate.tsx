@@ -4,7 +4,6 @@ import {
   RecaptchaVerifier,
   signInWithPhoneNumber,
   signInWithPopup,
-  signOut,
   User,
 } from 'firebase/auth';
 import {
@@ -35,6 +34,8 @@ import {
 } from '../firebaseConfig';
 import { GuestInvite, Member, VALIDATION_LIMITS } from '../types/diwaniya';
 import { AVATAR_PRESET_OPTIONS, CharacterAvatar } from './CharacterAvatar';
+import { NotificationSettings } from './NotificationSettings';
+import { pushUrls, sendPush, signOutWithPushCleanup } from '../utils/push';
 import { PWAInstallButton } from './PWABanner';
 
 interface AuthGateProps {
@@ -287,6 +288,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         updatedAt: serverTimestamp(),
       });
 
+      if (!isAdminAccount) {
+        // Let the admin know someone is waiting at the door.
+        sendPush({
+          type: 'approval',
+          title: 'طلب انضمام جديد',
+          body: `${cleanName} يبي يدخل الديوانية، وافق عليه`,
+          url: pushUrls.admin(),
+          tag: `approval-${user.uid}`,
+        });
+      }
+
       await setDoc(doc(db, 'memberPrivate', user.uid), {
         uid: user.uid,
         email: user.email || '',
@@ -369,7 +381,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           {user && (
             <button
               type="button"
-              onClick={() => signOut(auth)}
+              onClick={() => signOutWithPushCleanup()}
               className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#D4AF37]/25 px-3 text-xs font-medium text-[#B9A590] hover:text-white"
             >
               <SignOut weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
@@ -687,6 +699,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <p className="mt-2 text-sm leading-relaxed text-[#B9A590]">
                 طلبك وصل إلى مدير الديوانية (عبدالعزيز) وبانتظار الموافقة لتحديد مقعدك في المجلس.
               </p>
+              <div className="mt-5 text-right">
+                <p className="mb-2 text-center text-[12.5px] text-[#B9A590]">
+                  فعّل الإشعارات عشان تدري أول ما ينقبل طلبك
+                </p>
+                <NotificationSettings uid={user.uid} />
+              </div>
             </div>
           )}
 

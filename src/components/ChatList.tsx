@@ -128,6 +128,8 @@ export const ChatList: React.FC<{
   unreadByThread: Record<string, number>;
   onOpenGroup: () => void;
   onOpenPeer: (peer: Member) => void;
+  /** Stories row shown at the top of the list. */
+  storiesSlot?: React.ReactNode;
 }> = ({
   currentUid,
   members,
@@ -137,6 +139,7 @@ export const ChatList: React.FC<{
   unreadByThread,
   onOpenGroup,
   onOpenPeer,
+  storiesSlot,
 }) => {
   const [showNew, setShowNew] = useState(false);
 
@@ -183,6 +186,7 @@ export const ChatList: React.FC<{
           <p className="text-[12px] text-[#B9A68A]">الديوانية وسوالفك الخاصة</p>
         </div>
       </header>
+      {storiesSlot && <div className="border-b border-[#D4AF37]/15 bg-[#160D07]/80 pt-2">{storiesSlot}</div>}
 
       <div className="flex-1 overflow-y-auto overscroll-contain pb-24">
         <Row

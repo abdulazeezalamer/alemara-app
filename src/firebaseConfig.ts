@@ -29,6 +29,7 @@ export const ADMIN_BOOTSTRAP_EMAIL = 'Stararabss@gmail.com';
 export const ADMIN_BOOTSTRAP_PHONE = '+9647710777768';
 
 const app = initializeApp(FIREBASE_CONFIG);
+export const firebaseApp = app;
 
 export const db = FIREBASE_CONFIG.firestoreDatabaseId
   ? initializeFirestore(

@@ -22,6 +22,7 @@ import {
   MapTrifold,
   UserPlus,
   Users,
+  VideoCamera,
   X,
 } from '@phosphor-icons/react';
 import {
@@ -58,6 +59,12 @@ import { CharacterAvatar } from './CharacterAvatar';
 import { StatusPhosphorIcon, StickerPhosphorIcon } from './DiwaniyaIcons';
 import { PWAInstallButton } from './PWABanner';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
+import { useCalls } from '../calls/CallProvider';
+import { StoriesStrip } from '../stories/StoriesStrip';
+import { useStories } from '../stories/StoriesProvider';
+import { useMemberMenu } from './MemberActionSheet';
+import { NotificationSettings } from './NotificationSettings';
+import { toArabicDigits } from '../utils/memberLocations';
 
 const ROOM_ASPECT_RATIO = 1080 / 2341;
 const BUBBLE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -261,6 +268,40 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   assetsReady = true,
 }) => {
   const [selectedSeat, setSelectedSeat] = useState<SelectedSeatInfo | null>(null);
+  const calls = useCalls();
+  const stories = useStories();
+  const memberMenu = useMemberMenu();
+  const majlisUids = useMemo(
+    () => new Set(calls.majlisParticipants.map((p) => p.uid)),
+    [calls.majlisParticipants]
+  );
+
+  /* Stories strip placement: it sits under the toolbar and must stay above the heads
+     of the back row; if it would cover one, the whole room shifts down just enough. */
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [headerBottom, setHeaderBottom] = useState(56);
+  const [viewport, setViewport] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  useEffect(() => {
+    const measure = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+      const el = headerRef.current;
+      if (el) {
+        const row = el.lastElementChild as HTMLElement | null;
+        setHeaderBottom(Math.round((row || el).getBoundingClientRect().bottom));
+      }
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    window.visualViewport?.addEventListener('resize', measure);
+    const ro = typeof ResizeObserver !== 'undefined' && headerRef.current ? new ResizeObserver(measure) : null;
+    if (ro && headerRef.current) ro.observe(headerRef.current);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.visualViewport?.removeEventListener('resize', measure);
+      ro?.disconnect();
+    };
+  }, []);
+  const STRIP_HEIGHT = 82;
   const [showStatusPicker, setShowStatusPicker] = useState(false);
   const [selectedGuest, setSelectedGuest] = useState<GuestSession | null>(null);
 
@@ -274,6 +315,24 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
     getPreloadedCharAspects()
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const showStoriesStrip = stories.enabled && !isGuest;
+  const roomShiftPx = useMemo(() => {
+    if (!showStoriesStrip) return 0;
+    const roomW = Math.max(viewport.w, (viewport.h * 1080) / 2341);
+    const roomH = (roomW * 2341) / 1080;
+    const backRow: CharacterId[] = ['mishari', 'eisa', 'azeez', 'dhari'];
+    let minTop = Infinity;
+    for (const char of DIWANIYA_CHARACTERS) {
+      if (!backRow.includes(char.id)) continue;
+      const ratio = charAspectById[char.id] ?? 1.25;
+      const headTopPct = char.feetYPct - char.widthPct * ratio * ROOM_ASPECT_RATIO;
+      // Name/status pill sits ~22px above the head.
+      minTop = Math.min(minTop, (roomH * headTopPct) / 100 - 24);
+    }
+    const stripBottom = headerBottom + STRIP_HEIGHT + 4;
+    return Math.max(0, Math.ceil(stripBottom - minTop));
+  }, [showStoriesStrip, viewport, charAspectById, headerBottom]);
 
   // Members gathering together (3+ within 150 m for 10+ minutes), from the map.
   const { gatherings } = useLocationSharing();
@@ -529,6 +588,10 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
       setShowStatusPicker(true);
       return;
     }
+    if (linkedMember) {
+      memberMenu.open(linkedMember);
+      return;
+    }
     setSelectedSeat({ slot, member: linkedMember });
   };
 
@@ -556,8 +619,12 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   };
 
   const openCharMenu = (el: HTMLElement, slot: DiwaniyaCharacterSlot, member: Member | null) => {
-    setCharMenu({ slot, member, rect: el.getBoundingClientRect() });
     lightHaptic();
+    if (member) {
+      memberMenu.open(member);
+      return;
+    }
+    setCharMenu({ slot, member, rect: el.getBoundingClientRect() });
   };
 
   const characterPressHandlers = (slot: DiwaniyaCharacterSlot, member: Member | null) => ({
@@ -756,8 +823,9 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           aspectRatio: '1080 / 2341',
           width: 'max(100vw, calc(100dvh * 1080 / 2341))',
           left: '50%',
-          top: 0,
+          top: roomShiftPx,
           transform: 'translateX(-50%)',
+          transition: 'top 0.3s ease',
         }}
         className="absolute select-none"
       >
@@ -814,6 +882,9 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                 <span className="max-w-[66px] sm:max-w-[78px] truncate">
                   {labelName}
                 </span>
+                {linkedMember && majlisUids.has(linkedMember.uid) && (
+                  <span aria-label="بالمجلس الصوتي" className="text-[10px] leading-none">🎙</span>
+                )}
               </div>
 
               {/* Soft dark elliptical floor shadow underneath the seated character */}
@@ -987,6 +1058,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
 
       {/* TRANSPARENT FLOATING TOP TOOLBAR */}
       <header
+        ref={headerRef}
         dir="rtl"
         className="fixed top-0 left-0 right-0 z-30 pt-safe px-3 py-2 bg-gradient-to-b from-black/70 via-black/30 to-transparent pointer-events-none"
       >
@@ -1000,10 +1072,15 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
               </span>
             </div>
 
-            <div className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/35 bg-[#140C07]/65 px-2.5 py-1 text-[11px] font-bold text-[#F7EFE4] backdrop-blur-md tabular-nums whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => setShowContactsSheet(true)}
+              aria-label="الربع في الديوانية"
+              className="inline-flex items-center gap-1 rounded-full border border-[#D4AF37]/35 bg-[#140C07]/65 px-2.5 py-1 text-[11px] font-bold text-[#F7EFE4] backdrop-blur-md tabular-nums whitespace-nowrap active:scale-95"
+            >
               <Users weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37] shrink-0" />
               <span>{onlineCount} متواجد</span>
-            </div>
+            </button>
           </div>
 
           {/* Left side: House status, Phone, Bell, UserCircle حسابي */}
@@ -1021,11 +1098,20 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
 
             <button
               type="button"
-              onClick={() => setShowContactsSheet(true)}
-              aria-label="تواصل سريع مع الربع"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border border-[#D4AF37]/30 bg-[#140C07]/65 backdrop-blur-md hover:border-[#D4AF37]/70 active:scale-95 transition-transform"
+              onClick={() => (isGuest ? setShowContactsSheet(true) : calls.openMajlis())}
+              aria-label={isGuest ? 'تواصل سريع مع الربع' : 'المجلس الصوتي'}
+              className={`relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border backdrop-blur-md active:scale-95 transition-transform ${
+                calls.inMajlis
+                  ? 'border-[#3DDC84]/70 bg-[#0F2A1B]/80'
+                  : 'border-[#D4AF37]/30 bg-[#140C07]/65 hover:border-[#D4AF37]/70'
+              }`}
             >
-              <Phone weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+              <Phone weight="duotone" className={`h-5 w-5 ${calls.inMajlis ? 'text-[#3DDC84]' : 'text-[#D4AF37]'}`} />
+              {!isGuest && calls.majlisParticipants.length > 0 && (
+                <span className="absolute -top-1 -left-1 flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[#3DDC84] px-1 text-[10px] font-extrabold text-[#0C1A11] ring-2 ring-[#140C07]">
+                  {toArabicDigits(calls.majlisParticipants.length)}
+                </span>
+              )}
             </button>
 
             <button
@@ -1051,7 +1137,36 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             </button>
           </div>
         </div>
+        {!isGuest && calls.majlisParticipants.length > 0 && (
+          <div className="pointer-events-auto mx-auto mt-1 flex max-w-2xl justify-start">
+            <button
+              type="button"
+              onClick={calls.openMajlis}
+              className="inline-flex items-center gap-1 rounded-full border border-[#3DDC84]/40 bg-[#0F2A1B]/70 px-2.5 py-0.5 text-[11px] font-bold text-[#C9F5DA] backdrop-blur-md"
+            >
+              🎙 بالمجلس الصوتي: {toArabicDigits(calls.majlisParticipants.length)}
+            </button>
+          </div>
+        )}
       </header>
+
+      {showStoriesStrip && (
+        <div
+          className="fixed left-0 right-0 z-[25] pointer-events-auto"
+          style={{
+            top: headerBottom,
+            background: 'linear-gradient(to bottom, rgba(0,0,0,0.45), rgba(0,0,0,0.12) 70%, transparent)',
+          }}
+        >
+          <StoriesStrip
+            currentUid={currentUid}
+            myName={myDisplayName}
+            myAvatarKey={currentMember?.avatarKey || 'svg:5'}
+            variant="room"
+            className="mx-auto max-w-2xl py-1.5"
+          />
+        </div>
+      )}
 
       {/* ACTIVITY FEED CARDS ON THE FLOOR (above bottom navigation) */}
       <div
@@ -1499,6 +1614,8 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                 />
               )}
 
+              {!isGuest && currentMember && <NotificationSettings uid={currentUid} />}
+
               {/* Add to Home Screen moved inside حسابي */}
               <PWAInstallButton inProfile />
 
@@ -1622,6 +1739,37 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                     <ChatsCircle weight="duotone" className="h-5 w-5 text-[#1A110B]" />
                     <span>رسالة خاصة</span>
                   </button>
+                )}
+              {!isGuest &&
+                calls.enabled &&
+                selectedSeat.member &&
+                selectedSeat.member.uid !== currentUid && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = selectedSeat.member!;
+                        setSelectedSeat(null);
+                        calls.startCall(target, 'voice');
+                      }}
+                      className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/40 bg-[#140C07] text-sm font-extrabold text-[#F3D98B]"
+                    >
+                      <Phone weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+                      <span>اتصال صوتي</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = selectedSeat.member!;
+                        setSelectedSeat(null);
+                        calls.startCall(target, 'video');
+                      }}
+                      className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/40 bg-[#140C07] text-sm font-extrabold text-[#F3D98B]"
+                    >
+                      <VideoCamera weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+                      <span>اتصال فيديو</span>
+                    </button>
+                  </div>
                 )}
 
               {isAdmin && (

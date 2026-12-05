@@ -19,6 +19,7 @@ import {
   UserMinus,
   X,
 } from '@phosphor-icons/react';
+import { pushUrls, sendPush } from '../utils/push';
 import { db, handleFirestoreError, OperationType } from '../firebaseConfig';
 import {
   DIWANIYA_CHARACTERS,
@@ -89,6 +90,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         seatOrder: approve ? approvedMembers.length + 1 : m.seatOrder,
         updatedAt: serverTimestamp(),
       });
+      if (approve) {
+        sendPush({
+          type: 'approval',
+          title: 'حياك الله بالديوانية 🎉',
+          body: `${m.displayName}، انقبل طلبك وصار لك مقعد بالمجلس`,
+          url: pushUrls.home(),
+          targets: [m.uid],
+          tag: `approval-${m.uid}`,
+        });
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `members/${m.uid}`);
     } finally {

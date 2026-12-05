@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   collection,
   doc,
@@ -49,6 +49,17 @@ import { EventsView } from './components/EventsView';
 import { GamesView } from './components/GamesView';
 import { JamiaView } from './components/JamiaView';
 import { OfflineIndicator } from './components/PWABanner';
+import { MemberMenuProvider } from './components/MemberActionSheet';
+import { SheetPortal } from './components/SheetPortal';
+import { CallProvider } from './calls/CallProvider';
+import { StoriesProvider } from './stories/StoriesProvider';
+import {
+  refreshPushToken,
+  reportOpenView,
+  setBadgeCount,
+  signOutWithPushCleanup,
+  usePushPrefs,
+} from './utils/push';
 import { useDiwaniyaPreload } from './utils/preloadAssets';
 import {
   AvatarResolverProvider,
@@ -89,6 +100,22 @@ function DiwaniyaAppShell() {
   const [privateChatTarget, setPrivateChatTarget] = useState<Member | null>(null);
   const [forceGroupNonce, setForceGroupNonce] = useState(0);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
+  const [mentionDraft, setMentionDraft] = useState<{ text: string; nonce: number } | null>(null);
+  const [mapFocus, setMapFocus] = useState<{ uid: string; nonce: number } | null>(null);
+  const [majlisNonce, setMajlisNonce] = useState(0);
+  const [storyRequest, setStoryRequest] = useState<{ uid: string; nonce: number } | null>(null);
+  const [pendingLink, setPendingLink] = useState<string | null>(() =>
+    window.location.search && !new URLSearchParams(window.location.search).get('guest')
+      ? window.location.search
+      : null
+  );
+  const [appToast, setAppToast] = useState<string | null>(null);
+  const toastTimerRef = useRef(0);
+  const toast = useCallback((text: string) => {
+    window.clearTimeout(toastTimerRef.current);
+    setAppToast(text);
+    toastTimerRef.current = window.setTimeout(() => setAppToast(null), 2600);
+  }, []);
 
   const assetsReady = useDiwaniyaPreload();
   const [splashUnmounted, setSplashUnmounted] = useState(assetsReady);
@@ -383,6 +410,68 @@ function DiwaniyaAppShell() {
 
   const seatByUid = useMemo(() => buildSeatByUid(buildMemberByCharacterId(members)), [members]);
 
+  // Push: keep this device's token fresh on each open (members and pending members).
+  useEffect(() => {
+    if (user && currentMember) refreshPushToken(user.uid);
+  }, [user, Boolean(currentMember)]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pushPrefs = usePushPrefs(isApproved && user ? user.uid : null);
+
+  // App icon badge = unread السوالف.
+  useEffect(() => {
+    if (isApproved) setBadgeCount(chatUnread.total);
+  }, [isApproved, chatUnread.total]);
+
+  useEffect(() => {
+    if (activeTab !== 'chat') reportOpenView(null);
+  }, [activeTab]);
+
+  // Deep links from notification taps: "/?chat=dm&peer=…", "/?tab=events", "/?majlis=1", "/?story=…".
+  useEffect(() => {
+    const onSwMessage = (e: MessageEvent) => {
+      const d = e.data as { type?: string; url?: string } | null;
+      if (d?.type === 'alemara:navigate' && d.url) {
+        try {
+          setPendingLink(new URL(d.url, window.location.origin).search);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    navigator.serviceWorker?.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker?.removeEventListener('message', onSwMessage);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingLink || !user || !isApproved) return;
+    const params = new URLSearchParams(pendingLink);
+    const chat = params.get('chat');
+    const peerUid = params.get('peer');
+    const tab = params.get('tab');
+    if (chat === 'group') {
+      setPrivateChatTarget(null);
+      setForceGroupNonce((n) => n + 1);
+      setActiveTab('chat');
+    } else if (chat === 'dm' && peerUid) {
+      const peer = members.find((m) => m.uid === peerUid);
+      if (!peer) return; // wait for members to load
+      setPrivateChatTarget(peer);
+      setActiveTab('chat');
+    } else if (tab === 'events' || tab === 'jamia' || tab === 'map') {
+      setActiveTab(tab);
+    } else if (params.get('majlis')) {
+      setActiveTab('room');
+      setMajlisNonce((n) => n + 1);
+    } else if (params.get('story')) {
+      setStoryRequest({ uid: params.get('story')!, nonce: Date.now() });
+    } else if (params.get('admin') && isAdmin) {
+      setShowAdminPanel(true);
+    }
+    // "?call=…" needs nothing: the ringing call shows by itself.
+    setPendingLink(null);
+    if (window.location.search && !params.get('guest')) window.history.replaceState({}, '', '/');
+  }, [pendingLink, user, isApproved, isAdmin, members]);
+
   // One-time migration: legacy 'preset:*' avatar keys -> the character the member is
   // seated on (e.g. the sadr_admin -> 'char:azeez'). A member migrates himself; the
   // admin also migrates everyone else. Members who aren't seated keep the generic avatar.
@@ -486,6 +575,10 @@ function DiwaniyaAppShell() {
       ];
 
   const myDisplayName = currentMember?.displayName || currentGuest?.guestName || 'ضيف';
+  function openPrivateChat(target: Member) {
+    setPrivateChatTarget(target);
+    setActiveTab('chat');
+  }
   const mySeat = currentMember ? seatByUid.get(currentMember.uid) : undefined;
   const myAvatarKey = mySeat ? `char:${mySeat}` : currentMember?.avatarKey || 'svg:5';
 
@@ -497,6 +590,42 @@ function DiwaniyaAppShell() {
       members={members}
       myStatus={currentMember?.statusLocation}
       promptReady={splashUnmounted || activeTab !== 'room'}
+    >
+    <CallProvider
+      enabled={isApproved}
+      currentUid={user.uid}
+      currentName={myDisplayName}
+      currentAvatarKey={myAvatarKey}
+      members={members}
+      majlisOpenNonce={majlisNonce}
+      toast={toast}
+    >
+    <StoriesProvider
+      enabled={isApproved}
+      currentUid={user.uid}
+      currentName={myDisplayName}
+      members={members}
+      openUidRequest={storyRequest}
+      toast={toast}
+    >
+    <MemberMenuProvider
+      currentUid={user.uid}
+      isAdmin={isAdmin}
+      isGuest={isActiveGuest}
+      members={members}
+      mutedUids={pushPrefs.mutedUids}
+      onStartPrivateChat={openPrivateChat}
+      onMention={(m) => {
+        setMentionDraft({ text: `@${m.displayName} `, nonce: Date.now() });
+        setPrivateChatTarget(null);
+        setForceGroupNonce((n) => n + 1);
+        setActiveTab('chat');
+      }}
+      onShowOnMap={(m) => {
+        setMapFocus({ uid: m.uid, nonce: Date.now() });
+        setActiveTab('map');
+      }}
+      toast={toast}
     >
     <div dir="rtl" className="min-h-screen diwaniya-wood-surface flex flex-col">
       {activeTab === 'room' ? (
@@ -510,10 +639,7 @@ function DiwaniyaAppShell() {
           guestSessions={guestSessions}
           groupMessages={groupMessages}
           events={events}
-          onStartPrivateChat={(target) => {
-            setPrivateChatTarget(target);
-            setActiveTab('chat');
-          }}
+          onStartPrivateChat={openPrivateChat}
           onOpenGroupChat={() => {
             setPrivateChatTarget(null);
             setForceGroupNonce((n) => n + 1);
@@ -522,7 +648,7 @@ function DiwaniyaAppShell() {
           onNavigateEvents={() => setActiveTab('events')}
           onOpenMap={() => setActiveTab('map')}
           onOpenAdminPanel={() => setShowAdminPanel(true)}
-          onSignOut={() => signOut(auth)}
+          onSignOut={() => signOutWithPushCleanup()}
           assetsReady={assetsReady}
         />
       ) : activeTab === 'map' && isApproved ? (
@@ -536,10 +662,8 @@ function DiwaniyaAppShell() {
           <MapView
             currentUid={user.uid}
             members={members}
-            onStartPrivateChat={(target) => {
-              setPrivateChatTarget(target);
-              setActiveTab('chat');
-            }}
+            focusRequest={mapFocus}
+            onStartPrivateChat={openPrivateChat}
           />
         </React.Suspense>
       ) : (
@@ -558,6 +682,7 @@ function DiwaniyaAppShell() {
               unreadGroup={chatUnread.group}
               unreadByThread={chatUnread.byThread}
               onMarkRead={chatUnread.markRead}
+              mentionDraft={mentionDraft}
             />
           )}
 
@@ -648,8 +773,24 @@ function DiwaniyaAppShell() {
         </div>
       )}
 
+      {appToast && (
+        <SheetPortal>
+          <div
+            className="pointer-events-none fixed inset-x-0 z-[130] flex justify-center px-6"
+            style={{ bottom: 'calc(env(safe-area-inset-bottom) + 96px)' }}
+          >
+            <span className="chat-pop-in rounded-full border border-[#D4AF37]/30 bg-[#2B1D13]/95 px-4 py-2 text-center text-[14px] font-bold text-[#F7EFE4] shadow-[0_8px_24px_rgba(0,0,0,0.5)]">
+              {appToast}
+            </span>
+          </div>
+        </SheetPortal>
+      )}
+
       <OfflineIndicator />
     </div>
+    </MemberMenuProvider>
+    </StoriesProvider>
+    </CallProvider>
     </LocationSharingProvider>
     </AvatarResolverProvider>
   );

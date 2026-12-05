@@ -43,7 +43,14 @@ import {
   Play,
   Sticker,
   X,
+  Phone,
+  PhoneSlash,
+  VideoCamera,
 } from '@phosphor-icons/react';
+import { useCalls } from '../calls/CallProvider';
+import { StoriesStrip } from '../stories/StoriesStrip';
+import { useMemberMenu } from './MemberActionSheet';
+import { findMentions, pushBodyFor, pushUrls, reportOpenView, sendPush } from '../utils/push';
 import { db, handleFirestoreError, OperationType } from '../firebaseConfig';
 import {
   ChatMessage,
@@ -88,6 +95,8 @@ interface ChatViewProps {
   unreadGroup?: number;
   unreadByThread?: Record<string, number>;
   onMarkRead?: (threadId: string) => void;
+  /** "@name " to drop into the composer (from the member menu's منشن). */
+  mentionDraft?: { text: string; nonce: number } | null;
 }
 
 /** Last "open the group" request handled, so a remount doesn't replay an old one. */
@@ -481,7 +490,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   unreadGroup = 0,
   unreadByThread = {},
   onMarkRead,
+  mentionDraft = null,
 }) => {
+  const calls = useCalls();
+  const memberMenu = useMemberMenu();
   // The tab opens on the chat list; a direct request (bubble, "سولف معه") opens a chat.
   const [view, setView] = useState<'list' | 'chat'>(() =>
     isGuest || initialPrivateTarget || forceGroupNonce > handledGroupNonce ? 'chat' : 'list'
@@ -518,6 +530,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const lastTypingSentRef = useRef<number>(0);
   const typingClearTimerRef = useRef<number | null>(null);
 
+  const handledMentionRef = useRef(0);
+  useEffect(() => {
+    if (!mentionDraft || mentionDraft.nonce === handledMentionRef.current) return;
+    handledMentionRef.current = mentionDraft.nonce;
+    setDraftText((d) => (d.includes(mentionDraft.text.trim()) ? d : `${d}${d && !d.endsWith(' ') ? ' ' : ''}${mentionDraft.text}`));
+    window.setTimeout(() => composerInputRef.current?.focus(), 120);
+  }, [mentionDraft]);
+
   useEffect(() => {
     if (initialPrivateTarget && !isGuest) {
       setMode('private');
@@ -542,6 +562,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (!activePeer) return null;
     return [currentUid, activePeer.uid].sort().join('_');
   }, [view, isGuest, mode, activePeer, currentUid]);
+
+  // Tell the service worker which chat is open (no push for it while focused).
+  useEffect(() => {
+    reportOpenView(
+      activeThreadId === 'group'
+        ? pushUrls.group()
+        : activeThreadId && activePeer
+          ? pushUrls.dm(activePeer.uid)
+          : null
+    );
+    return () => reportOpenView(null);
+  }, [activeThreadId, activePeer]);
 
   // Switching list <-> chat starts at the top of the page.
   useEffect(() => {
@@ -752,6 +784,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         return 'موقع';
       case 'sticker':
         return 'ملصق';
+      case 'call':
+        return textVal.slice(0, 120);
       default:
         return textVal.slice(0, 120);
     }
@@ -817,6 +851,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
           readBy: [currentUid],
           createdAt: serverTimestamp(),
         });
+        const body = pushBodyFor(payload.type, payload.text);
+        const mentioned =
+          payload.type === 'text' ? findMentions(payload.text, approvedMembers, currentUid) : [];
+        if (mentioned.length > 0) {
+          sendPush({
+            type: 'mention',
+            title: `${currentName} منشنك`,
+            body,
+            url: pushUrls.group(),
+            targets: mentioned.map((m) => m.uid),
+            tag: 'chat-group',
+          });
+        }
+        sendPush({
+          type: 'message',
+          title: `${currentName} · الديوانية`,
+          body,
+          url: pushUrls.group(),
+          exclude: mentioned.map((m) => m.uid),
+          tag: 'chat-group',
+        });
       } else if (activePeer) {
         const preview = getPreviewLabel(
           payload.type,
@@ -843,6 +898,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
           ...replyFields,
           readBy: [currentUid],
           createdAt: serverTimestamp(),
+        });
+        sendPush({
+          type: 'message',
+          title: currentName,
+          body: pushBodyFor(payload.type, payload.text),
+          url: pushUrls.dm(currentUid),
+          targets: [activePeer.uid],
+          tag: `dm-${currentUid}`,
         });
       }
       setReplyTo(null);
@@ -1607,6 +1670,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
         unreadByThread={unreadByThread}
         onOpenGroup={openGroup}
         onOpenPeer={openPeer}
+        storiesSlot={
+          <StoriesStrip
+            currentUid={currentUid}
+            myName={currentName}
+            myAvatarKey={currentAvatarKey}
+            variant="list"
+            className="pb-2 pt-1"
+          />
+        }
       />
     );
   }
@@ -1634,6 +1706,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
 
           {inPrivateThread && activePeer ? (
+            <button type="button" onClick={() => memberMenu.open(activePeer)} className="shrink-0 rounded-full" aria-label={activePeer.displayName}>
             <FaceCircle
               uid={activePeer.uid}
               avatarKey={activePeer.avatarKey}
@@ -1641,6 +1714,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               size={34}
               offline={!peerOnline}
             />
+            </button>
           ) : mode === 'group' && headerFaces.length > 0 ? (
             <div className="flex items-center max-[359px]:hidden">
               {headerFaces.map((m, i) => (
@@ -1715,6 +1789,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
 
+        {inPrivateThread && activePeer && calls.enabled && (
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => calls.startCall(activePeer, 'video')}
+              aria-label="اتصال فيديو"
+              className="flex h-10 w-10 items-center justify-center rounded-full active:bg-white/10"
+            >
+              <VideoCamera weight="duotone" color={GOLD} className="h-6 w-6" />
+            </button>
+            <button
+              type="button"
+              onClick={() => calls.startCall(activePeer, 'voice')}
+              aria-label="اتصال صوتي"
+              className="flex h-10 w-10 items-center justify-center rounded-full active:bg-white/10"
+            >
+              <Phone weight="duotone" color={GOLD} className="h-6 w-6" />
+            </button>
+          </div>
+        )}
       </header>
 
       {/* Pinned message */}
@@ -1913,6 +2007,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 );
               }
 
+              if (msg.type === 'call' && !isDeleted) {
+                const missed = msg.text.includes('فائتة');
+                return (
+                  <React.Fragment key={msg.id}>
+                    {newDay && (
+                      <div className="my-3 flex justify-center">
+                        <span className="rounded-full bg-white/5 px-3 py-1 text-[11.5px] font-medium text-[#B9A68A] backdrop-blur-sm">
+                          {dayLabel(date)}
+                        </span>
+                      </div>
+                    )}
+                    <div id={`msg-${msg.id}`} className="my-2 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          activePeer && calls.enabled
+                            ? calls.startCall(activePeer, msg.text.includes('فيديو') ? 'video' : 'voice')
+                            : undefined
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#D4AF37]/20 bg-[#2B1D13]/90 px-3 py-1.5 text-[12.5px] font-bold text-[#E8DAC6]"
+                      >
+                        {missed ? (
+                          <PhoneSlash weight="duotone" className="h-4 w-4 text-[#E5484D]" />
+                        ) : msg.text.includes('فيديو') ? (
+                          <VideoCamera weight="duotone" color={GOLD} className="h-4 w-4" />
+                        ) : (
+                          <Phone weight="duotone" color={GOLD} className="h-4 w-4" />
+                        )}
+                        <span>{msg.text}</span>
+                        <span className="text-[11px] font-medium text-[#8E7963]">{formatTimeArabic(msg.createdAt)}</span>
+                      </button>
+                    </div>
+                  </React.Fragment>
+                );
+              }
+
               const press = bubblePressHandlers(msg, isOwn);
 
               return (
@@ -1935,14 +2065,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   >
                     {showAvatarCol &&
                       (showAvatar ? (
-                        <FaceCircle
-                          uid={msg.senderUid}
-                          avatarKey={senderAvatarKey}
-                          name={msg.senderName}
-                          size={30}
-                          offline={senderOffline}
-                          borderClass="border-[#D4AF37]/60"
-                        />
+                        <button
+                          type="button"
+                          onClick={() => sender && memberMenu.open(sender)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            if (sender) memberMenu.open(sender);
+                          }}
+                          className="chat-no-callout shrink-0 rounded-full"
+                          aria-label={msg.senderName}
+                        >
+                          <FaceCircle
+                            uid={msg.senderUid}
+                            avatarKey={senderAvatarKey}
+                            name={msg.senderName}
+                            size={30}
+                            offline={senderOffline}
+                            borderClass="border-[#D4AF37]/60"
+                          />
+                        </button>
                       ) : (
                         <span className="w-[30px] shrink-0" />
                       ))}
@@ -1989,6 +2130,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       >
                         {showName && (
                           <p
+                            onClick={(e) => {
+                              if (!sender) return;
+                              e.stopPropagation();
+                              memberMenu.open(sender);
+                            }}
                             className={`text-[12px] font-extrabold leading-5 text-[#D4AF37] ${
                               isMedia ? 'px-2 pt-0.5' : ''
                             }`}

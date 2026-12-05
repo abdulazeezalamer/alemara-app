@@ -237,7 +237,7 @@ service cloud.firestore {
       ]) &&
       isValidId(data.senderUid) &&
       isValidString(data.senderName, 1, 60) &&
-      data.type in ['text', 'image', 'voice', 'video', 'file', 'location', 'sticker'] &&
+      data.type in ['text', 'image', 'voice', 'video', 'file', 'location', 'sticker', 'call'] &&
       isValidString(data.text, 0, 2000) &&
       isValidString(data.mediaId, 0, 128) &&
       data.voiceDurationSec is number && data.voiceDurationSec >= 0 && data.voiceDurationSec <= 180 &&
@@ -496,7 +496,9 @@ service cloud.firestore {
 
     function isValidUserLocation(data, uid) {
       return data.keys().hasAll(['uid', 'locationMode', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'locationMode', 'location', 'hiddenUntilMs', 'modeBeforeHidden', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'locationMode', 'location', 'hiddenUntilMs', 'modeBeforeHidden', 'updatedAt',
+          'fcmTokens', 'notifyPref', 'mutedUids']) &&
+        isValidPushPrefs(data) &&
         data.uid == uid &&
         data.locationMode in ['precise', 'approx', 'hidden'] &&
         data.updatedAt == request.time &&
@@ -504,6 +506,24 @@ service cloud.firestore {
         (!('modeBeforeHidden' in data) || data.modeBeforeHidden in ['precise', 'approx']) &&
         // Hidden means nothing stored.
         (!('location' in data) || (data.locationMode != 'hidden' && isValidSharedLocation(data.location, data.locationMode)));
+    }
+
+    // Push notification settings kept on users/{uid} (each user only his own).
+    function isValidPushPrefs(data) {
+      return (!('fcmTokens' in data) || (data.fcmTokens is list && data.fcmTokens.size() <= 10)) &&
+        (!('notifyPref' in data) || data.notifyPref in ['all', 'mentions', 'important', 'none']) &&
+        (!('mutedUids' in data) || (data.mutedUids is list && data.mutedUids.size() <= 60));
+    }
+
+    // A write that only touches push settings (allowed for pending members too, so they
+    // can be told when they're approved).
+    function isPushPrefsOnlyWrite(uid, isCreate) {
+      return incoming().uid == uid &&
+        incoming().updatedAt == request.time &&
+        isValidPushPrefs(incoming()) &&
+        (isCreate
+          ? incoming().keys().hasOnly(['uid', 'fcmTokens', 'notifyPref', 'mutedUids', 'updatedAt'])
+          : incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'fcmTokens', 'notifyPref', 'mutedUids', 'updatedAt']));
     }
 
     // A new or moved spot carries the server time.
@@ -516,10 +536,14 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isApprovedMember());
       allow list: if isApprovedMember() && request.query.limit <= 50;
-      allow create: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid &&
-        isValidUserLocation(incoming(), uid) && isFreshLocationWrite(true);
-      allow update: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid &&
-        isValidUserLocation(incoming(), uid) && isFreshLocationWrite(false);
+      allow create: if isValidId(uid) && isVerifiedUser() && request.auth.uid == uid && (
+        isPushPrefsOnlyWrite(uid, true) ||
+        (isApprovedMember() && isValidUserLocation(incoming(), uid) && isFreshLocationWrite(true))
+      );
+      allow update: if isValidId(uid) && isVerifiedUser() && request.auth.uid == uid && (
+        isPushPrefsOnlyWrite(uid, false) ||
+        (isApprovedMember() && isValidUserLocation(incoming(), uid) && isFreshLocationWrite(false))
+      );
       allow delete: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
     }
 
@@ -834,6 +858,171 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isValidId(mediaId) && isValidId(chunkId) &&
           (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
+      }
+    }
+
+    // 13. Voice / video calls (WebRTC signaling). Approved members only, never guests.
+    function isCallParty(data) {
+      return request.auth.uid == data.callerUid || request.auth.uid == data.calleeUid;
+    }
+
+    function isValidSdp(sdp) {
+      return sdp is map && sdp.keys().hasOnly(['type', 'sdp']) &&
+        sdp.type in ['offer', 'answer'] && isValidString(sdp.sdp, 1, 60000);
+    }
+
+    match /calls/{callId} {
+      allow get: if isValidId(callId) && isApprovedMember() && isCallParty(existing());
+      allow list: if isApprovedMember() && request.query.limit <= 20 && isCallParty(existing());
+      allow create: if isValidId(callId) && isApprovedMember() &&
+        incoming().keys().hasAll(['callerUid', 'calleeUid', 'type', 'status', 'offer', 'createdAt']) &&
+        incoming().keys().hasOnly(['callerUid', 'callerName', 'callerAvatarKey', 'calleeUid', 'type', 'status', 'offer', 'createdAt']) &&
+        incoming().callerUid == request.auth.uid &&
+        isValidId(incoming().calleeUid) &&
+        incoming().calleeUid != request.auth.uid &&
+        exists(/databases/$(database)/documents/members/$(incoming().calleeUid)) &&
+        get(/databases/$(database)/documents/members/$(incoming().calleeUid)).data.approvalStatus == 'approved' &&
+        incoming().type in ['voice', 'video'] &&
+        incoming().status == 'ringing' &&
+        isValidSdp(incoming().offer) &&
+        (!('callerName' in incoming()) || isValidString(incoming().callerName, 0, 60)) &&
+        (!('callerAvatarKey' in incoming()) || isValidString(incoming().callerAvatarKey, 0, 128)) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(callId) && isApprovedMember() && isCallParty(existing()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'reason', 'acceptedAt', 'endedAt', 'endedBy', 'durationSec']) &&
+        incoming().status in ['ringing', 'accepted', 'declined', 'ended', 'missed'] &&
+        (!('answer' in incoming()) || isValidSdp(incoming().answer)) &&
+        (!('reason' in incoming()) || incoming().reason in ['busy']) &&
+        (!('endedBy' in incoming()) || incoming().endedBy == request.auth.uid || incoming().endedBy == existing().get('endedBy', '')) &&
+        (!('durationSec' in incoming()) || (incoming().durationSec is number && incoming().durationSec >= 0 && incoming().durationSec <= 86400)) &&
+        // Only the callee answers.
+        (!incoming().diff(existing()).affectedKeys().hasAny(['answer', 'acceptedAt']) || request.auth.uid == existing().calleeUid);
+      allow delete: if isValidId(callId) && isApprovedMember() && isCallParty(existing());
+
+      function callDoc() {
+        return get(/databases/$(database)/documents/calls/$(callId)).data;
+      }
+
+      match /callerCandidates/{candId} {
+        allow read: if isValidId(callId) && isApprovedMember() && isCallParty(callDoc());
+        allow create: if isValidId(callId) && isApprovedMember() && request.auth.uid == callDoc().callerUid &&
+          incoming().keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment']) &&
+          isValidString(incoming().candidate, 0, 2000);
+        allow update: if false;
+        allow delete: if isValidId(callId) && isApprovedMember() && isCallParty(callDoc());
+      }
+
+      match /calleeCandidates/{candId} {
+        allow read: if isValidId(callId) && isApprovedMember() && isCallParty(callDoc());
+        allow create: if isValidId(callId) && isApprovedMember() && request.auth.uid == callDoc().calleeUid &&
+          incoming().keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment']) &&
+          isValidString(incoming().candidate, 0, 2000);
+        allow update: if false;
+        allow delete: if isValidId(callId) && isApprovedMember() && isCallParty(callDoc());
+      }
+    }
+
+    // 14. المجلس الصوتي (group voice room, mesh up to 6). Approved members only.
+    match /rooms/{roomId}/participants/{uid} {
+      allow read: if roomId == 'majlis' && isApprovedMember();
+      allow create, update: if roomId == 'majlis' && isValidId(uid) && isApprovedMember() &&
+        request.auth.uid == uid &&
+        incoming().keys().hasAll(['uid', 'name', 'avatarKey', 'session', 'muted', 'lastSeen']) &&
+        incoming().keys().hasOnly(['uid', 'name', 'avatarKey', 'session', 'muted', 'joinedAt', 'lastSeen']) &&
+        incoming().uid == uid &&
+        isValidString(incoming().name, 1, 60) &&
+        isValidString(incoming().avatarKey, 1, 128) &&
+        isValidId(incoming().session) &&
+        incoming().muted is bool &&
+        incoming().lastSeen == request.time;
+      // Own doc, the admin, or anyone cleaning up a member who vanished (no heartbeat for 2 min).
+      allow delete: if roomId == 'majlis' && isApprovedMember() && (
+        request.auth.uid == uid || isAdmin() ||
+        existing().lastSeen < request.time - duration.value(2, 'm')
+      );
+    }
+
+    match /rooms/{roomId}/pairs/{pairId} {
+      allow get, list: if roomId == 'majlis' && isApprovedMember() &&
+        (existing().from == request.auth.uid || existing().to == request.auth.uid);
+      allow create: if roomId == 'majlis' && isValidId(pairId) && isApprovedMember() &&
+        incoming().keys().hasAll(['from', 'to', 'fromSession', 'toSession', 'offer', 'createdAt']) &&
+        incoming().keys().hasOnly(['from', 'to', 'fromSession', 'toSession', 'offer', 'createdAt']) &&
+        incoming().from == request.auth.uid &&
+        isValidId(incoming().to) && incoming().to != request.auth.uid &&
+        isValidId(incoming().fromSession) && isValidString(incoming().toSession, 0, 128) &&
+        isValidSdp(incoming().offer) &&
+        incoming().createdAt == request.time;
+      allow update: if roomId == 'majlis' && isApprovedMember() &&
+        existing().to == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['answer']) &&
+        isValidSdp(incoming().answer);
+      allow delete: if roomId == 'majlis' && isApprovedMember() &&
+        (existing().from == request.auth.uid || existing().to == request.auth.uid || isAdmin());
+
+      function pairDoc() {
+        return get(/databases/$(database)/documents/rooms/$(roomId)/pairs/$(pairId)).data;
+      }
+
+      match /candidates/{candId} {
+        allow read: if roomId == 'majlis' && isApprovedMember() &&
+          (pairDoc().from == request.auth.uid || pairDoc().to == request.auth.uid);
+        allow create: if roomId == 'majlis' && isApprovedMember() &&
+          (pairDoc().from == request.auth.uid || pairDoc().to == request.auth.uid) &&
+          incoming().keys().hasOnly(['from', 'candidate']) &&
+          incoming().from == request.auth.uid &&
+          incoming().candidate is map;
+        allow update: if false;
+        allow delete: if roomId == 'majlis' && isApprovedMember() &&
+          (!exists(/databases/$(database)/documents/rooms/$(roomId)/pairs/$(pairId)) ||
+            pairDoc().from == request.auth.uid || pairDoc().to == request.auth.uid);
+      }
+    }
+
+    // 15. Stories (24h). Approved members only; guests never see them.
+    match /stories/{storyId} {
+      allow get: if isValidId(storyId) && isApprovedMember();
+      allow list: if isApprovedMember() && request.query.limit <= 100;
+      allow create: if isValidId(storyId) && isApprovedMember() &&
+        incoming().keys().hasAll(['uid', 'type', 'mediaRef', 'text', 'bg', 'caption', 'createdAt', 'expiresAt']) &&
+        incoming().keys().hasOnly(['uid', 'type', 'mediaRef', 'mimeType', 'text', 'bg', 'caption', 'durationSec', 'createdAt', 'expiresAt']) &&
+        incoming().uid == request.auth.uid &&
+        incoming().type in ['image', 'video', 'text'] &&
+        isValidString(incoming().mediaRef, 0, 128) &&
+        (incoming().type == 'text' || incoming().mediaRef.size() > 0) &&
+        (!('mimeType' in incoming()) || isValidString(incoming().mimeType, 0, 64)) &&
+        isValidString(incoming().text, 0, 700) &&
+        (incoming().type != 'text' || incoming().text.size() > 0) &&
+        isValidString(incoming().bg, 0, 200) &&
+        isValidString(incoming().caption, 0, 200) &&
+        (!('durationSec' in incoming()) || (incoming().durationSec is number && incoming().durationSec >= 0 && incoming().durationSec <= 31)) &&
+        incoming().createdAt == request.time &&
+        incoming().expiresAt is timestamp &&
+        incoming().expiresAt > request.time &&
+        incoming().expiresAt <= request.time + duration.value(25, 'h');
+      allow update: if false;
+      allow delete: if isValidId(storyId) && isVerifiedUser() &&
+        (existing().uid == request.auth.uid || isAdmin());
+
+      function storyDoc() {
+        return get(/databases/$(database)/documents/stories/$(storyId)).data;
+      }
+
+      match /views/{uid} {
+        // Only the owner lists who viewed; a viewer may read his own view doc.
+        allow get: if isValidId(uid) && isApprovedMember() &&
+          (request.auth.uid == uid || storyDoc().uid == request.auth.uid);
+        allow list: if isApprovedMember() && storyDoc().uid == request.auth.uid && request.query.limit <= 100;
+        allow create, update: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid &&
+          exists(/databases/$(database)/documents/stories/$(storyId)) &&
+          incoming().keys().hasOnly(['uid', 'viewedAt']) &&
+          incoming().uid == uid &&
+          incoming().viewedAt == request.time;
+        allow delete: if isValidId(uid) && isVerifiedUser() && (
+          request.auth.uid == uid || isAdmin() ||
+          !exists(/databases/$(database)/documents/stories/$(storyId)) ||
+          storyDoc().uid == request.auth.uid
+        );
       }
     }
   }

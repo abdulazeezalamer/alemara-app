@@ -1,0 +1,1006 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { db } from '../firebaseConfig';
+import { Member } from '../types/diwaniya';
+import { getIceServers } from '../utils/iceServers';
+import { createSafeId } from '../utils/media';
+import { sendPrivateMessage } from '../utils/privateChat';
+import { pushUrls, sendPush } from '../utils/push';
+import { toArabicDigits } from '../utils/memberLocations';
+import { getSharedAudioContext, installAudioUnlock, playEndTone, RingHandle, startRing } from './ringtone';
+import { IncomingCallScreen, InCallScreen } from './CallScreens';
+import { MajlisSheet } from './MajlisSheet';
+
+/* ============================================================================
+ * Free voice/video calls: WebRTC peer-to-peer with Firestore signaling.
+ *  - calls/{callId} + callerCandidates / calleeCandidates   (1:1)
+ *  - rooms/majlis/participants, rooms/majlis/pairs/{id}/candidates (group voice, mesh ≤ 6)
+ * ==========================================================================*/
+
+export type CallType = 'voice' | 'video';
+export type CallPhase = 'outgoing' | 'incoming' | 'connecting' | 'active' | 'ended';
+
+export interface ActiveCall {
+  id: string;
+  role: 'caller' | 'callee';
+  peerUid: string;
+  peerName: string;
+  peerAvatarKey: string;
+  type: CallType;
+  phase: CallPhase;
+  connectedAt: number | null;
+  endNote: string | null;
+}
+
+export interface MajlisParticipant {
+  uid: string;
+  name: string;
+  avatarKey: string;
+  session: string;
+  muted: boolean;
+  lastSeen: Timestamp | null;
+}
+
+export const MAJLIS_MAX = 6;
+const RING_TIMEOUT_MS = 40_000;
+const STALE_RING_MS = 60 * 60 * 1000;
+const MAJLIS_HEARTBEAT_MS = 25_000;
+const MAJLIS_STALE_MS = 75_000;
+
+export const AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+};
+export const videoConstraints = (facing: 'user' | 'environment'): MediaTrackConstraints => ({
+  width: { ideal: 640 },
+  height: { ideal: 480 },
+  frameRate: { ideal: 24, max: 24 },
+  facingMode: facing,
+});
+
+export function formatCallDuration(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${toArabicDigits(m)}:${toArabicDigits(r.toString().padStart(2, '0'))}`;
+}
+
+interface CallContextValue {
+  enabled: boolean;
+  call: ActiveCall | null;
+  startCall: (peer: Member, type: CallType) => void;
+  /* majlis */
+  majlisParticipants: MajlisParticipant[];
+  inMajlis: boolean;
+  openMajlis: () => void;
+}
+
+const CallContext = createContext<CallContextValue>({
+  enabled: false,
+  call: null,
+  startCall: () => {},
+  majlisParticipants: [],
+  inMajlis: false,
+  openMajlis: () => {},
+});
+
+export const useCalls = () => useContext(CallContext);
+
+const tsMs = (t: unknown): number | null =>
+  t && typeof (t as Timestamp).toMillis === 'function' ? (t as Timestamp).toMillis() : null;
+
+async function deleteCollectionDocs(path: string) {
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  } catch {
+    // best effort
+  }
+}
+
+export const CallProvider: React.FC<{
+  enabled: boolean;
+  currentUid: string;
+  currentName: string;
+  currentAvatarKey: string;
+  members: Member[];
+  /** e.g. "/?majlis=1" deep link from a push. */
+  majlisOpenNonce?: number;
+  toast: (text: string) => void;
+  children: React.ReactNode;
+}> = ({ enabled, currentUid, currentName, currentAvatarKey, members, majlisOpenNonce = 0, toast, children }) => {
+  const [call, setCall] = useState<ActiveCall | null>(null);
+  const callRef = useRef<ActiveCall | null>(null);
+  callRef.current = call;
+
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [muted, setMuted] = useState(false);
+  const [cameraOff, setCameraOff] = useState(false);
+  const [facing, setFacing] = useState<'user' | 'environment'>('user');
+
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localRef = useRef<MediaStream | null>(null);
+  const unsubsRef = useRef<(() => void)[]>([]);
+  const ringRef = useRef<RingHandle | null>(null);
+  const ringTimerRef = useRef<number>(0);
+  const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const handledIncomingRef = useRef<Set<string>>(new Set());
+  const loggedRef = useRef<Set<string>>(new Set());
+
+  const membersRef = useRef(members);
+  membersRef.current = members;
+  const memberByUid = useMemo(() => new Map(members.map((m) => [m.uid, m])), [members]);
+
+  useEffect(() => {
+    installAudioUnlock();
+  }, []);
+
+  const stopRing = () => {
+    ringRef.current?.stop();
+    ringRef.current = null;
+  };
+
+  /* ---------- teardown ---------- */
+
+  const teardownMedia = useCallback(() => {
+    stopRing();
+    window.clearTimeout(ringTimerRef.current);
+    unsubsRef.current.forEach((u) => u());
+    unsubsRef.current = [];
+    pcRef.current?.getSenders().forEach((s) => s.track?.stop());
+    pcRef.current?.close();
+    pcRef.current = null;
+    localRef.current?.getTracks().forEach((t) => t.stop());
+    localRef.current = null;
+    pendingCandidatesRef.current = [];
+    setLocalStream(null);
+    setRemoteStream(null);
+    setMuted(false);
+    setCameraOff(false);
+    setFacing('user');
+  }, []);
+
+  /** Shows the end note briefly, then clears the screen. */
+  const finishCall = useCallback(
+    (note: string | null) => {
+      teardownMedia();
+      const cur = callRef.current;
+      if (!cur) return;
+      if (cur.phase === 'active' || cur.phase === 'connecting') playEndTone();
+      setCall({ ...cur, phase: 'ended', endNote: note });
+      window.setTimeout(() => {
+        setCall((c) => (c && c.id === cur.id ? null : c));
+      }, note ? 1800 : 700);
+    },
+    [teardownMedia]
+  );
+
+  /** Only the caller writes the log line into the private chat. */
+  const postCallLog = useCallback(
+    (c: ActiveCall, kind: 'missed' | 'done', durationSec = 0) => {
+      if (c.role !== 'caller' || loggedRef.current.has(c.id)) return;
+      loggedRef.current.add(c.id);
+      const label =
+        kind === 'missed'
+          ? 'مكالمة فائتة'
+          : `${c.type === 'video' ? 'مكالمة فيديو' : 'مكالمة صوتية'} · ${formatCallDuration(durationSec)}`;
+      sendPrivateMessage({
+        fromUid: currentUid,
+        fromName: currentName,
+        peerUid: c.peerUid,
+        type: 'call',
+        text: label,
+        preview: kind === 'missed' ? '📵 مكالمة فائتة' : `📞 ${label}`,
+      }).catch(() => {});
+    },
+    [currentUid, currentName]
+  );
+
+  /* ---------- peer connection ---------- */
+
+  const makePeer = useCallback(
+    async (callId: string, role: 'caller' | 'callee') => {
+      const iceServers = await getIceServers();
+      const pc = new RTCPeerConnection({ iceServers });
+      pcRef.current = pc;
+      const remote = new MediaStream();
+      setRemoteStream(remote);
+      pc.ontrack = (e) => {
+        e.streams[0]?.getTracks().forEach((t) => {
+          if (!remote.getTracks().includes(t)) remote.addTrack(t);
+        });
+        if (!e.streams[0] && !remote.getTracks().includes(e.track)) remote.addTrack(e.track);
+        setRemoteStream(new MediaStream(remote.getTracks()));
+      };
+      const myCands = collection(
+        db,
+        'calls',
+        callId,
+        role === 'caller' ? 'callerCandidates' : 'calleeCandidates'
+      );
+      pc.onicecandidate = (e) => {
+        if (e.candidate) addDoc(myCands, e.candidate.toJSON()).catch(() => {});
+      };
+      pc.onconnectionstatechange = () => {
+        const st = pc.connectionState;
+        const cur = callRef.current;
+        if (!cur || cur.id !== callId) return;
+        if (st === 'connected' && cur.phase !== 'active') {
+          setCall({ ...cur, phase: 'active', connectedAt: cur.connectedAt ?? Date.now() });
+        } else if (st === 'failed') {
+          endCall('ما زبط الاتصال، جرّب مرة ثانية');
+        }
+      };
+      // Their candidates.
+      const theirs = collection(
+        db,
+        'calls',
+        callId,
+        role === 'caller' ? 'calleeCandidates' : 'callerCandidates'
+      );
+      unsubsRef.current.push(
+        onSnapshot(
+          theirs,
+          (snap) => {
+            snap.docChanges().forEach((ch) => {
+              if (ch.type !== 'added') return;
+              const cand = ch.doc.data() as RTCIceCandidateInit;
+              if (pc.remoteDescription) pc.addIceCandidate(cand).catch(() => {});
+              else pendingCandidatesRef.current.push(cand);
+            });
+          },
+          () => {}
+        )
+      );
+      return pc;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const flushCandidates = (pc: RTCPeerConnection) => {
+    const list = pendingCandidatesRef.current;
+    pendingCandidatesRef.current = [];
+    list.forEach((c) => pc.addIceCandidate(c).catch(() => {}));
+  };
+
+  const getMedia = async (type: CallType, face: 'user' | 'environment' = 'user') => {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: AUDIO_CONSTRAINTS,
+      video: type === 'video' ? videoConstraints(face) : false,
+    });
+    localRef.current = stream;
+    setLocalStream(stream);
+    return stream;
+  };
+
+  /* ---------- end / hang up ---------- */
+
+  const endCall = useCallback(
+    (note: string | null = null) => {
+      const cur = callRef.current;
+      if (!cur || cur.phase === 'ended') return;
+      const ref = doc(db, 'calls', cur.id);
+      if (cur.phase === 'outgoing') {
+        // Caller gave up before an answer.
+        updateDoc(ref, { status: 'missed', endedAt: serverTimestamp(), endedBy: currentUid }).catch(() => {});
+        postCallLog(cur, 'missed');
+        sendPush({
+          type: 'call',
+          title: currentName,
+          body: 'مكالمة فائتة 📵',
+          url: pushUrls.dm(currentUid),
+          targets: [cur.peerUid],
+          tag: `call-${cur.id}`,
+        });
+      } else if (cur.phase === 'incoming') {
+        updateDoc(ref, { status: 'declined', endedAt: serverTimestamp(), endedBy: currentUid }).catch(() => {});
+      } else {
+        const dur = cur.connectedAt ? (Date.now() - cur.connectedAt) / 1000 : 0;
+        updateDoc(ref, {
+          status: 'ended',
+          endedAt: serverTimestamp(),
+          endedBy: currentUid,
+          durationSec: Math.round(dur),
+        }).catch(() => {});
+        postCallLog(cur, cur.connectedAt ? 'done' : 'missed', dur);
+      }
+      // Candidates are only needed while connecting.
+      deleteCollectionDocs(`calls/${cur.id}/callerCandidates`);
+      deleteCollectionDocs(`calls/${cur.id}/calleeCandidates`);
+      finishCall(note);
+    },
+    [currentUid, currentName, finishCall, postCallLog]
+  );
+
+  /* ---------- watch the call doc ---------- */
+
+  const watchCallDoc = useCallback(
+    (callId: string) => {
+      unsubsRef.current.push(
+        onSnapshot(
+          doc(db, 'calls', callId),
+          async (snap) => {
+            const cur = callRef.current;
+            if (!cur || cur.id !== callId || cur.phase === 'ended') return;
+            const d = snap.data();
+            if (!d) return;
+            const pc = pcRef.current;
+            if (cur.role === 'caller' && d.answer && pc && !pc.currentRemoteDescription) {
+              try {
+                await pc.setRemoteDescription(d.answer);
+                flushCandidates(pc);
+              } catch {
+                // ignore
+              }
+              stopRing();
+              window.clearTimeout(ringTimerRef.current);
+              if (callRef.current?.phase === 'outgoing') {
+                setCall({ ...callRef.current, phase: 'connecting' });
+              }
+            }
+            if (d.endedBy === currentUid) return;
+            if (d.status === 'declined') {
+              if (cur.role === 'caller') {
+                const busy = d.reason === 'busy';
+                if (!busy) postCallLog(cur, 'missed');
+                finishCall(busy ? 'مشغول بمكالمة ثانية' : 'ما يقدر يرد الحين');
+              } else finishCall(null);
+            } else if (d.status === 'ended' || d.status === 'missed') {
+              if (cur.role === 'caller') {
+                const dur = cur.connectedAt ? (Date.now() - cur.connectedAt) / 1000 : 0;
+                postCallLog(cur, cur.connectedAt ? 'done' : 'missed', dur);
+                deleteCollectionDocs(`calls/${cur.id}/callerCandidates`);
+                deleteCollectionDocs(`calls/${cur.id}/calleeCandidates`);
+              }
+              finishCall(cur.phase === 'incoming' ? null : 'انتهت المكالمة');
+            }
+          },
+          () => {}
+        )
+      );
+    },
+    [currentUid, finishCall, postCallLog]
+  );
+
+  /* ---------- caller ---------- */
+
+  const inMajlisRef = useRef(false);
+
+  const startCall = useCallback(
+    async (peer: Member, type: CallType) => {
+      if (!enabled) return;
+      if (callRef.current) {
+        toast('أنت بمكالمة الحين');
+        return;
+      }
+      if (inMajlisRef.current) {
+        toast('اطلع من المجلس الصوتي أول');
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+        toast('جهازك ما يدعم المكالمات');
+        return;
+      }
+      const callId = createSafeId('call');
+      const base: ActiveCall = {
+        id: callId,
+        role: 'caller',
+        peerUid: peer.uid,
+        peerName: peer.displayName,
+        peerAvatarKey: peer.avatarKey,
+        type,
+        phase: 'outgoing',
+        connectedAt: null,
+        endNote: null,
+      };
+      setCall(base);
+      callRef.current = base;
+      try {
+        const stream = await getMedia(type);
+        const pc = await makePeer(callId, 'caller');
+        stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await setDoc(doc(db, 'calls', callId), {
+          callerUid: currentUid,
+          callerName: currentName.slice(0, 60),
+          callerAvatarKey: currentAvatarKey.slice(0, 128),
+          calleeUid: peer.uid,
+          type,
+          status: 'ringing',
+          offer: { type: offer.type, sdp: offer.sdp || '' },
+          createdAt: serverTimestamp(),
+        });
+        if (callRef.current?.id !== callId) return;
+        watchCallDoc(callId);
+        ringRef.current = startRing('outgoing');
+        sendPush({
+          type: 'call',
+          title: currentName,
+          body: type === 'video' ? 'مكالمة فيديو 🎥' : 'يتصل عليك 📞',
+          url: pushUrls.call(callId),
+          targets: [peer.uid],
+          tag: `call-${callId}`,
+        });
+        ringTimerRef.current = window.setTimeout(() => {
+          if (callRef.current?.id === callId && callRef.current.phase === 'outgoing') {
+            endCall('ما رد عليك');
+          }
+        }, RING_TIMEOUT_MS);
+      } catch (err) {
+        const denied = err instanceof DOMException && err.name === 'NotAllowedError';
+        teardownMedia();
+        setCall(null);
+        toast(denied ? 'لازم تسمح للمايك' + (type === 'video' ? ' والكاميرا' : '') : 'ما قدرنا نبدأ المكالمة');
+      }
+    },
+    [enabled, currentUid, currentName, currentAvatarKey, makePeer, watchCallDoc, endCall, teardownMedia, toast]
+  );
+
+  /* ---------- callee ---------- */
+
+  const incomingDataRef = useRef<Record<string, unknown> | null>(null);
+
+  useEffect(() => {
+    if (!enabled || !currentUid) return;
+    const q = query(
+      collection(db, 'calls'),
+      where('calleeUid', '==', currentUid),
+      where('status', '==', 'ringing'),
+      limit(5)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        snap.docChanges().forEach((ch) => {
+          const id = ch.doc.id;
+          const d = ch.doc.data();
+          if (ch.type === 'removed') {
+            // No longer ringing (caller hung up, timed out or someone answered).
+            const cur = callRef.current;
+            if (cur && cur.id === id && cur.phase === 'incoming') {
+              incomingDataRef.current = null;
+              finishCall(null);
+            }
+            return;
+          }
+          if (ch.type !== 'added' || handledIncomingRef.current.has(id)) return;
+          handledIncomingRef.current.add(id);
+          const created = tsMs(d.createdAt) ?? Date.now();
+          const age = Date.now() - created;
+          if (age > STALE_RING_MS) {
+            updateDoc(ch.doc.ref, { status: 'missed', endedAt: serverTimestamp(), endedBy: currentUid }).catch(() => {});
+            return;
+          }
+          if (age > RING_TIMEOUT_MS + 5000) return;
+          if (callRef.current || inMajlisRef.current) {
+            updateDoc(ch.doc.ref, {
+              status: 'declined',
+              reason: 'busy',
+              endedAt: serverTimestamp(),
+              endedBy: currentUid,
+            }).catch(() => {});
+            return;
+          }
+          const caller = membersRef.current.find((m) => m.uid === d.callerUid);
+          const next: ActiveCall = {
+            id,
+            role: 'callee',
+            peerUid: String(d.callerUid),
+            peerName: caller?.displayName || String(d.callerName || 'واحد من الربع'),
+            peerAvatarKey: caller?.avatarKey || String(d.callerAvatarKey || 'svg:1'),
+            type: d.type === 'video' ? 'video' : 'voice',
+            phase: 'incoming',
+            connectedAt: null,
+            endNote: null,
+          };
+          incomingDataRef.current = d;
+          setCall(next);
+          callRef.current = next;
+          ringRef.current = startRing('incoming');
+          watchCallDoc(id);
+          // Caller's own timeout normally ends it; this is a safety net.
+          ringTimerRef.current = window.setTimeout(() => {
+            if (callRef.current?.id === id && callRef.current.phase === 'incoming') finishCall(null);
+          }, RING_TIMEOUT_MS + 3000);
+        });
+      },
+      () => {}
+    );
+  }, [enabled, currentUid, finishCall, watchCallDoc]);
+
+  const acceptCall = useCallback(async () => {
+    const cur = callRef.current;
+    const d = incomingDataRef.current;
+    if (!cur || cur.phase !== 'incoming' || !d) return;
+    stopRing();
+    window.clearTimeout(ringTimerRef.current);
+    setCall({ ...cur, phase: 'connecting' });
+    callRef.current = { ...cur, phase: 'connecting' };
+    try {
+      const stream = await getMedia(cur.type);
+      const pc = await makePeer(cur.id, 'callee');
+      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      await pc.setRemoteDescription(d.offer as RTCSessionDescriptionInit);
+      flushCandidates(pc);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await updateDoc(doc(db, 'calls', cur.id), {
+        answer: { type: answer.type, sdp: answer.sdp || '' },
+        status: 'accepted',
+        acceptedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      const denied = err instanceof DOMException && err.name === 'NotAllowedError';
+      endCall(denied ? 'لازم تسمح للمايك' : 'ما قدرنا نرد');
+    }
+  }, [makePeer, endCall]);
+
+  /* ---------- in-call controls ---------- */
+
+  const toggleMute = () => {
+    const next = !muted;
+    localRef.current?.getAudioTracks().forEach((t) => (t.enabled = !next));
+    setMuted(next);
+  };
+
+  const toggleCamera = () => {
+    const next = !cameraOff;
+    localRef.current?.getVideoTracks().forEach((t) => (t.enabled = !next));
+    setCameraOff(next);
+  };
+
+  const flipCamera = async () => {
+    const pc = pcRef.current;
+    const stream = localRef.current;
+    if (!pc || !stream) return;
+    const nextFacing = facing === 'user' ? 'environment' : 'user';
+    try {
+      const old = stream.getVideoTracks()[0];
+      old?.stop();
+      const fresh = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(nextFacing) });
+      const track = fresh.getVideoTracks()[0];
+      if (!track) return;
+      track.enabled = !cameraOff;
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'video' || (!s.track && old));
+      await sender?.replaceTrack(track);
+      if (old) stream.removeTrack(old);
+      stream.addTrack(track);
+      setLocalStream(new MediaStream(stream.getTracks()));
+      setFacing(nextFacing);
+    } catch {
+      toast('ما قدرنا نقلب الكاميرا');
+    }
+  };
+
+  // Close everything when the page goes away.
+  useEffect(() => {
+    const onHide = () => {
+      if (callRef.current && callRef.current.phase !== 'ended') endCall(null);
+    };
+    window.addEventListener('pagehide', onHide);
+    return () => window.removeEventListener('pagehide', onHide);
+  }, [endCall]);
+
+  /* ======================= المجلس الصوتي (mesh) ======================= */
+
+  const [allParticipants, setAllParticipants] = useState<MajlisParticipant[]>([]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [inMajlis, setInMajlis] = useState(false);
+  const [majlisOpen, setMajlisOpen] = useState(false);
+  const [majlisBusy, setMajlisBusy] = useState(false);
+  const [majlisMuted, setMajlisMuted] = useState(false);
+  const [speaking, setSpeaking] = useState<Set<string>>(new Set());
+  inMajlisRef.current = inMajlis;
+
+  const sessionRef = useRef<string>('');
+  const majlisStreamRef = useRef<MediaStream | null>(null);
+  const peersRef = useRef<Map<string, { pc: RTCPeerConnection; pairId: string; audio: HTMLAudioElement; stream: MediaStream; unsubs: (() => void)[] }>>(new Map());
+  const majlisUnsubsRef = useRef<(() => void)[]>([]);
+  const heartbeatRef = useRef<number>(0);
+  const analysersRef = useRef<Map<string, AnalyserNode>>(new Map());
+
+  useEffect(() => {
+    if (!enabled) {
+      setAllParticipants([]);
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, 'rooms', 'majlis', 'participants'), limit(12)),
+      (snap) =>
+        setAllParticipants(
+          snap.docs.map((d) => {
+            const x = d.data();
+            return {
+              uid: d.id,
+              name: String(x.name || ''),
+              avatarKey: String(x.avatarKey || 'svg:1'),
+              session: String(x.session || ''),
+              muted: Boolean(x.muted),
+              lastSeen: (x.lastSeen as Timestamp) || null,
+            };
+          })
+        ),
+      () => {}
+    );
+  }, [enabled]);
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNowTick(Date.now()), 20_000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const majlisParticipants = useMemo(
+    () =>
+      allParticipants.filter((p) => {
+        const seen = tsMs(p.lastSeen);
+        return seen == null || nowTick - seen < MAJLIS_STALE_MS;
+      }),
+    [allParticipants, nowTick]
+  );
+
+  const attachAnalyser = (uid: string, stream: MediaStream) => {
+    const ctx = getSharedAudioContext();
+    if (!ctx || stream.getAudioTracks().length === 0) return;
+    try {
+      const src = ctx.createMediaStreamSource(stream);
+      const an = ctx.createAnalyser();
+      an.fftSize = 512;
+      src.connect(an);
+      analysersRef.current.set(uid, an);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Speaking detection (gold glow).
+  useEffect(() => {
+    if (!inMajlis) return;
+    const buf = new Uint8Array(512);
+    const t = window.setInterval(() => {
+      const next = new Set<string>();
+      analysersRef.current.forEach((an, uid) => {
+        an.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i += 1) {
+          const v = (buf[i] - 128) / 128;
+          sum += v * v;
+        }
+        if (Math.sqrt(sum / buf.length) > 0.045) next.add(uid);
+      });
+      if (majlisMuted) next.delete(currentUid);
+      setSpeaking((prev) => {
+        if (prev.size === next.size && [...next].every((u) => prev.has(u))) return prev;
+        return next;
+      });
+    }, 160);
+    return () => window.clearInterval(t);
+  }, [inMajlis, majlisMuted, currentUid]);
+
+  const closePeer = (uid: string) => {
+    const p = peersRef.current.get(uid);
+    if (!p) return;
+    p.unsubs.forEach((u) => u());
+    p.pc.close();
+    p.audio.pause();
+    p.audio.srcObject = null;
+    p.audio.remove();
+    peersRef.current.delete(uid);
+    analysersRef.current.delete(uid);
+  };
+
+  const createMajlisPeer = async (remoteUid: string, pairId: string, iAmOfferer: boolean) => {
+    const iceServers = await getIceServers();
+    const pc = new RTCPeerConnection({ iceServers });
+    const stream = new MediaStream();
+    const audio = document.createElement('audio');
+    audio.autoplay = true;
+    audio.setAttribute('playsinline', '');
+    audio.style.display = 'none';
+    document.body.appendChild(audio);
+    const entry = { pc, pairId, audio, stream, unsubs: [] as (() => void)[] };
+    peersRef.current.set(remoteUid, entry);
+    majlisStreamRef.current?.getTracks().forEach((t) => pc.addTrack(t, majlisStreamRef.current!));
+    pc.ontrack = (e) => {
+      if (!stream.getTracks().includes(e.track)) stream.addTrack(e.track);
+      audio.srcObject = stream;
+      audio.play().catch(() => {});
+      if (!analysersRef.current.has(remoteUid)) attachAnalyser(remoteUid, stream);
+    };
+    const pending: RTCIceCandidateInit[] = [];
+    pc.onicecandidate = (e) => {
+      if (e.candidate) {
+        addDoc(collection(db, 'rooms', 'majlis', 'pairs', pairId, 'candidates'), {
+          from: currentUid,
+          candidate: e.candidate.toJSON(),
+        }).catch(() => {});
+      }
+    };
+    entry.unsubs.push(
+      onSnapshot(
+        collection(db, 'rooms', 'majlis', 'pairs', pairId, 'candidates'),
+        (snap) => {
+          snap.docChanges().forEach((ch) => {
+            if (ch.type !== 'added') return;
+            const d = ch.doc.data();
+            if (d.from === currentUid) return;
+            const cand = d.candidate as RTCIceCandidateInit;
+            if (pc.remoteDescription) pc.addIceCandidate(cand).catch(() => {});
+            else pending.push(cand);
+          });
+        },
+        () => {}
+      )
+    );
+    const flush = () => {
+      pending.splice(0).forEach((c) => pc.addIceCandidate(c).catch(() => {}));
+    };
+    return { pc, flush, iAmOfferer };
+  };
+
+  const leaveMajlis = useCallback(async () => {
+    window.clearInterval(heartbeatRef.current);
+    majlisUnsubsRef.current.forEach((u) => u());
+    majlisUnsubsRef.current = [];
+    const pairIds = [...peersRef.current.values()].map((p) => p.pairId);
+    [...peersRef.current.keys()].forEach(closePeer);
+    majlisStreamRef.current?.getTracks().forEach((t) => t.stop());
+    majlisStreamRef.current = null;
+    analysersRef.current.clear();
+    setSpeaking(new Set());
+    setInMajlis(false);
+    setMajlisMuted(false);
+    sessionRef.current = '';
+    await deleteDoc(doc(db, 'rooms', 'majlis', 'participants', currentUid)).catch(() => {});
+    for (const id of pairIds) {
+      await deleteCollectionDocs(`rooms/majlis/pairs/${id}/candidates`);
+      await deleteDoc(doc(db, 'rooms', 'majlis', 'pairs', id)).catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUid]);
+
+  const joinMajlis = useCallback(async () => {
+    if (!enabled || inMajlisRef.current || majlisBusy) return;
+    if (callRef.current) {
+      toast('خلّص مكالمتك أول');
+      return;
+    }
+    const others = majlisParticipants.filter((p) => p.uid !== currentUid);
+    if (others.length >= MAJLIS_MAX) {
+      toast(`المجلس مليان (${toArabicDigits(MAJLIS_MAX)} بس)`);
+      return;
+    }
+    setMajlisBusy(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: AUDIO_CONSTRAINTS, video: false });
+      majlisStreamRef.current = stream;
+      attachAnalyser(currentUid, stream);
+      getSharedAudioContext()?.resume().catch(() => {});
+      const session = createSafeId('s');
+      sessionRef.current = session;
+      // Old pairs of mine (from a crash) go first.
+      try {
+        const mine = await getDocs(
+          query(collection(db, 'rooms', 'majlis', 'pairs'), where('from', '==', currentUid), limit(20))
+        );
+        await Promise.all(mine.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+      } catch {
+        // ignore
+      }
+      await setDoc(doc(db, 'rooms', 'majlis', 'participants', currentUid), {
+        uid: currentUid,
+        name: currentName.slice(0, 60),
+        avatarKey: currentAvatarKey.slice(0, 128),
+        session,
+        muted: false,
+        joinedAt: serverTimestamp(),
+        lastSeen: serverTimestamp(),
+      });
+      setInMajlis(true);
+      inMajlisRef.current = true;
+
+      if (others.length === 0) {
+        sendPush({
+          type: 'majlis',
+          title: currentName,
+          body: 'فتح المجلس الصوتي، تعال 🎙',
+          url: pushUrls.majlis(),
+          tag: 'majlis',
+        });
+      }
+
+      heartbeatRef.current = window.setInterval(() => {
+        updateDoc(doc(db, 'rooms', 'majlis', 'participants', currentUid), {
+          lastSeen: serverTimestamp(),
+        }).catch(() => {});
+      }, MAJLIS_HEARTBEAT_MS);
+
+      // I offer to everyone already inside.
+      for (const p of others) {
+        const pairId = `${session}_${p.uid}`;
+        const { pc, flush } = await createMajlisPeer(p.uid, pairId, true);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await setDoc(doc(db, 'rooms', 'majlis', 'pairs', pairId), {
+          from: currentUid,
+          to: p.uid,
+          fromSession: session,
+          toSession: p.session,
+          offer: { type: offer.type, sdp: offer.sdp || '' },
+          createdAt: serverTimestamp(),
+        });
+        const entry = peersRef.current.get(p.uid);
+        entry?.unsubs.push(
+          onSnapshot(
+            doc(db, 'rooms', 'majlis', 'pairs', pairId),
+            async (snap) => {
+              const d = snap.data();
+              if (d?.answer && !pc.currentRemoteDescription) {
+                try {
+                  await pc.setRemoteDescription(d.answer);
+                  flush();
+                } catch {
+                  // ignore
+                }
+              }
+            },
+            () => {}
+          )
+        );
+      }
+
+      // Newcomers offer to me.
+      majlisUnsubsRef.current.push(
+        onSnapshot(
+          query(collection(db, 'rooms', 'majlis', 'pairs'), where('to', '==', currentUid), limit(20)),
+          (snap) => {
+            snap.docChanges().forEach(async (ch) => {
+              if (ch.type !== 'added') return;
+              const d = ch.doc.data();
+              if (d.toSession !== sessionRef.current || d.answer) return;
+              const remoteUid = String(d.from);
+              closePeer(remoteUid);
+              const { pc, flush } = await createMajlisPeer(remoteUid, ch.doc.id, false);
+              try {
+                await pc.setRemoteDescription(d.offer);
+                flush();
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                await updateDoc(ch.doc.ref, { answer: { type: answer.type, sdp: answer.sdp || '' } });
+              } catch {
+                closePeer(remoteUid);
+              }
+            });
+          },
+          () => {}
+        )
+      );
+    } catch (err) {
+      const denied = err instanceof DOMException && err.name === 'NotAllowedError';
+      toast(denied ? 'لازم تسمح للمايك عشان تدخل المجلس' : 'ما قدرنا ندخلك المجلس');
+      await leaveMajlis();
+    } finally {
+      setMajlisBusy(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, majlisBusy, majlisParticipants, currentUid, currentName, currentAvatarKey, toast, leaveMajlis]);
+
+  // Someone left (or went stale): drop their connection.
+  useEffect(() => {
+    if (!inMajlis) return;
+    const present = new Set(majlisParticipants.map((p) => p.uid));
+    [...peersRef.current.keys()].forEach((uid) => {
+      if (!present.has(uid)) closePeer(uid);
+    });
+    // I was removed (e.g. stale cleanup) -> leave locally.
+    if (!present.has(currentUid) && allParticipants.length >= 0 && sessionRef.current) {
+      const meDoc = allParticipants.find((p) => p.uid === currentUid);
+      if (!meDoc) leaveMajlis();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [majlisParticipants, inMajlis]);
+
+  const toggleMajlisMute = () => {
+    const next = !majlisMuted;
+    majlisStreamRef.current?.getAudioTracks().forEach((t) => (t.enabled = !next));
+    setMajlisMuted(next);
+    updateDoc(doc(db, 'rooms', 'majlis', 'participants', currentUid), {
+      muted: next,
+      lastSeen: serverTimestamp(),
+    }).catch(() => {});
+  };
+
+  useEffect(() => {
+    const onHide = () => {
+      if (inMajlisRef.current) leaveMajlis();
+    };
+    window.addEventListener('pagehide', onHide);
+    return () => window.removeEventListener('pagehide', onHide);
+  }, [leaveMajlis]);
+
+  useEffect(() => {
+    if (!enabled && inMajlisRef.current) leaveMajlis();
+  }, [enabled, leaveMajlis]);
+
+  useEffect(() => {
+    if (majlisOpenNonce > 0 && enabled) setMajlisOpen(true);
+  }, [majlisOpenNonce, enabled]);
+
+  const value = useMemo<CallContextValue>(
+    () => ({
+      enabled,
+      call,
+      startCall,
+      majlisParticipants,
+      inMajlis,
+      openMajlis: () => setMajlisOpen(true),
+    }),
+    [enabled, call, startCall, majlisParticipants, inMajlis]
+  );
+
+  return (
+    <CallContext.Provider value={value}>
+      {children}
+      {majlisOpen && (
+        <MajlisSheet
+          currentUid={currentUid}
+          participants={majlisParticipants}
+          memberByUid={memberByUid}
+          inMajlis={inMajlis}
+          busy={majlisBusy}
+          muted={majlisMuted}
+          speaking={speaking}
+          onJoin={joinMajlis}
+          onLeave={leaveMajlis}
+          onToggleMute={toggleMajlisMute}
+          onClose={() => setMajlisOpen(false)}
+        />
+      )}
+      {call && call.phase === 'incoming' && (
+        <IncomingCallScreen call={call} uid={call.peerUid} onAccept={acceptCall} onDecline={() => endCall(null)} />
+      )}
+      {call && call.phase !== 'incoming' && (
+        <InCallScreen
+          call={call}
+          localStream={localStream}
+          remoteStream={remoteStream}
+          muted={muted}
+          cameraOff={cameraOff}
+          onToggleMute={toggleMute}
+          onToggleCamera={toggleCamera}
+          onFlipCamera={flipCamera}
+          onEnd={() => endCall(null)}
+        />
+      )}
+    </CallContext.Provider>
+  );
+};

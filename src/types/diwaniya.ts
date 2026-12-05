@@ -309,7 +309,9 @@ export type ChatMessageType =
   | 'video'
   | 'file'
   | 'location'
-  | 'sticker';
+  | 'sticker'
+  /** Call log line in a private chat ("مكالمة فائتة", "مكالمة صوتية · ٣:١٢"). */
+  | 'call';
 
 export interface ChatMessage {
   id: string;

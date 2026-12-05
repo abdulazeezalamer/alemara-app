@@ -479,8 +479,10 @@ const GatheringBanner: React.FC<{
 const MapView: React.FC<{
   currentUid: string;
   members: Member[];
+  /** "وينه على الخريطة": fly to this member and open his card. */
+  focusRequest?: { uid: string; nonce: number } | null;
   onStartPrivateChat: (m: Member) => void;
-}> = ({ currentUid, members, onStartPrivateChat }) => {
+}> = ({ currentUid, members, focusRequest, onStartPrivateChat }) => {
   const loc = useLocationSharing();
   const [map, setMap] = useState<L.Map | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
@@ -546,6 +548,19 @@ const MapView: React.FC<{
   }, [people, filter, myPoint?.lat, myPoint?.lng]);
 
   const groups = useMemo(() => groupByDistance(visible, MAJLIS_RADIUS_M), [visible]);
+
+  const focusedRef = useRef(0);
+  useEffect(() => {
+    if (!map || !focusRequest || focusedRef.current === focusRequest.nonce) return;
+    const p = people.find((x) => x.uid === focusRequest.uid);
+    if (!p) return;
+    focusedRef.current = focusRequest.nonce;
+    userMovedRef.current = true;
+    setFilter('all');
+    map.flyTo([p.lat, p.lng], 15, { duration: 0.8 });
+    setSelected(p.uid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, focusRequest, people]);
 
   // Fit everyone in view on open (and as people load in, until the member moves the map
   // himself), and again whenever the filter changes.

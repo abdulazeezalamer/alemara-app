@@ -25,6 +25,7 @@ import {
   VALIDATION_LIMITS,
 } from '../types/diwaniya';
 import { formatIqd } from '../utils/arabicTime';
+import { pushUrls, sendPush } from '../utils/push';
 import { createSafeId } from '../utils/media';
 import { CharacterAvatar } from './CharacterAvatar';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
@@ -296,6 +297,13 @@ export const JamiaView: React.FC<JamiaViewProps> = ({
         createdByName: currentMember.displayName.slice(0, VALIDATION_LIMITS.NAME_MAX),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+      sendPush({
+        type: 'jamia',
+        title: `جمعية جديدة: ${title.trim()}`,
+        body: `لـ${beneficiary.trim()} · ساهم قبل ${deadlineIso.slice(0, 10)}`,
+        url: pushUrls.jamia(),
+        tag: `jamia-${id}`,
       });
       setTitle('');
       setBeneficiary('');
