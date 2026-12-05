@@ -524,6 +524,7 @@ function DiwaniyaAppShell() {
               initialPrivateTarget={privateChatTarget}
               forceGroupNonce={forceGroupNonce}
               onClearInitialTarget={() => setPrivateChatTarget(null)}
+              isAdmin={isAdmin}
             />
           )}
 

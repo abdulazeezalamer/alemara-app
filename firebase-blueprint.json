@@ -153,6 +153,10 @@
         "replyToPreview": { "type": "string", "maxLength": 120 },
         "readBy": { "type": "array" },
         "reactions": { "type": "object" },
+        "readAt": { "type": "object" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "deleted": { "type": "boolean" },
+        "forwarded": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -205,6 +209,10 @@
         "replyToPreview": { "type": "string", "maxLength": 120 },
         "readBy": { "type": "array" },
         "reactions": { "type": "object" },
+        "readAt": { "type": "object" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "deleted": { "type": "boolean" },
+        "forwarded": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [

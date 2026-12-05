@@ -190,3 +190,48 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-msg-in, .chat-fade-in, .chat-pop-in, .chat-typing-dot { animation: none; }
 }
+
+/* ------------------------------------------------------------------
+   Native-app feel: no browser selection, callouts, drag, zoom, bounce.
+   Inputs / textareas / contenteditable keep normal text editing.
+   ------------------------------------------------------------------ */
+html,
+body {
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+body {
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+*,
+*::before,
+*::after {
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+img,
+a,
+svg,
+video {
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+input,
+textarea,
+select,
+[contenteditable]:not([contenteditable='false']),
+[contenteditable]:not([contenteditable='false']) * {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+/* iOS zooms into any field under 16px: never let that happen. */
+input,
+textarea,
+select {
+  font-size: max(16px, 1em) !important;
+}

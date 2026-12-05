@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   arrayUnion,
   collection,
+  deleteDoc,
   deleteField,
   doc,
   limit,
@@ -16,7 +17,21 @@ import {
 import {
   ArrowRight,
   ArrowUUpLeft,
+  Check,
   Checks,
+  Copy,
+  DownloadSimple,
+  Info,
+  PencilSimple,
+  PlusCircle,
+  Prohibit,
+  PushPin,
+  PushPinSlash,
+  ShareFat,
+  Sparkle,
+  Star,
+  Trash,
+  UsersThree,
   FileText,
   FilmStrip,
   Image as ImageIcon,
@@ -33,6 +48,7 @@ import { db, handleFirestoreError, OperationType } from '../firebaseConfig';
 import {
   ChatMessage,
   ChatMessageType,
+  ChatPin,
   Member,
   PrivateThread,
   STICKER_OPTIONS,
@@ -55,6 +71,10 @@ import {
   getCharacterImageSrc,
 } from './CharacterAvatar';
 import { useAvatarResolver } from '../utils/seating';
+import { StarredEntry, lightHaptic, saveMediaToDevice, useLocalList } from '../utils/chatLocal';
+import { MediaViewer, MediaViewerItem } from './MediaViewer';
+import { MessageAction, MessageActionsOverlay } from './MessageActionsOverlay';
+import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 import { StatusPhosphorIcon, StickerPhosphorIcon } from './DiwaniyaIcons';
 
 interface ChatViewProps {
@@ -66,14 +86,12 @@ interface ChatViewProps {
   initialPrivateTarget: Member | null;
   forceGroupNonce?: number;
   onClearInitialTarget: () => void;
+  isAdmin?: boolean;
 }
 
 /* ---------- Visual constants ---------- */
 
 const GOLD = '#D4AF37';
-
-// Must match the list in firestore.rules (isValidReactionChange).
-const REACTION_EMOJIS = ['❤️', '😂', '👍', '😮', '😢', '🙏'] as const;
 
 const STAR_PATTERN_SVG = `<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'><g fill='#D4AF37' fill-opacity='0.05'><path d='M16 6 L18.4 13.6 L26 16 L18.4 18.4 L16 26 L13.6 18.4 L6 16 L13.6 13.6 Z'/><path d='M48 38 L49.8 44.2 L56 46 L49.8 47.8 L48 54 L46.2 47.8 L40 46 L46.2 44.2 Z'/></g></svg>`;
 
@@ -84,6 +102,8 @@ const CHAT_BACKGROUND: React.CSSProperties = {
   backgroundColor: '#140B06',
   fontFamily: "'Tajawal', 'Cairo', sans-serif",
 };
+
+const CHAT_FONT: React.CSSProperties = { fontFamily: "'Tajawal', 'Cairo', sans-serif" };
 
 const OWN_BUBBLE_BG = 'linear-gradient(160deg, #8F2D2D 0%, #6E1F22 100%)';
 const GOLD_BUTTON_BG = 'linear-gradient(145deg, #F0CF7C 0%, #C99A3A 100%)';
@@ -200,6 +220,7 @@ const FaceCircle: React.FC<{
       {src && !failed ? (
         charSrc ? (
           <img
+            draggable={false}
             src={src}
             alt={name}
             decoding="async"
@@ -217,6 +238,7 @@ const FaceCircle: React.FC<{
           />
         ) : (
           <img
+            draggable={false}
             src={src}
             alt={name}
             decoding="async"
@@ -237,9 +259,11 @@ const FaceCircle: React.FC<{
 
 /* ---------- Image ---------- */
 
-const ChatImageBubble: React.FC<{ mediaId: string }> = ({ mediaId }) => {
+const ChatImageBubble: React.FC<{ mediaId: string; onOpen: (src: string) => void }> = ({
+  mediaId,
+  onOpen,
+}) => {
   const [src, setSrc] = useState<string | null>(null);
-  const [zoomed, setZoomed] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -260,104 +284,95 @@ const ChatImageBubble: React.FC<{ mediaId: string }> = ({ mediaId }) => {
   }
 
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setZoomed(true)}
-        className="block overflow-hidden rounded-[13px]"
-      >
-        <img
-          src={src}
-          alt="صورة"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          className="block max-h-[300px] w-[220px] max-w-full object-cover"
-        />
-      </button>
-      {zoomed && (
-        <div
-          className="chat-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
-          onClick={() => setZoomed(false)}
-        >
-          <img
-            src={src}
-            alt="معاينة الصورة"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            className="max-h-[85vh] max-w-full rounded-2xl object-contain"
-          />
-        </div>
-      )}
-    </>
+    <button
+      type="button"
+      onClick={() => onOpen(src)}
+      className="block overflow-hidden rounded-[13px]"
+    >
+      <img
+        draggable={false}
+        src={src}
+        alt="صورة"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        className="block max-h-[300px] w-[220px] max-w-full object-cover"
+      />
+    </button>
   );
 };
 
 /* ---------- Video ---------- */
 
-const ChatVideoBubble: React.FC<{ mediaId: string; durationSec: number }> = ({
-  mediaId,
+const ChatVideoBubble: React.FC<{ durationSec: number; onOpen: () => void }> = ({
   durationSec,
-}) => {
+  onOpen,
+}) => (
+  <button
+    type="button"
+    onClick={onOpen}
+    aria-label="شغّل المقطع"
+    className="relative flex h-[150px] w-[220px] max-w-full items-center justify-center overflow-hidden rounded-[13px] bg-[radial-gradient(circle_at_50%_40%,#3A2616_0%,#0E0805_100%)]"
+  >
+    <FilmStrip weight="duotone" color={GOLD} className="absolute h-20 w-20 opacity-10" />
+    <span className="relative flex h-12 w-12 items-center justify-center rounded-full bg-black/50 ring-1 ring-white/25 backdrop-blur-sm">
+      <Play weight="fill" className="h-5 w-5 translate-x-[1px] text-white" />
+    </span>
+    <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/55 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-white">
+      <FilmStrip weight="duotone" className="h-3 w-3" />
+      {formatClockSec(durationSec)}
+    </span>
+  </button>
+);
+
+/* ---------- Custom stickers (made from a chat image / video) ---------- */
+
+const MediaSticker: React.FC<{ value: string; size: number }> = ({ value, size }) => {
+  const isVideo = value.startsWith('video:');
+  const mediaId = value.slice(value.indexOf(':') + 1);
   const [src, setSrc] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  const openPlayer = async () => {
-    setOpen(true);
-    if (src || loading) return;
-    setLoading(true);
-    setFailed(false);
-    try {
-      setSrc(await fetchMediaDataUrl(mediaId));
-    } catch {
-      setFailed(true);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <>
-      <button
-        type="button"
-        onClick={openPlayer}
-        aria-label="شغّل المقطع"
-        className="relative flex h-[150px] w-[220px] max-w-full items-center justify-center overflow-hidden rounded-[13px] bg-[radial-gradient(circle_at_50%_40%,#3A2616_0%,#0E0805_100%)]"
-      >
-        <FilmStrip weight="duotone" color={GOLD} className="absolute h-20 w-20 opacity-10" />
-        <span className="relative flex h-12 w-12 items-center justify-center rounded-full bg-black/50 backdrop-blur-sm ring-1 ring-white/25">
-          <Play weight="fill" className="h-5 w-5 translate-x-[1px] text-white" />
-        </span>
-        <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/55 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-white">
-          <FilmStrip weight="duotone" className="h-3 w-3" />
-          {formatClockSec(durationSec)}
-        </span>
-      </button>
-      {open && (
-        <div
-          className="chat-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
-          onClick={() => setOpen(false)}
-        >
-          {src ? (
-            <video
-              src={src}
-              controls
-              autoPlay
-              playsInline
-              onClick={(e) => e.stopPropagation()}
-              className="max-h-[85vh] max-w-full rounded-2xl"
-            />
-          ) : failed ? (
-            <p className="text-sm text-red-200">ما قدرنا نحمّل المقطع</p>
-          ) : (
-            <span className="h-8 w-8 animate-spin rounded-full border-2 border-[#D4AF37] border-t-transparent" />
-          )}
-        </div>
-      )}
-    </>
+  useEffect(() => {
+    let active = true;
+    fetchMediaDataUrl(mediaId)
+      .then((url) => active && setSrc(url))
+      .catch(() => active && setSrc(null));
+    return () => {
+      active = false;
+    };
+  }, [mediaId]);
+  if (!src) {
+    return <div style={{ width: size, height: size }} className="animate-pulse rounded-2xl bg-white/5" />;
+  }
+  return isVideo ? (
+    <video
+      src={src}
+      autoPlay
+      loop
+      muted
+      playsInline
+      style={{ width: size, height: size }}
+      className="pointer-events-none rounded-2xl object-cover"
+    />
+  ) : (
+    <img
+      draggable={false}
+      src={src}
+      alt="ملصق"
+      style={{ width: size, height: size }}
+      className="rounded-2xl object-contain"
+    />
   );
 };
+
+const isMediaSticker = (v: string) => v.startsWith('media:') || v.startsWith('video:');
+
+const StickerView: React.FC<{ value: string; size: number }> = ({ value, size }) =>
+  isMediaSticker(value) ? (
+    <MediaSticker value={value} size={size} />
+  ) : (
+    <span style={{ width: size, height: size }} className="block">
+      <StickerPhosphorIcon value={value} color={GOLD} className="h-full w-full" />
+    </span>
+  );
 
 /* ---------- Voice ---------- */
 
@@ -545,6 +560,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   initialPrivateTarget,
   forceGroupNonce = 0,
   onClearInitialTarget,
+  isAdmin = false,
 }) => {
   const [mode, setMode] = useState<'group' | 'private'>('group');
   const [activePeer, setActivePeer] = useState<Member | null>(initialPrivateTarget);
@@ -706,6 +722,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           : `privateThreads/${activeThreadId}/messages/${m.id}`;
       updateDoc(doc(db, path), {
         readBy: arrayUnion(currentUid),
+        [`readAt.${currentUid}`]: serverTimestamp(),
       }).catch(() => {
         // Ignore read receipt race quietly
       });
@@ -1137,24 +1154,94 @@ export const ChatView: React.FC<ChatViewProps> = ({
     .sort((a, b) => Number(a.uid === currentUid) - Number(b.uid === currentUid));
   const headerFaces = onlineMembers.slice(0, 3);
 
-  // Long-press actions (react / reply)
+  /* ---------- Device-local lists (delete for me, favourites, my stickers) ---------- */
+
+  const [hiddenIds, setHiddenIds] = useLocalList<string[]>(currentUid, 'hiddenMessages', []);
+  const [starred, setStarred] = useLocalList<Record<string, StarredEntry>>(
+    currentUid,
+    'starredMessages',
+    {}
+  );
+  const [myStickers, setMyStickers] = useLocalList<string[]>(currentUid, 'myStickers', []);
+  const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
+  const visibleMessages = useMemo(
+    () => displayedMessages.filter((m) => !hiddenSet.has(m.id)),
+    [displayedMessages, hiddenSet]
+  );
+
+  /* ---------- Toast ---------- */
+
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 1800);
+  }, []);
+
+  /* ---------- Pinned message ---------- */
+
+  const activeThreadExists =
+    activeThreadId === 'group' || privateThreads.some((t) => t.id === activeThreadId);
+  const [pin, setPin] = useState<ChatPin | null>(null);
+  useEffect(() => {
+    setPin(null);
+    if (!activeThreadId || !activeThreadExists) return;
+    if (activeThreadId !== 'group' && isGuest) return;
+    const unsub = onSnapshot(
+      doc(db, 'chatPins', activeThreadId),
+      (snap) => setPin(snap.exists() ? (snap.data() as ChatPin) : null),
+      () => setPin(null)
+    );
+    return unsub;
+  }, [activeThreadId, activeThreadExists, isGuest]);
+
+  const msgPath = (msg: ChatMessage) =>
+    mode === 'group'
+      ? `groupMessages/${msg.id}`
+      : `privateThreads/${activeThreadId}/messages/${msg.id}`;
+
+  /* ---------- Jump to a message (pin, favourites) ---------- */
+
+  const [flashId, setFlashId] = useState<string | null>(null);
+  const [pendingScrollId, setPendingScrollId] = useState<string | null>(null);
+  const scrollToMessage = useCallback(
+    (id: string) => {
+      const el = document.getElementById(`msg-${id}`);
+      if (!el) {
+        showToast('الرسالة قديمة وما هي ظاهرة هنا');
+        return;
+      }
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      setFlashId(id);
+      window.setTimeout(() => setFlashId((cur) => (cur === id ? null : cur)), 1600);
+    },
+    [showToast]
+  );
+  useEffect(() => {
+    if (!pendingScrollId) return;
+    if (!visibleMessages.some((m) => m.id === pendingScrollId)) return;
+    const id = pendingScrollId;
+    setPendingScrollId(null);
+    window.setTimeout(() => scrollToMessage(id), 350);
+  }, [pendingScrollId, visibleMessages, scrollToMessage]);
+
+  /* ---------- Long-press menu ---------- */
+
   const [actionTarget, setActionTarget] = useState<{
     msg: ChatMessage;
     isOwn: boolean;
-    top: number;
+    el: HTMLElement;
   } | null>(null);
   const pressTimerRef = useRef<number | null>(null);
   const pressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
 
   const openActions = (el: HTMLElement, msg: ChatMessage, isOwn: boolean) => {
-    const rect = el.getBoundingClientRect();
-    const top = Math.min(Math.max(rect.top - 116, 16), window.innerHeight - 150);
-    setActionTarget({ msg, isOwn, top });
-    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-      navigator.vibrate?.(12);
-    }
+    setActionTarget({ msg, isOwn, el });
+    lightHaptic();
   };
+  const closeActions = useCallback(() => setActionTarget(null), []);
 
   const cancelPress = () => {
     if (pressTimerRef.current) {
@@ -1168,6 +1255,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       cancelPress();
+      suppressClickRef.current = false;
       const el = e.currentTarget;
       pressOriginRef.current = { x: e.clientX, y: e.clientY };
       pressTimerRef.current = window.setTimeout(() => {
@@ -1199,14 +1287,303 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const toggleReaction = (msg: ChatMessage, emoji: string) => {
     if (!activeThreadId) return;
-    const path =
-      mode === 'group'
-        ? `groupMessages/${msg.id}`
-        : `privateThreads/${activeThreadId}/messages/${msg.id}`;
     const mine = msg.reactions?.[currentUid];
-    updateDoc(doc(db, path), {
+    updateDoc(doc(db, msgPath(msg)), {
       [`reactions.${currentUid}`]: mine === emoji ? deleteField() : emoji,
     }).catch(() => setErrorNote('ما قدرنا نحط التفاعل، جرّب مرة ثانية.'));
+  };
+
+  /* ---------- Message actions ---------- */
+
+  const [forwardMsg, setForwardMsg] = useState<ChatMessage | null>(null);
+  const [infoMsg, setInfoMsg] = useState<ChatMessage | null>(null);
+  const [confirmDeleteMsg, setConfirmDeleteMsg] = useState<ChatMessage | null>(null);
+  const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
+  const [showStarred, setShowStarred] = useState(false);
+  const composerInputRef = useRef<HTMLInputElement | null>(null);
+
+  const msgAgeMs = (msg: ChatMessage) => Date.now() - tsToDate(msg.createdAt).getTime();
+  const EDIT_WINDOW_MS = 15 * 60 * 1000;
+  const DELETE_WINDOW_MS = 60 * 60 * 1000;
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    showToast('انسخت');
+  };
+
+  const pinMessage = async (msg: ChatMessage) => {
+    if (!activeThreadId) return;
+    try {
+      await setDoc(doc(db, 'chatPins', activeThreadId), {
+        messageId: msg.id,
+        messageSenderUid: msg.senderUid,
+        senderName: msg.senderName.slice(0, 60),
+        preview: getPreviewLabel(msg.type, msg.text, msg.fileName).slice(0, 160),
+        pinnedByUid: currentUid,
+        pinnedAt: serverTimestamp(),
+      });
+      showToast('انثبتت فوق');
+    } catch {
+      showToast('ما قدرنا نثبّتها');
+    }
+  };
+
+  const unpinMessage = async () => {
+    if (!activeThreadId) return;
+    try {
+      await deleteDoc(doc(db, 'chatPins', activeThreadId));
+      showToast('انفكّ التثبيت');
+    } catch {
+      showToast('ما قدرنا نفك التثبيت');
+    }
+  };
+
+  const toggleStar = (msg: ChatMessage) => {
+    const wasStarred = !!starred[msg.id];
+    setStarred((prev) => {
+      const next = { ...prev };
+      if (next[msg.id]) delete next[msg.id];
+      else
+        next[msg.id] = {
+          threadId: activeThreadId || 'group',
+          peerUid: mode === 'private' ? activePeer?.uid : undefined,
+          senderName: msg.senderName,
+          preview: getPreviewLabel(msg.type, msg.text, msg.fileName).slice(0, 140),
+          createdAtMs: tsToDate(msg.createdAt).getTime(),
+        };
+      return next;
+    });
+    showToast(wasStarred ? 'انشالت من المفضلة' : 'انحفظت بالمفضلة');
+  };
+
+  const startEdit = (msg: ChatMessage) => {
+    setReplyTo(null);
+    setShowEmoji(false);
+    setShowAttachMenu(false);
+    setEditingMsg(msg);
+    setDraftText(msg.text);
+    window.setTimeout(() => composerInputRef.current?.focus(), 60);
+  };
+  const cancelEdit = () => {
+    setEditingMsg(null);
+    setDraftText('');
+  };
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const msg = editingMsg;
+    const clean = draftText.trim();
+    if (!msg || !clean) return;
+    if (clean === msg.text) {
+      cancelEdit();
+      return;
+    }
+    if (msgAgeMs(msg) > EDIT_WINDOW_MS) {
+      showToast('فات وقت التعديل (١٥ دقيقة)');
+      cancelEdit();
+      return;
+    }
+    try {
+      await updateDoc(doc(db, msgPath(msg)), {
+        text: clean.slice(0, VALIDATION_LIMITS.MESSAGE_MAX),
+        editedAt: serverTimestamp(),
+      });
+      showToast('انعدلت');
+    } catch {
+      setErrorNote('ما قدرنا نعدّل الرسالة، جرّب مرة ثانية.');
+    }
+    cancelEdit();
+  };
+
+  const deleteForMe = (msg: ChatMessage) => {
+    setHiddenIds((prev) => (prev.includes(msg.id) ? prev : [...prev, msg.id].slice(-800)));
+    showToast('انحذفت عندك');
+  };
+
+  const deleteForEveryone = async (msg: ChatMessage) => {
+    try {
+      await updateDoc(doc(db, msgPath(msg)), {
+        deleted: true,
+        text: '',
+        mediaId: '',
+        waveform: [],
+        replyToId: '',
+        replyToName: '',
+        replyToPreview: '',
+        ...(msg.fileName ? { fileName: '' } : {}),
+      });
+      if (pin?.messageId === msg.id) unpinMessage();
+      showToast('انحذفت عند الكل');
+    } catch {
+      setErrorNote('ما قدرنا نحذفها عند الكل، يمكن فات الوقت.');
+    }
+  };
+
+  const saveMessageMedia = async (msg: ChatMessage) => {
+    try {
+      const src = await fetchMediaDataUrl(msg.mediaId);
+      if (!src) throw new Error('missing');
+      const r = await saveMediaToDevice(src, `alemara-${msg.id}`);
+      if (r === 'downloaded') showToast(msg.type === 'image' ? 'انحفظت الصورة' : 'انحفظ المقطع');
+    } catch {
+      showToast('ما قدرنا نحفظه');
+    }
+  };
+
+  const addToMyStickers = (value: string) => {
+    setMyStickers((prev) => [value, ...prev.filter((v) => v !== value)].slice(0, 40));
+    showToast('انضاف لملصقاتك');
+  };
+
+  const forwardTo = async (msg: ChatMessage, target: 'group' | Member) => {
+    setForwardMsg(null);
+    const base: Record<string, unknown> = {
+      senderUid: currentUid,
+      senderName: currentName.slice(0, VALIDATION_LIMITS.NAME_MAX),
+      type: msg.type,
+      text: msg.text.slice(0, VALIDATION_LIMITS.MESSAGE_MAX),
+      mediaId: msg.mediaId,
+      voiceDurationSec: msg.voiceDurationSec || 0,
+      waveform: (msg.waveform || []).slice(0, 40),
+      replyToId: '',
+      replyToName: '',
+      replyToPreview: '',
+      readBy: [currentUid],
+      forwarded: true,
+      createdAt: serverTimestamp(),
+    };
+    if (msg.voiceMimeType) base.voiceMimeType = msg.voiceMimeType;
+    if (typeof msg.videoDurationSec === 'number') base.videoDurationSec = msg.videoDurationSec;
+    if (msg.fileName) base.fileName = msg.fileName;
+    try {
+      if (target === 'group') {
+        await setDoc(doc(db, 'groupMessages', createSafeId('gm')), {
+          ...base,
+          senderAvatarKey: currentAvatarKey.slice(0, 128),
+          isGuest,
+        });
+      } else {
+        const tid = [currentUid, target.uid].sort().join('_');
+        await setDoc(doc(db, 'privateThreads', tid), {
+          participants: [currentUid, target.uid].sort(),
+          lastMessageText: getPreviewLabel(msg.type, msg.text, msg.fileName).slice(0, 150),
+          lastSenderUid: currentUid,
+          lastMessageAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await setDoc(doc(db, `privateThreads/${tid}/messages`, createSafeId('pm')), base);
+      }
+      showToast(target === 'group' ? 'انحوّلت للسوالف' : `انحوّلت لـ ${target.displayName}`);
+    } catch {
+      showToast('ما قدرنا نحوّلها');
+    }
+  };
+
+  const buildActions = (msg: ChatMessage, isOwn: boolean): MessageAction[] => {
+    const icon = (I: React.ElementType, danger = false) => (
+      <I weight="duotone" color={danger ? '#FF8A80' : GOLD} className="h-[22px] w-[22px]" />
+    );
+    const act = (key: string, label: string, I: React.ElementType, fn: () => void, danger = false) => ({
+      key,
+      label,
+      icon: icon(I, danger),
+      danger,
+      onSelect: () => {
+        closeActions();
+        fn();
+      },
+    });
+
+    const list: MessageAction[] = [];
+    const canDeleteForAll = isAdmin || (isOwn && msgAgeMs(msg) < DELETE_WINDOW_MS);
+
+    if (msg.deleted) {
+      list.push(act('hide', 'حذف عندي', Trash, () => deleteForMe(msg), true));
+      return list;
+    }
+
+    list.push(act('reply', 'رد', ArrowUUpLeft, () => setReplyTo(msg)));
+    if (msg.type === 'text') list.push(act('copy', 'نسخ', Copy, () => copyText(msg.text)));
+    list.push(act('forward', 'تحويل', ShareFat, () => setForwardMsg(msg)));
+
+    const pinnedHere = pin?.messageId === msg.id;
+    const canPin = mode === 'group' ? isAdmin : isOwn || isAdmin;
+    if (pinnedHere && (mode === 'private' || isAdmin)) {
+      list.push(act('unpin', 'فك التثبيت', PushPinSlash, unpinMessage));
+    } else if (!pinnedHere && canPin) {
+      list.push(act('pin', 'تثبيت', PushPin, () => pinMessage(msg)));
+    }
+
+    const isStarred = !!starred[msg.id];
+    list.push(
+      act(
+        'star',
+        isStarred ? 'شيل من المفضلة' : msg.type === 'sticker' ? 'أضف للمفضلة' : 'حفظ بالمفضلة',
+        Star,
+        () => toggleStar(msg)
+      )
+    );
+
+    if (isOwn && msg.type === 'text' && msgAgeMs(msg) < EDIT_WINDOW_MS) {
+      list.push(act('edit', 'تعديل', PencilSimple, () => startEdit(msg)));
+    }
+
+    if (msg.type === 'image' && msg.mediaId) {
+      list.push(act('save', 'حفظ الصورة', DownloadSimple, () => saveMessageMedia(msg)));
+      list.push(act('sticker', 'سوّه ملصق', Sticker, () => addToMyStickers(`media:${msg.mediaId}`)));
+    }
+    if (msg.type === 'video' && msg.mediaId) {
+      list.push(act('save', 'حفظ الفيديو', DownloadSimple, () => saveMessageMedia(msg)));
+      list.push(
+        act('sticker', 'سوّه ملصق متحرك', Sparkle, () => addToMyStickers(`video:${msg.mediaId}`))
+      );
+    }
+    if (msg.type === 'sticker' && isMediaSticker(msg.text) && !myStickers.includes(msg.text)) {
+      list.push(act('mysticker', 'أضف لملصقاتي', PlusCircle, () => addToMyStickers(msg.text)));
+    }
+
+    if (isOwn) list.push(act('info', 'معلومات', Info, () => setInfoMsg(msg)));
+
+    list.push(act('hide', 'حذف عندي', Trash, () => deleteForMe(msg), true));
+    if (canDeleteForAll) {
+      list.push(act('delete', 'حذف عند الكل', Trash, () => setConfirmDeleteMsg(msg), true));
+    }
+    return list;
+  };
+
+  /* ---------- Full-screen media viewer ---------- */
+
+  const [viewer, setViewer] = useState<(MediaViewerItem & { mediaId: string }) | null>(null);
+  const openViewer = (msg: ChatMessage, kind: 'image' | 'video', src: string | null = null) => {
+    const date = tsToDate(msg.createdAt);
+    setViewer({
+      kind,
+      mediaId: msg.mediaId,
+      src,
+      senderName: msg.senderUid === currentUid ? 'أنت' : msg.senderName,
+      timeLabel: `${dayLabel(date)} · ${formatTimeArabic(msg.createdAt)}`,
+      fileBaseName: `alemara-${msg.id}`,
+    });
+    if (!src) {
+      fetchMediaDataUrl(msg.mediaId)
+        .then((url) =>
+          setViewer((cur) => (cur && cur.mediaId === msg.mediaId ? { ...cur, src: url } : cur))
+        )
+        .catch(() => {
+          setViewer(null);
+          showToast('ما قدرنا نفتح المقطع');
+        });
+    }
   };
 
   // Animate only messages that arrive after the thread's first render.
@@ -1217,12 +1594,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       : null;
   useEffect(() => {
     if (!knownIdsRef.current || knownIdsRef.current.threadId !== activeThreadId) {
-      if (displayedMessages.length === 0) return;
+      if (visibleMessages.length === 0) return;
       knownIdsRef.current = { threadId: activeThreadId, ids: new Set() };
     }
     const ids = knownIdsRef.current.ids;
-    displayedMessages.forEach((m) => ids.add(m.id));
-  }, [displayedMessages, activeThreadId]);
+    visibleMessages.forEach((m) => ids.add(m.id));
+  }, [visibleMessages, activeThreadId]);
 
   const othersCount = mode === 'group' ? Math.min(approvedPeers.length, 24) : 1;
 
@@ -1308,7 +1685,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   avatarKey={m.avatarKey}
                   name={m.displayName}
                   size={34}
-                  className={`${i > 0 ? '-ms-3.5' : ''} shadow-[0_0_0_2px_#160D07]`}
+                  className={`${i > 0 ? '-ms-3.5' : ''} ${
+                    i === 2 ? 'max-[419px]:hidden' : ''
+                  } shadow-[0_0_0_2px_#160D07]`}
                   style={{ zIndex: headerFaces.length - i }}
                 />
               ))}
@@ -1316,13 +1695,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
           ) : null}
 
           <div className="min-w-0">
-            <p className="truncate text-[17px] font-extrabold leading-tight text-[#D4AF37]">
-              {inPrivateThread && activePeer
-                ? activePeer.displayName
-                : mode === 'group'
-                  ? 'سوالف الربع'
-                  : 'الخاص'}
-            </p>
+            <div className="flex min-w-0 items-center gap-1">
+              <p className="truncate text-[17px] font-extrabold leading-tight text-[#D4AF37]">
+                {inPrivateThread && activePeer
+                  ? activePeer.displayName
+                  : mode === 'group'
+                    ? 'سوالف الربع'
+                    : 'الخاص'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowStarred(true)}
+                aria-label="الرسائل المفضلة"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full active:bg-white/10"
+              >
+                <Star
+                  weight={Object.keys(starred).length > 0 ? 'fill' : 'duotone'}
+                  color={GOLD}
+                  className="h-4 w-4"
+                />
+              </button>
+            </div>
             <p className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-[12px] text-[#B9A68A]">
               {inPrivateThread && activePeer ? (
                 peerOnline ? (
@@ -1361,6 +1754,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         {segmented}
       </header>
+
+      {/* Pinned message */}
+      {pin && !(mode === 'private' && !activePeer) && (
+        <div className="chat-fade-in z-10 flex items-center gap-2 border-b border-[#D4AF37]/15 bg-[#1C110A]/95 px-3 py-1.5 backdrop-blur-md">
+          <button
+            type="button"
+            onClick={() => scrollToMessage(pin.messageId)}
+            className="flex min-w-0 flex-1 items-center gap-2.5 text-right"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#D4AF37]/15">
+              <PushPin weight="duotone" color={GOLD} className="h-[18px] w-[18px]" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[11.5px] font-extrabold text-[#D4AF37]">
+                رسالة مثبتة · {pin.senderName}
+              </span>
+              <span className="block truncate text-[13px] text-[#F1E6D4]/85">{pin.preview}</span>
+            </span>
+          </button>
+          {(mode === 'private' || isAdmin) && (
+            <button
+              type="button"
+              onClick={unpinMessage}
+              aria-label="فك التثبيت"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#B9A68A] active:bg-white/10"
+            >
+              <X weight="bold" className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Private Chat Member Selector */}
       {mode === 'private' && !activePeer ? (
@@ -1426,7 +1850,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <>
           {/* Message Feed */}
           <div className="flex-1 overflow-y-auto overscroll-contain px-2.5 pb-3 pt-2 sm:px-4">
-            {displayedMessages.length === 0 && (
+            {visibleMessages.length === 0 && (
               <div className="flex justify-center py-12">
                 <p className="rounded-2xl bg-white/5 px-4 py-2.5 text-center text-[13px] text-[#B9A68A]">
                   ما فيه سوالف للحين، سلّم على الربع وافتح السالفة.
@@ -1434,10 +1858,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
-            {displayedMessages.map((msg, idx) => {
+            {visibleMessages.map((msg, idx) => {
               const isOwn = msg.senderUid === currentUid;
-              const prev = displayedMessages[idx - 1];
-              const next = displayedMessages[idx + 1];
+              const prev = visibleMessages[idx - 1];
+              const next = visibleMessages[idx + 1];
+              const isDeleted = !!msg.deleted;
               const date = tsToDate(msg.createdAt);
               const dayKey = date.toDateString();
               const newDay = !prev || tsToDate(prev.createdAt).toDateString() !== dayKey;
@@ -1448,8 +1873,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 tsToDate(next.createdAt).toDateString() === dayKey;
 
               const showAvatarCol = !isOwn && mode === 'group';
-              const isSticker = msg.type === 'sticker';
-              const isMedia = msg.type === 'image' || msg.type === 'video';
+              const isSticker = msg.type === 'sticker' && !isDeleted;
+              const isMedia = (msg.type === 'image' || msg.type === 'video') && !isDeleted;
               const showName =
                 showAvatarCol && !isSticker && (!sameAsPrev || prev?.type === 'sticker');
               const showAvatar = showAvatarCol && !sameAsNext;
@@ -1472,8 +1897,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     isOwn ? 'text-white/60' : 'text-white/50'
                   }`}
                 >
+                  {starred[msg.id] && <Star weight="fill" className="h-3 w-3 text-[#D4AF37]" />}
+                  {msg.editedAt && !isDeleted && <span>معدّلة ·</span>}
                   {formatTimeArabic(msg.createdAt)}
-                  {isOwn && (
+                  {isOwn && !isDeleted && (
                     <>
                       <Checks
                         weight="bold"
@@ -1488,7 +1915,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </span>
               );
 
-              const replyBlock = msg.replyToId ? (
+              const replyBlock = msg.replyToId && !isDeleted ? (
                 <div className="mb-1.5 rounded-[10px] border-s-[3px] border-[#D4AF37] bg-black/[0.16] px-2.5 py-1.5">
                   <p className="text-[11.5px] font-extrabold text-[#D4AF37]">{msg.replyToName}</p>
                   <p className="truncate text-[12.5px] text-[#F1E6D4]/75">{msg.replyToPreview}</p>
@@ -1519,7 +1946,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ) : null;
 
               let content: React.ReactNode = null;
-              if (msg.type === 'text') {
+              if (isDeleted) {
+                content = (
+                  <p className="inline-flex items-center gap-1.5 text-[14px] italic text-[#B9A68A]/80">
+                    <Prohibit weight="duotone" className="h-4 w-4 shrink-0" />
+                    انحذفت هالرسالة
+                  </p>
+                );
+              } else if (msg.type === 'text') {
                 content = (
                   <p className="whitespace-pre-wrap break-words text-[15px] leading-[1.45] text-[#F1E6D4]">
                     {msg.text}
@@ -1544,10 +1978,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </div>
                 );
               } else if (msg.type === 'image' && msg.mediaId) {
-                content = <ChatImageBubble mediaId={msg.mediaId} />;
+                content = (
+                  <ChatImageBubble
+                    mediaId={msg.mediaId}
+                    onOpen={(src) => openViewer(msg, 'image', src)}
+                  />
+                );
               } else if (msg.type === 'video') {
                 content = msg.mediaId ? (
-                  <ChatVideoBubble mediaId={msg.mediaId} durationSec={msg.videoDurationSec || 0} />
+                  <ChatVideoBubble
+                    durationSec={msg.videoDurationSec || 0}
+                    onOpen={() => openViewer(msg, 'video')}
+                  />
                 ) : (
                   <div className="inline-flex items-center gap-2 px-2 py-1 text-[13px] font-bold text-[#F1E6D4]">
                     <FilmStrip weight="duotone" color={GOLD} className="h-5 w-5" />
@@ -1579,11 +2021,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   )}
 
                   <div
-                    className={`flex items-end gap-1.5 ${
+                    id={`msg-${msg.id}`}
+                    className={`flex items-end gap-1.5 rounded-2xl transition-colors duration-700 ${
                       isOwn ? 'justify-start' : 'flex-row-reverse justify-start'
                     } ${sameAsPrev ? 'mt-[3px]' : 'mt-2.5'} ${
                       reactionPill ? 'mb-4' : ''
-                    } ${animate ? 'chat-msg-in' : ''}`}
+                    } ${animate ? 'chat-msg-in' : ''} ${flashId === msg.id ? 'bg-[#D4AF37]/15' : ''}`}
                   >
                     {showAvatarCol &&
                       (showAvatar ? (
@@ -1617,11 +2060,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               'drop-shadow(0 0 1px rgba(255,255,255,0.95)) drop-shadow(0 0 1px rgba(255,255,255,0.95)) drop-shadow(0 0 8px rgba(255,255,255,0.22))',
                           }}
                         >
-                          <StickerPhosphorIcon
-                            value={msg.text}
-                            color={GOLD}
-                            className="h-[120px] w-[120px]"
-                          />
+                          <StickerView value={msg.text} size={120} />
                         </div>
                         <span className="rounded-full bg-black/35 px-2 py-1">{timeRow}</span>
                         {reactionPill}
@@ -1653,6 +2092,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             {msg.isGuest ? (
                               <span className="font-medium text-[#B9A68A]"> · ضيف</span>
                             ) : null}
+                          </p>
+                        )}
+
+                        {msg.forwarded && !isDeleted && (
+                          <p
+                            className={`mb-0.5 inline-flex items-center gap-1 text-[11.5px] italic text-[#F1E6D4]/55 ${
+                              isMedia ? 'px-2 pt-0.5' : ''
+                            }`}
+                          >
+                            <ShareFat weight="duotone" className="h-3.5 w-3.5" />
+                            محوّلة
                           </p>
                         )}
 
@@ -1716,7 +2166,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {/* Bottom dock: reply preview, trays, composer */}
           <div className="sticky bottom-0 z-20 border-t border-[#D4AF37]/20 bg-[#160D07]/95 backdrop-blur-md">
-            {replyTo && (
+            {editingMsg && (
+              <div className="chat-fade-in mx-2.5 mt-2 flex items-center justify-between gap-2 rounded-[14px] border-s-[3px] border-[#D4AF37] bg-[#2B1D13] px-3 py-1.5">
+                <div className="min-w-0">
+                  <p className="inline-flex items-center gap-1 text-[11.5px] font-extrabold text-[#D4AF37]">
+                    <PencilSimple weight="duotone" className="h-3.5 w-3.5" />
+                    تعدّل رسالتك
+                  </p>
+                  <p className="truncate text-[12.5px] text-[#B9A68A]">{editingMsg.text}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={cancelEdit}
+                  aria-label="الغ التعديل"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#D4AF37] hover:bg-white/5"
+                >
+                  <X weight="bold" className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+            {replyTo && !editingMsg && (
               <div className="chat-fade-in mx-2.5 mt-2 flex items-center justify-between gap-2 rounded-[14px] border-s-[3px] border-[#D4AF37] bg-[#2B1D13] px-3 py-1.5">
                 <div className="min-w-0">
                   <p className="text-[11.5px] font-extrabold text-[#D4AF37]">
@@ -1738,6 +2207,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
             )}
 
             {/* Sticker tray */}
+            {showEmoji && myStickers.length > 0 && (
+              <div className="chat-fade-in px-2.5 pt-2.5">
+                <p className="mb-1.5 text-[11.5px] font-extrabold text-[#B9A68A]">ملصقاتي</p>
+                <div className="flex gap-1.5 overflow-x-auto overscroll-contain pb-0.5">
+                  {myStickers.map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => handleSendSticker(v)}
+                      aria-label="أرسل الملصق"
+                      className="shrink-0 rounded-2xl border border-[#D4AF37]/15 bg-[#2B1D13] p-1 transition-transform active:scale-95"
+                    >
+                      <StickerView value={v} size={56} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {showEmoji && (
               <div className="chat-fade-in grid grid-cols-6 gap-1.5 px-2.5 pt-2.5">
                 {STICKER_OPTIONS.map((st) => (
@@ -1781,7 +2268,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
             )}
 
             {/* Composer */}
-            <form onSubmit={handleSendText} className="flex items-center gap-2 px-2.5 py-2">
+            <form
+              onSubmit={editingMsg ? handleSaveEdit : handleSendText}
+              className="flex items-center gap-2 px-2.5 py-2"
+            >
               <input
                 ref={imageInputRef}
                 type="file"
@@ -1831,12 +2321,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     />
                   </button>
                   <input
+                    ref={composerInputRef}
                     type="text"
                     maxLength={VALIDATION_LIMITS.MESSAGE_MAX}
                     value={draftText}
                     onChange={(e) => handleTextChange(e.target.value)}
                     placeholder="سولف مع الربع..."
-                    className="h-full min-w-0 flex-1 bg-transparent px-1 text-[15px] text-[#F1E6D4] placeholder:text-[#8E7963] focus:outline-none"
+                    className="h-full min-w-0 flex-1 bg-transparent px-1 text-[16px] text-[#F1E6D4] placeholder:text-[#8E7963] focus:outline-none"
                   />
                   <button
                     type="button"
@@ -1861,12 +2352,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="submit"
                   disabled={sending}
-                  aria-label="أرسل"
+                  aria-label={editingMsg ? 'احفظ التعديل' : 'أرسل'}
                   style={{ background: GOLD_BUTTON_BG }}
                   className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full text-[#1A110B] shadow-[0_4px_12px_rgba(201,154,58,0.35)] transition-transform active:scale-90 disabled:opacity-70"
                 >
-                  {/* mirrored so the plane points the way RTL text flows */}
-                  <PaperPlaneRight weight="duotone" className="h-[22px] w-[22px] -scale-x-100" />
+                  {editingMsg ? (
+                    <Check weight="bold" className="h-[22px] w-[22px]" />
+                  ) : (
+                    /* mirrored so the plane points the way RTL text flows */
+                    <PaperPlaneRight weight="duotone" className="h-[22px] w-[22px] -scale-x-100" />
+                  )}
                 </button>
               ) : (
                 <button
@@ -1891,51 +2386,300 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </>
       )}
 
-      {/* Long-press menu: react / reply */}
+      {/* Long-press menu */}
       {actionTarget && (
-        <div className="fixed inset-0 z-50" onClick={() => setActionTarget(null)}>
-          <div className="chat-fade-in absolute inset-0 bg-black/45 backdrop-blur-[2px]" />
+        <MessageActionsOverlay
+          target={{ el: actionTarget.el, isOwn: actionTarget.isOwn }}
+          actions={buildActions(actionTarget.msg, actionTarget.isOwn)}
+          myReaction={actionTarget.msg.deleted ? undefined : actionTarget.msg.reactions?.[currentUid]}
+          onReact={(emoji) => {
+            if (!actionTarget.msg.deleted) toggleReaction(actionTarget.msg, emoji);
+            closeActions();
+          }}
+          onClose={closeActions}
+        />
+      )}
+
+      {/* Forward picker */}
+      {forwardMsg && (
+        <SheetPortal>
           <div
-            style={{ top: actionTarget.top }}
-            onClick={(e) => e.stopPropagation()}
-            className={`chat-pop-in absolute flex flex-col gap-2 ${
-              actionTarget.isOwn ? 'right-3 items-start' : 'left-3 items-end'
-            }`}
+            dir="rtl"
+            className="chat-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
+            style={CHAT_FONT}
+            onClick={() => setForwardMsg(null)}
           >
-            <div className="flex items-center gap-0.5 rounded-full border border-[#D4AF37]/30 bg-[#2B1D13] px-1.5 py-1 shadow-[0_10px_30px_rgba(0,0,0,0.5)]">
-              {REACTION_EMOJIS.map((em) => {
-                const mine = actionTarget.msg.reactions?.[currentUid] === em;
-                return (
-                  <button
-                    key={em}
-                    type="button"
-                    aria-label={`تفاعل ${em}`}
-                    onClick={() => {
-                      toggleReaction(actionTarget.msg, em);
-                      setActionTarget(null);
-                    }}
-                    className={`flex h-10 w-10 items-center justify-center rounded-full text-[24px] transition-transform hover:scale-110 active:scale-90 ${
-                      mine ? 'bg-[#D4AF37]/25 ring-1 ring-[#D4AF37]/60' : ''
-                    }`}
-                  >
-                    {em}
-                  </button>
-                );
-              })}
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setReplyTo(actionTarget.msg);
-                setActionTarget(null);
-              }}
-              className="inline-flex h-11 items-center gap-2 rounded-2xl border border-[#D4AF37]/30 bg-[#2B1D13] px-4 text-[14px] font-bold text-[#F1E6D4] shadow-[0_10px_30px_rgba(0,0,0,0.5)]"
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full rounded-t-[26px] border border-[#D4AF37]/30 bg-[#1E130C] px-4 pt-3 shadow-2xl sm:max-w-md sm:rounded-[26px] ${SHEET_PANEL}`}
             >
-              <ArrowUUpLeft weight="duotone" color={GOLD} className="h-5 w-5" />
-              رد
-            </button>
+              <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-[#D4AF37]/30" />
+              <h3 className="mb-1 text-[17px] font-extrabold text-[#D4AF37]">حوّلها لـ...</h3>
+              <p className="mb-3 truncate text-[12.5px] text-[#B9A68A]">
+                {getPreviewLabel(forwardMsg.type, forwardMsg.text, forwardMsg.fileName)}
+              </p>
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => forwardTo(forwardMsg, 'group')}
+                  className="flex min-h-[56px] w-full items-center gap-3 rounded-2xl bg-[#2B1D13] px-3 text-right active:bg-[#352418]"
+                >
+                  <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#D4AF37]/15">
+                    <UsersThree weight="duotone" color={GOLD} className="h-6 w-6" />
+                  </span>
+                  <span className="text-[15px] font-extrabold text-[#F1E6D4]">سوالف الربع</span>
+                </button>
+                {!isGuest &&
+                  approvedPeers.map((peer) => (
+                    <button
+                      key={peer.uid}
+                      type="button"
+                      onClick={() => forwardTo(forwardMsg, peer)}
+                      className="flex min-h-[56px] w-full items-center gap-3 rounded-2xl bg-[#2B1D13] px-3 text-right active:bg-[#352418]"
+                    >
+                      <FaceCircle
+                        uid={peer.uid}
+                        avatarKey={peer.avatarKey}
+                        name={peer.displayName}
+                        size={40}
+                        offline={peer.presence !== 'online'}
+                      />
+                      <span className="text-[15px] font-bold text-[#F1E6D4]">{peer.displayName}</span>
+                    </button>
+                  ))}
+              </div>
+            </div>
           </div>
-        </div>
+        </SheetPortal>
+      )}
+
+      {/* Message info: who read it and when */}
+      {infoMsg && (
+        <SheetPortal>
+          <div
+            dir="rtl"
+            className="chat-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
+            style={CHAT_FONT}
+            onClick={() => setInfoMsg(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full rounded-t-[26px] border border-[#D4AF37]/30 bg-[#1E130C] px-4 pt-3 shadow-2xl sm:max-w-md sm:rounded-[26px] ${SHEET_PANEL}`}
+            >
+              <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-[#D4AF37]/30" />
+              <h3 className="text-[17px] font-extrabold text-[#D4AF37]">معلومات الرسالة</h3>
+              <p className="mt-1 truncate text-[13px] text-[#F1E6D4]/80">
+                {infoMsg.deleted
+                  ? 'انحذفت هالرسالة'
+                  : getPreviewLabel(infoMsg.type, infoMsg.text, infoMsg.fileName)}
+              </p>
+              <p className="mt-1 text-[12px] text-[#B9A68A]">
+                انرسلت {dayLabel(tsToDate(infoMsg.createdAt))} {formatTimeArabic(infoMsg.createdAt)}
+                {infoMsg.editedAt ? ` · انعدلت ${formatTimeArabic(infoMsg.editedAt)}` : ''}
+              </p>
+
+              {(() => {
+                const readers = (infoMsg.readBy || []).filter((u) => u !== infoMsg.senderUid);
+                const pending =
+                  mode === 'group'
+                    ? approvedPeers.filter((m) => !readers.includes(m.uid))
+                    : activePeer && !readers.includes(activePeer.uid)
+                      ? [activePeer]
+                      : [];
+                const row = (uid: string, name: string, avatarKey: string, sub: string, read: boolean) => (
+                  <div key={uid} className="flex items-center justify-between gap-3 py-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <FaceCircle uid={uid} avatarKey={avatarKey} name={name} size={36} />
+                      <span className="truncate text-[14.5px] font-bold text-[#F1E6D4]">{name}</span>
+                    </div>
+                    <span
+                      className={`inline-flex shrink-0 items-center gap-1 text-[12px] tabular-nums ${
+                        read ? 'text-[#7FD3FF]' : 'text-[#B9A68A]'
+                      }`}
+                    >
+                      {read && <Checks weight="bold" className="h-4 w-4" />}
+                      {sub}
+                    </span>
+                  </div>
+                );
+                return (
+                  <>
+                    <p className="mt-4 text-[12.5px] font-extrabold text-[#B9A68A]">
+                      قراها ({toArabicDigits(readers.length)})
+                    </p>
+                    <div className="divide-y divide-white/5">
+                      {readers.length === 0 && (
+                        <p className="py-3 text-[13px] text-[#8E7963]">ما أحد قراها للحين</p>
+                      )}
+                      {readers.map((uid) => {
+                        const m = memberByUid.get(uid);
+                        const at = infoMsg.readAt?.[uid];
+                        return row(
+                          uid,
+                          m?.displayName || 'ضيف',
+                          m?.avatarKey || 'svg:5',
+                          at ? `${dayLabel(at.toDate())} ${formatTimeArabic(at)}` : 'قراها',
+                          true
+                        );
+                      })}
+                    </div>
+                    {pending.length > 0 && (
+                      <>
+                        <p className="mt-4 text-[12.5px] font-extrabold text-[#B9A68A]">
+                          ما قراها للحين ({toArabicDigits(pending.length)})
+                        </p>
+                        <div className="divide-y divide-white/5">
+                          {pending.map((m) => row(m.uid, m.displayName, m.avatarKey, '—', false))}
+                        </div>
+                      </>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        </SheetPortal>
+      )}
+
+      {/* Confirm delete for everyone */}
+      {confirmDeleteMsg && (
+        <SheetPortal>
+          <div
+            dir="rtl"
+            className="chat-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
+            style={CHAT_FONT}
+            onClick={() => setConfirmDeleteMsg(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full rounded-t-[26px] border border-[#D4AF37]/30 bg-[#1E130C] px-4 pt-5 text-center shadow-2xl sm:max-w-sm sm:rounded-[26px] ${SHEET_PANEL}`}
+            >
+              <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-red-500/15">
+                <Trash weight="duotone" color="#FF8A80" className="h-6 w-6" />
+              </span>
+              <h3 className="mt-3 text-[17px] font-extrabold text-[#F1E6D4]">تحذفها عند الكل؟</h3>
+              <p className="mt-1 text-[13px] text-[#B9A68A]">
+                بتطلع للكل «انحذفت هالرسالة» وما تقدر ترجعها.
+              </p>
+              <div className="mt-5 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteMsg(null)}
+                  className="h-12 rounded-2xl bg-[#2B1D13] text-[15px] font-bold text-[#F1E6D4]"
+                >
+                  لا، خلها
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const m = confirmDeleteMsg;
+                    setConfirmDeleteMsg(null);
+                    deleteForEveryone(m);
+                  }}
+                  className="h-12 rounded-2xl bg-[#8F2D2D] text-[15px] font-extrabold text-white"
+                >
+                  إيه، احذفها
+                </button>
+              </div>
+            </div>
+          </div>
+        </SheetPortal>
+      )}
+
+      {/* Favourites */}
+      {showStarred && (
+        <SheetPortal>
+          <div
+            dir="rtl"
+            className="chat-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
+            style={CHAT_FONT}
+            onClick={() => setShowStarred(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full rounded-t-[26px] border border-[#D4AF37]/30 bg-[#1E130C] px-4 pt-3 shadow-2xl sm:max-w-md sm:rounded-[26px] ${SHEET_PANEL}`}
+            >
+              <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-[#D4AF37]/30" />
+              <h3 className="mb-3 flex items-center gap-2 text-[17px] font-extrabold text-[#D4AF37]">
+                <Star weight="duotone" className="h-5 w-5" />
+                الرسائل المفضلة
+              </h3>
+              {Object.keys(starred).length === 0 && (
+                <p className="py-8 text-center text-[13.5px] text-[#8E7963]">
+                  ما عندك مفضلة للحين. اضغط مطوّل على أي رسالة واختر «حفظ بالمفضلة».
+                </p>
+              )}
+              <div className="space-y-1.5">
+                {Object.entries(starred)
+                  .sort((a, b) => b[1].createdAtMs - a[1].createdAtMs)
+                  .map(([id, entry]) => (
+                    <div key={id} className="flex items-center gap-2 rounded-2xl bg-[#2B1D13] px-3 py-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowStarred(false);
+                          if (entry.threadId === 'group') {
+                            setMode('group');
+                            setActivePeer(null);
+                          } else {
+                            const peer = members.find((m) => m.uid === entry.peerUid);
+                            if (!peer || isGuest) {
+                              showToast('ما نقدر نفتح هالسالفة');
+                              return;
+                            }
+                            setMode('private');
+                            setActivePeer(peer);
+                          }
+                          setPendingScrollId(id);
+                        }}
+                        className="min-w-0 flex-1 text-right"
+                      >
+                        <span className="block text-[12px] font-extrabold text-[#D4AF37]">
+                          {entry.senderName}
+                          <span className="font-medium text-[#B9A68A]">
+                            {' · '}
+                            {dayLabel(new Date(entry.createdAtMs))}
+                          </span>
+                        </span>
+                        <span className="block truncate text-[14px] text-[#F1E6D4]">{entry.preview}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="شيل من المفضلة"
+                        onClick={() =>
+                          setStarred((prev) => {
+                            const next = { ...prev };
+                            delete next[id];
+                            return next;
+                          })
+                        }
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full active:bg-white/10"
+                      >
+                        <X weight="bold" className="h-4 w-4 text-[#B9A68A]" />
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          </div>
+        </SheetPortal>
+      )}
+
+      {/* Full-screen photo / video */}
+      {viewer && <MediaViewer item={viewer} onClose={() => setViewer(null)} onToast={showToast} />}
+
+      {/* Toast */}
+      {toast && (
+        <SheetPortal>
+          <div
+            className="pointer-events-none fixed inset-x-0 z-[90] flex justify-center"
+            style={{ bottom: 'calc(env(safe-area-inset-bottom) + 150px)', ...CHAT_FONT }}
+          >
+            <span className="chat-pop-in rounded-full border border-[#D4AF37]/30 bg-[#2B1D13]/95 px-4 py-2 text-[14px] font-bold text-[#F1E6D4] shadow-[0_8px_24px_rgba(0,0,0,0.5)] backdrop-blur-md">
+              {toast}
+            </span>
+          </div>
+        </SheetPortal>
       )}
     </div>
   );

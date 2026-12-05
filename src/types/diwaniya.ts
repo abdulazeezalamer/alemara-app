@@ -331,7 +331,23 @@ export interface ChatMessage {
   readBy: string[];
   /** uid -> emoji reaction */
   reactions?: Record<string, string>;
+  /** uid -> when that member first read the message */
+  readAt?: Record<string, Timestamp>;
+  editedAt?: Timestamp | null;
+  /** Deleted for everyone: content wiped, shown as a tombstone */
+  deleted?: boolean;
+  forwarded?: boolean;
   createdAt: Timestamp | null;
+}
+
+/** chatPins/{threadId}: the pinned message of a chat ('group' or a private thread id). */
+export interface ChatPin {
+  messageId: string;
+  messageSenderUid: string;
+  senderName: string;
+  preview: string;
+  pinnedByUid: string;
+  pinnedAt: Timestamp | null;
 }
 
 export interface PrivateThread {

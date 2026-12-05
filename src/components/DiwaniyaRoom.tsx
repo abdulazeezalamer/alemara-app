@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   CalendarHeart,
+  ChatCircleDots,
+  GearSix,
   ChatsCircle,
   Check,
   Coffee,
@@ -23,6 +25,7 @@ import {
 } from '@phosphor-icons/react';
 import {
   doc,
+  getDoc,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -54,6 +57,7 @@ import {
 import { createSafeId, fetchMediaDataUrl } from '../utils/media';
 import { getPreloadedCharAspects } from '../utils/preloadAssets';
 import { buildMemberByCharacterId } from '../utils/seating';
+import { lightHaptic } from '../utils/chatLocal';
 import { CharacterAvatar } from './CharacterAvatar';
 import { StatusPhosphorIcon, StickerPhosphorIcon } from './DiwaniyaIcons';
 import { PWAInstallButton } from './PWABanner';
@@ -141,6 +145,7 @@ const BubbleImageThumb: React.FC<{ mediaId: string }> = ({ mediaId }) => {
 
   return (
     <img
+      draggable={false}
       src={src}
       alt="صورة"
       decoding="async"
@@ -547,6 +552,83 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
     setSelectedSeat({ slot, member: linkedMember });
   };
 
+  /* ---------- Long-press on a character: the app's own menu ---------- */
+
+  const [charMenu, setCharMenu] = useState<{
+    slot: DiwaniyaCharacterSlot;
+    member: Member | null;
+    rect: DOMRect;
+  } | null>(null);
+  const [roomToast, setRoomToast] = useState<string | null>(null);
+  const charPressTimerRef = useRef<number | null>(null);
+  const charPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const charSuppressClickRef = useRef(false);
+
+  const showRoomToast = (text: string) => {
+    setRoomToast(text);
+    window.setTimeout(() => setRoomToast((cur) => (cur === text ? null : cur)), 2000);
+  };
+
+  const cancelCharPress = () => {
+    if (charPressTimerRef.current) window.clearTimeout(charPressTimerRef.current);
+    charPressTimerRef.current = null;
+    charPressOriginRef.current = null;
+  };
+
+  const openCharMenu = (el: HTMLElement, slot: DiwaniyaCharacterSlot, member: Member | null) => {
+    setCharMenu({ slot, member, rect: el.getBoundingClientRect() });
+    lightHaptic();
+  };
+
+  const characterPressHandlers = (slot: DiwaniyaCharacterSlot, member: Member | null) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      cancelCharPress();
+      charSuppressClickRef.current = false;
+      const el = e.currentTarget;
+      charPressOriginRef.current = { x: e.clientX, y: e.clientY };
+      charPressTimerRef.current = window.setTimeout(() => {
+        charPressTimerRef.current = null;
+        charSuppressClickRef.current = true;
+        openCharMenu(el, slot, member);
+      }, 450);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const o = charPressOriginRef.current;
+      if (o && Math.hypot(e.clientX - o.x, e.clientY - o.y) > 10) cancelCharPress();
+    },
+    onPointerUp: cancelCharPress,
+    onPointerLeave: cancelCharPress,
+    onPointerCancel: cancelCharPress,
+    onClickCapture: (e: React.MouseEvent) => {
+      if (charSuppressClickRef.current) {
+        charSuppressClickRef.current = false;
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    onContextMenu: (e: React.MouseEvent<HTMLElement>) => {
+      e.preventDefault();
+      cancelCharPress();
+      openCharMenu(e.currentTarget, slot, member);
+    },
+  });
+
+  // Phone numbers live in memberPrivate, which only the member himself and the admin can read.
+  const handleCallMember = async (member: Member) => {
+    try {
+      const snap = await getDoc(doc(db, 'memberPrivate', member.uid));
+      const phone = snap.exists() ? String(snap.data().phone || '') : '';
+      if (!phone) {
+        showRoomToast('رقم جواله مو مسجّل');
+        return;
+      }
+      window.location.href = `tel:${phone.replace(/[^\d+]/g, '')}`;
+    } catch {
+      showRoomToast('رقم جواله مو متاح لك، راسله خاص');
+    }
+  };
+
   const renderBubbleContent = (msg: ChatMessage) => {
     switch (msg.type) {
       case 'voice':
@@ -701,6 +783,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
       >
         {/* Full-bleed Room Background */}
         <img
+          draggable={false}
           src={DIWANIYA_ROOM_BG}
           alt="مجلس ديوانية الإمارة"
           decoding="async"
@@ -720,6 +803,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
               key={char.id}
               type="button"
               onClick={() => handleCharacterTap(char, linkedMember)}
+              {...characterPressHandlers(char, linkedMember)}
               aria-label={labelName}
               style={{
                 left: `${char.leftPct}%`,
@@ -727,7 +811,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                 top: `${char.feetYPct}%`,
                 transform: 'translateY(-100%)',
               }}
-              className="group absolute cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] rounded-xl"
+              className="chat-no-callout group absolute cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] rounded-xl"
             >
               {/* Name & status pill directly above character's head */}
               <div
@@ -1732,6 +1816,129 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             )}
           </div>
         </div>
+        </SheetPortal>
+      )}
+      {/* LONG-PRESS CHARACTER MENU (the app's own, never the browser's) */}
+      {charMenu && (() => {
+        const { slot, member, rect } = charMenu;
+        const isSelfSeat = !!member && member.uid === currentUid;
+        const close = () => setCharMenu(null);
+        const items: { key: string; label: string; icon: React.ReactNode; onSelect: () => void }[] = [];
+        const ic = (I: React.ElementType) => (
+          <I weight="duotone" color="#D4AF37" className="h-[22px] w-[22px]" />
+        );
+        items.push({
+          key: 'profile',
+          label: 'الملف',
+          icon: ic(UserCircle),
+          onSelect: () => {
+            close();
+            if (isSelfSeat) setShowProfileSheet(true);
+            else setSelectedSeat({ slot, member });
+          },
+        });
+        if (member && !isSelfSeat && !isGuest) {
+          items.push({
+            key: 'dm',
+            label: 'رسالة خاصة',
+            icon: ic(ChatCircleDots),
+            onSelect: () => {
+              close();
+              onStartPrivateChat(member);
+            },
+          });
+          items.push({
+            key: 'call',
+            label: 'اتصال',
+            icon: ic(Phone),
+            onSelect: () => {
+              close();
+              handleCallMember(member);
+            },
+          });
+        }
+        if (isAdmin) {
+          items.push({
+            key: 'manage',
+            label: 'إدارة العضو',
+            icon: ic(GearSix),
+            onSelect: () => {
+              close();
+              if (member) onOpenAdminPanel();
+              else setSelectedSeat({ slot, member: null });
+            },
+          });
+        }
+        const vh = window.visualViewport?.height ?? window.innerHeight;
+        const vw = window.visualViewport?.width ?? window.innerWidth;
+        const cardW = 240;
+        const cardH = 76 + items.length * 48;
+        const top = Math.min(Math.max(rect.top + rect.height * 0.3, 16), vh - cardH - 24);
+        const left = Math.min(Math.max(rect.left + rect.width / 2 - cardW / 2, 12), vw - cardW - 12);
+        return (
+          <SheetPortal>
+            <div
+              dir="rtl"
+              className="fixed inset-0 z-[70]"
+              onClick={close}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <div className="chat-fade-in absolute inset-0 bg-black/55 backdrop-blur-[3px]" />
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{ top, left, width: cardW }}
+                className="chat-pop-in absolute overflow-hidden rounded-[22px] border border-[#D4AF37]/30 bg-[#2B1D13]/[0.97] shadow-[0_14px_40px_rgba(0,0,0,0.6)] backdrop-blur-md"
+              >
+                <div className="flex items-center gap-2.5 border-b border-white/[0.06] px-3.5 py-3">
+                  <CharacterAvatar
+                    uid={member?.uid}
+                    avatarKey={member ? member.avatarKey : `char:${slot.id}`}
+                    name={member?.displayName || slot.name}
+                    offline={!member || member.presence !== 'online'}
+                    sizeClass="h-11 w-11 rounded-full"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate text-[15px] font-extrabold text-[#F3D98B]">
+                      {member?.displayName || slot.name}
+                    </p>
+                    <p className="truncate text-[12px] text-[#B9A590]">
+                      {member
+                        ? member.presence === 'online'
+                          ? 'موجود الحين'
+                          : getStatusMeta(member.statusLocation).label
+                        : 'المقعد فاضي'}
+                    </p>
+                  </div>
+                </div>
+                {items.map((it, i) => (
+                  <button
+                    key={it.key}
+                    type="button"
+                    onClick={it.onSelect}
+                    className={`flex h-12 w-full items-center justify-between gap-3 px-4 text-[15px] font-bold text-[#F7EFE4] active:bg-white/5 ${
+                      i > 0 ? 'border-t border-white/[0.06]' : ''
+                    }`}
+                  >
+                    <span>{it.label}</span>
+                    {it.icon}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </SheetPortal>
+        );
+      })()}
+
+      {roomToast && (
+        <SheetPortal>
+          <div
+            className="pointer-events-none fixed inset-x-0 z-[90] flex justify-center"
+            style={{ bottom: 'calc(env(safe-area-inset-bottom) + 96px)' }}
+          >
+            <span className="chat-pop-in rounded-full border border-[#D4AF37]/30 bg-[#2B1D13]/95 px-4 py-2 text-[14px] font-bold text-[#F7EFE4] shadow-[0_8px_24px_rgba(0,0,0,0.5)]">
+              {roomToast}
+            </span>
+          </div>
         </SheetPortal>
       )}
     </div>

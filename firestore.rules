@@ -182,7 +182,8 @@ service cloud.firestore {
       data.keys().hasOnly([
         'senderUid', 'senderName', 'senderAvatarKey', 'isGuest',
         'type', 'text', 'mediaId', 'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform',
-        'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'reactions', 'createdAt'
+        'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'reactions', 'readAt',
+        'editedAt', 'deleted', 'forwarded', 'createdAt'
       ]) &&
       isValidId(data.senderUid) &&
       isValidString(data.senderName, 1, 60) &&
@@ -201,6 +202,10 @@ service cloud.firestore {
       isValidString(data.replyToPreview, 0, 120) &&
       isValidReadBy(data.readBy, 25) &&
       (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 40)) &&
+      (!('readAt' in data) || (data.readAt is map && data.readAt.size() <= 40)) &&
+      (!('editedAt' in data) || data.editedAt is timestamp) &&
+      (!('deleted' in data) || data.deleted is bool) &&
+      (!('forwarded' in data) || data.forwarded is bool) &&
       data.createdAt is timestamp;
     }
 
@@ -228,7 +233,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'senderUid', 'senderName', 'type', 'text', 'mediaId',
         'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform', 'replyToId', 'replyToName',
-        'replyToPreview', 'readBy', 'reactions', 'createdAt'
+        'replyToPreview', 'readBy', 'reactions', 'readAt', 'editedAt', 'deleted', 'forwarded', 'createdAt'
       ]) &&
       isValidId(data.senderUid) &&
       isValidString(data.senderName, 1, 60) &&
@@ -245,6 +250,10 @@ service cloud.firestore {
       isValidString(data.replyToPreview, 0, 120) &&
       isValidReadBy(data.readBy, 2) &&
       (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 2)) &&
+      (!('readAt' in data) || (data.readAt is map && data.readAt.size() <= 2)) &&
+      (!('editedAt' in data) || data.editedAt is timestamp) &&
+      (!('deleted' in data) || data.deleted is bool) &&
+      (!('forwarded' in data) || data.forwarded is bool) &&
       data.createdAt is timestamp;
     }
 
@@ -254,7 +263,72 @@ service cloud.firestore {
       let before = oldData.get('reactions', {});
       return after.diff(before).affectedKeys().hasOnly([request.auth.uid]) &&
         (!(request.auth.uid in after) ||
-          after[request.auth.uid] in ['❤️', '😂', '👍', '😮', '😢', '🙏']);
+          (after[request.auth.uid] is string && after[request.auth.uid].size() >= 1 &&
+            after[request.auth.uid].size() <= 16));
+    }
+
+    // A reader may only stamp their own read time, with the server time.
+    function isValidReadAtChange(newData, oldData) {
+      let after = newData.get('readAt', {});
+      let changed = after.diff(oldData.get('readAt', {})).affectedKeys();
+      return changed.hasOnly([request.auth.uid]) &&
+        (changed.size() == 0 || after[request.auth.uid] == request.time);
+    }
+
+    // Read receipts and reactions: anyone who can read the message.
+    function isValidReaderUpdate(newData, oldData) {
+      return newData.diff(oldData).affectedKeys().hasOnly(['readBy', 'reactions', 'readAt']) &&
+        isValidReactionChange(newData, oldData) &&
+        isValidReadAtChange(newData, oldData);
+    }
+
+    // The sender may edit his own text message within 15 minutes.
+    function isValidSenderEdit(newData, oldData) {
+      return oldData.senderUid == request.auth.uid &&
+        oldData.type == 'text' &&
+        oldData.get('deleted', false) == false &&
+        request.time < oldData.createdAt + duration.value(15, 'm') &&
+        newData.diff(oldData).affectedKeys().hasOnly(['text', 'editedAt']) &&
+        newData.text.size() >= 1 &&
+        newData.editedAt == request.time;
+    }
+
+    // Delete for everyone: the sender within 1 hour, or the admin at any time.
+    // The message stays as a tombstone with its content wiped.
+    function isValidDeleteForAll(newData, oldData) {
+      return (
+          isAdmin() ||
+          (oldData.senderUid == request.auth.uid &&
+            request.time < oldData.createdAt + duration.value(1, 'h'))
+        ) &&
+        newData.diff(oldData).affectedKeys().hasOnly([
+          'deleted', 'text', 'mediaId', 'fileName', 'waveform', 'voiceDurationSec',
+          'videoDurationSec', 'voiceMimeType', 'replyToId', 'replyToName', 'replyToPreview',
+          'reactions', 'editedAt'
+        ]) &&
+        newData.deleted == true &&
+        newData.text == '' &&
+        newData.mediaId == '';
+    }
+
+    function isValidChatPin(data) {
+      return data.keys().hasAll([
+        'messageId', 'messageSenderUid', 'senderName', 'preview', 'pinnedByUid', 'pinnedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'messageId', 'messageSenderUid', 'senderName', 'preview', 'pinnedByUid', 'pinnedAt'
+      ]) &&
+      isValidId(data.messageId) &&
+      isValidId(data.messageSenderUid) &&
+      isValidString(data.senderName, 1, 60) &&
+      isValidString(data.preview, 0, 160) &&
+      isValidId(data.pinnedByUid) &&
+      data.pinnedAt is timestamp;
+    }
+
+    function isThreadParticipant(threadId) {
+      return exists(/databases/$(database)/documents/privateThreads/$(threadId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/privateThreads/$(threadId)).data.participants;
     }
 
     function isValidTypingIndicator(data) {
@@ -501,8 +575,11 @@ service cloud.firestore {
         isValidGroupMessage(incoming()) &&
         incoming().senderUid == existing().senderUid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'reactions']) &&
-        isValidReactionChange(incoming(), existing());
+        (
+          isValidReaderUpdate(incoming(), existing()) ||
+          isValidSenderEdit(incoming(), existing()) ||
+          isValidDeleteForAll(incoming(), existing())
+        );
       allow delete: if isValidId(msgId) && (isAdmin() || (isVerifiedUser() && existing().senderUid == request.auth.uid));
     }
 
@@ -541,10 +618,34 @@ service cloud.firestore {
           request.auth.uid in get(/databases/$(database)/documents/privateThreads/$(threadId)).data.participants &&
           incoming().senderUid == existing().senderUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'reactions']) &&
-          isValidReactionChange(incoming(), existing());
+          (
+            isValidReaderUpdate(incoming(), existing()) ||
+            isValidSenderEdit(incoming(), existing()) ||
+            isValidDeleteForAll(incoming(), existing())
+          );
         allow delete: if isValidId(threadId) && isValidId(msgId) && (isAdmin() || existing().senderUid == request.auth.uid);
       }
+    }
+
+    // 8b. Pinned message per chat ('group' or a private thread id)
+    match /chatPins/{threadId} {
+      allow get: if isValidId(threadId) && isVerifiedUser() && (
+        (threadId == 'group' && (isApprovedMember() || isActiveGuest())) ||
+        (threadId != 'group' && isApprovedMember() && isThreadParticipant(threadId))
+      );
+      allow list: if false;
+      allow create, update: if isValidId(threadId) && isVerifiedUser() &&
+        isValidChatPin(incoming()) &&
+        incoming().pinnedByUid == request.auth.uid &&
+        incoming().pinnedAt == request.time && (
+          (threadId == 'group' && isAdmin()) ||
+          (threadId != 'group' && isApprovedMember() && isThreadParticipant(threadId) &&
+            (isAdmin() || incoming().messageSenderUid == request.auth.uid))
+        );
+      allow delete: if isValidId(threadId) && isVerifiedUser() && (
+        (threadId == 'group' && isAdmin()) ||
+        (threadId != 'group' && isApprovedMember() && isThreadParticipant(threadId))
+      );
     }
 
     // 9. Typing Indicators

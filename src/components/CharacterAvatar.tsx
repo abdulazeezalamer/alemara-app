@@ -183,6 +183,7 @@ export const CharacterAvatar: React.FC<CharacterAvatarProps> = ({
     >
       {resolvedSrc && !imgFailed ? (
         <img
+          draggable={false}
           src={resolvedSrc}
           alt={name}
           decoding="async"

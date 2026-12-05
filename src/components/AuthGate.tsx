@@ -359,7 +359,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     >
       <div className="mx-auto flex w-full max-w-lg items-center justify-between pt-safe">
         <div className="flex items-center gap-2.5">
-          <img src="/icon.svg" alt="الإمارة" className="h-9 w-9 rounded-xl" />
+          <img draggable={false} src="/icon.svg" alt="الإمارة" className="h-9 w-9 rounded-xl" />
           <span className="font-display text-lg font-extrabold text-[#F3D98B]">
             الإمارة
           </span>
@@ -464,6 +464,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       الدخول السريع بحساب Google الآن
                     </button>
                     <a
+                      draggable={false}
                       href={`https://console.firebase.google.com/project/${FIREBASE_CONFIG.projectId}/authentication/settings`}
                       target="_blank"
                       rel="noopener noreferrer"
