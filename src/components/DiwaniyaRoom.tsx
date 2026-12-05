@@ -53,9 +53,11 @@ import {
 } from '../utils/locationPrivacy';
 import { createSafeId, fetchMediaDataUrl } from '../utils/media';
 import { getPreloadedCharAspects } from '../utils/preloadAssets';
+import { buildMemberByCharacterId } from '../utils/seating';
 import { CharacterAvatar } from './CharacterAvatar';
 import { StatusPhosphorIcon, StickerPhosphorIcon } from './DiwaniyaIcons';
 import { PWAInstallButton } from './PWABanner';
+import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 
 const ROOM_ASPECT_RATIO = 1080 / 2341;
 const BUBBLE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -272,31 +274,10 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
     [members]
   );
 
-  const memberByCharacterId = useMemo(() => {
-    const map = new Map<CharacterId, Member>();
-    const claimedUids = new Set<string>();
-
-    for (const char of DIWANIYA_CHARACTERS) {
-      const targetKey = `char:${char.id}`;
-      const match = approvedMembers.find((m) => m.avatarKey === targetKey);
-      if (match) {
-        map.set(char.id, match);
-        claimedUids.add(match.uid);
-      }
-    }
-
-    if (!map.has('azeez')) {
-      const sadr = approvedMembers.find(
-        (m) => m.seatRole === 'sadr_admin' && !claimedUids.has(m.uid)
-      );
-      if (sadr) {
-        map.set('azeez', sadr);
-        claimedUids.add(sadr.uid);
-      }
-    }
-
-    return map;
-  }, [approvedMembers]);
+  const memberByCharacterId = useMemo(
+    () => buildMemberByCharacterId(approvedMembers),
+    [approvedMembers]
+  );
 
   const activeGuest = useMemo(() => {
     return guestSessions.find((g) => g.expiresAtMs > nowMs) || null;
@@ -1117,13 +1098,14 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
 
       {/* STATUS PICKER BOTTOM SHEET */}
       {showStatusPicker && !isGuest && currentMember && (
+        <SheetPortal>
         <div
           dir="rtl"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setShowStatusPicker(false)}
         >
           <div
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-5 shadow-2xl space-y-4"
+            className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-5 shadow-2xl space-y-4 ${SHEET_PANEL}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto h-1.5 w-10 rounded-full bg-[#D4AF37]/30 sm:hidden" />
@@ -1224,17 +1206,19 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             </div>
           </div>
         </div>
+        </SheetPortal>
       )}
 
       {/* QUICK CONTACTS SHEET (Phone Button) */}
       {showContactsSheet && (
+        <SheetPortal>
         <div
           dir="rtl"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setShowContactsSheet(false)}
         >
           <div
-            className="max-h-[85dvh] w-full sm:max-w-md overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-5 shadow-2xl space-y-4"
+            className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-5 shadow-2xl space-y-4 ${SHEET_PANEL}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto h-1.5 w-10 rounded-full bg-[#D4AF37]/30 sm:hidden" />
@@ -1287,6 +1271,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <CharacterAvatar
+                          uid={m.uid}
                           avatarKey={m.avatarKey}
                           name={m.displayName}
                           offline={m.presence !== 'online'}
@@ -1317,17 +1302,19 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             </div>
           </div>
         </div>
+        </SheetPortal>
       )}
 
       {/* ALERTS & ACTIVITY SHEET (Bell Button) */}
       {showAlertsSheet && (
+        <SheetPortal>
         <div
           dir="rtl"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setShowAlertsSheet(false)}
         >
           <div
-            className="max-h-[85dvh] w-full sm:max-w-md overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-5 shadow-2xl space-y-4"
+            className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-5 shadow-2xl space-y-4 ${SHEET_PANEL}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto h-1.5 w-10 rounded-full bg-[#D4AF37]/30 sm:hidden" />
@@ -1405,17 +1392,19 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             </div>
           </div>
         </div>
+        </SheetPortal>
       )}
 
       {/* MY ACCOUNT SHEET ("حسابي" — Status, Add to Home Screen, Admin Panel for Admin only, Logout) */}
       {showProfileSheet && (
+        <SheetPortal>
         <div
           dir="rtl"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setShowProfileSheet(false)}
         >
           <div
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6 shadow-2xl space-y-5"
+            className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6 shadow-2xl space-y-5 ${SHEET_PANEL}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto h-1.5 w-10 rounded-full bg-[#D4AF37]/30 sm:hidden" />
@@ -1423,6 +1412,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3.5">
                 <CharacterAvatar
+                  uid={currentMember?.uid}
                   avatarKey={currentMember?.avatarKey || 'svg:5'}
                   name={myDisplayName}
                   sizeClass="h-16 w-16"
@@ -1516,17 +1506,19 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             </div>
           </div>
         </div>
+        </SheetPortal>
       )}
 
       {/* OTHER CHARACTER DETAIL BOTTOM SHEET */}
       {selectedSeat && (
+        <SheetPortal>
         <div
           dir="rtl"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setSelectedSeat(null)}
         >
           <div
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6 shadow-2xl"
+            className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6 shadow-2xl ${SHEET_PANEL}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-[#D4AF37]/30 sm:hidden" />
@@ -1631,17 +1623,19 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             </div>
           </div>
         </div>
+        </SheetPortal>
       )}
 
       {/* GUEST DETAIL SHEET */}
       {selectedGuest && (
+        <SheetPortal>
         <div
           dir="rtl"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-4"
           onClick={() => setSelectedGuest(null)}
         >
           <div
-            className="w-full max-w-sm rounded-3xl border border-[#D4AF37]/30 bg-[#1E130C] p-6 text-center"
+            className={`w-full max-w-sm rounded-3xl border border-[#D4AF37]/30 bg-[#1E130C] p-6 text-center ${SHEET_PANEL}`}
             onClick={(e) => e.stopPropagation()}
           >
             <CharacterAvatar
@@ -1670,17 +1664,19 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             </button>
           </div>
         </div>
+        </SheetPortal>
       )}
 
       {/* GUEST INVITE LINK GENERATOR SHEET */}
       {showInviteModal && (
+        <SheetPortal>
         <div
           dir="rtl"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-4"
           onClick={() => setShowInviteModal(false)}
         >
           <div
-            className="w-full max-w-md rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6"
+            className={`w-full max-w-md rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6 ${SHEET_PANEL}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1736,6 +1732,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             )}
           </div>
         </div>
+        </SheetPortal>
       )}
     </div>
   );

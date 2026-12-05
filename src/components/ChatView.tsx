@@ -54,6 +54,7 @@ import {
   IllustratedSvgCharacter,
   getCharacterImageSrc,
 } from './CharacterAvatar';
+import { useAvatarResolver } from '../utils/seating';
 import { StatusPhosphorIcon, StickerPhosphorIcon } from './DiwaniyaIcons';
 
 interface ChatViewProps {
@@ -151,13 +152,17 @@ const buildWaveBars = (waveform: number[], seed: string): number[] => {
 
 const FaceCircle: React.FC<{
   avatarKey: string;
+  /** Resolve the picture from the member's seat (see utils/seating). */
+  uid?: string;
   name: string;
   size: number;
   offline?: boolean;
   className?: string;
   style?: React.CSSProperties;
   borderClass?: string;
-}> = ({ avatarKey, name, size, offline = false, className = '', style, borderClass }) => {
+}> = ({ avatarKey: avatarKeyProp, uid, name, size, offline = false, className = '', style, borderClass }) => {
+  const resolveAvatar = useAvatarResolver();
+  const avatarKey = uid ? resolveAvatar(uid, avatarKeyProp) : avatarKeyProp;
   const [customUrl, setCustomUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -1288,6 +1293,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {inPrivateThread && activePeer ? (
             <FaceCircle
+              uid={activePeer.uid}
               avatarKey={activePeer.avatarKey}
               name={activePeer.displayName}
               size={34}
@@ -1298,6 +1304,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {headerFaces.map((m, i) => (
                 <FaceCircle
                   key={m.uid}
+                  uid={m.uid}
                   avatarKey={m.avatarKey}
                   name={m.displayName}
                   size={34}
@@ -1372,6 +1379,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <div className="flex min-w-0 items-center gap-3">
                   <div className="relative">
                     <FaceCircle
+                      uid={peer.uid}
                       avatarKey={peer.avatarKey}
                       name={peer.displayName}
                       size={46}
@@ -1580,6 +1588,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {showAvatarCol &&
                       (showAvatar ? (
                         <FaceCircle
+                          uid={msg.senderUid}
                           avatarKey={senderAvatarKey}
                           name={msg.senderName}
                           size={30}

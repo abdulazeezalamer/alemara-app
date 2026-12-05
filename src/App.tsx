@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   collection,
@@ -51,6 +51,11 @@ import { GamesView } from './components/GamesView';
 import { JamiaView } from './components/JamiaView';
 import { OfflineIndicator } from './components/PWABanner';
 import { useDiwaniyaPreload } from './utils/preloadAssets';
+import {
+  AvatarResolverProvider,
+  buildMemberByCharacterId,
+  buildSeatByUid,
+} from './utils/seating';
 
 type NavTab = 'room' | 'chat' | 'events' | 'jamia' | 'games';
 
@@ -376,6 +381,27 @@ function DiwaniyaAppShell() {
     };
   }, [authReady, user, canEnterRoom, isAdmin, isApproved]);
 
+  const seatByUid = useMemo(() => buildSeatByUid(buildMemberByCharacterId(members)), [members]);
+
+  // One-time migration: legacy 'preset:*' avatar keys -> the character the member is
+  // seated on (e.g. the sadr_admin -> 'char:azeez'). A member migrates himself; the
+  // admin also migrates everyone else. Members who aren't seated keep the generic avatar.
+  const presetMigratedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!user || !currentMember || currentMember.approvalStatus !== 'approved') return;
+    members.forEach((m) => {
+      if (m.approvalStatus !== 'approved' || !m.avatarKey.startsWith('preset:')) return;
+      if (m.uid !== user.uid && !isAdmin) return;
+      const seat = seatByUid.get(m.uid);
+      if (!seat || presetMigratedRef.current.has(m.uid)) return;
+      presetMigratedRef.current.add(m.uid);
+      updateDoc(doc(db, 'members', m.uid), {
+        avatarKey: `char:${seat}`,
+        updatedAt: serverTimestamp(),
+      }).catch(() => presetMigratedRef.current.delete(m.uid));
+    });
+  }, [members, seatByUid, currentMember, user, isAdmin]);
+
   if (!authReady || (user && !profileLoaded)) {
     return (
       <div
@@ -455,9 +481,11 @@ function DiwaniyaAppShell() {
       ];
 
   const myDisplayName = currentMember?.displayName || currentGuest?.guestName || 'ضيف';
-  const myAvatarKey = currentMember?.avatarKey || 'svg:5';
+  const mySeat = currentMember ? seatByUid.get(currentMember.uid) : undefined;
+  const myAvatarKey = mySeat ? `char:${mySeat}` : currentMember?.avatarKey || 'svg:5';
 
   return (
+    <AvatarResolverProvider members={members}>
     <div dir="rtl" className="min-h-screen diwaniya-wood-surface flex flex-col">
       {activeTab === 'room' ? (
         <DiwaniyaRoom
@@ -581,6 +609,7 @@ function DiwaniyaAppShell() {
 
       <OfflineIndicator />
     </div>
+    </AvatarResolverProvider>
   );
 }
 

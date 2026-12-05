@@ -27,6 +27,7 @@ import {
   VALIDATION_LIMITS,
 } from '../types/diwaniya';
 import { CharacterAvatar } from './CharacterAvatar';
+import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 
 interface AdminPanelProps {
   currentUid: string;
@@ -152,13 +153,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   return (
+    <SheetPortal>
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[90dvh] w-full sm:max-w-2xl overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1B110A] p-5 sm:p-6 space-y-6 shadow-2xl"
+        className={`w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1B110A] p-5 sm:p-6 space-y-6 shadow-2xl ${SHEET_PANEL}`}
       >
         <div className="flex items-center justify-between border-b border-[#D4AF37]/20 pb-3">
           <h2 className="font-display text-xl font-extrabold text-[#F3D98B]">
@@ -189,6 +191,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 >
                   <div className="flex items-center gap-3">
                     <CharacterAvatar
+                      uid={m.uid}
                       avatarKey={m.avatarKey}
                       name={m.displayName}
                       sizeClass="h-11 w-11"
@@ -268,6 +271,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <CharacterAvatar
+                        uid={m.uid}
                         avatarKey={m.avatarKey}
                         name={m.displayName}
                         sizeClass="h-12 w-12"
@@ -349,5 +353,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </section>
       </div>
     </div>
+    </SheetPortal>
   );
 };

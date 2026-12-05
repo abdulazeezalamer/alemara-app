@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { DIWANIYA_CHARACTERS } from '../types/diwaniya';
 import { fetchMediaDataUrl } from '../utils/media';
+import { useAvatarResolver } from '../utils/seating';
 
 export const AVATAR_PRESET_OPTIONS = [
   ...DIWANIYA_CHARACTERS.map((c) => ({
@@ -14,15 +15,12 @@ const CHAR_IMAGE_BY_KEY: Record<string, string> = Object.fromEntries(
   DIWANIYA_CHARACTERS.map((c) => [`char:${c.id}`, c.imageSrc])
 );
 
-const LEGACY_PRESETS: Record<string, string> = {
-  'preset:sadr': CHAR_IMAGE_BY_KEY['char:azeez'],
-  'preset:modern': CHAR_IMAGE_BY_KEY['char:badr'],
-  'preset:tea': CHAR_IMAGE_BY_KEY['char:dhari'],
-};
+// Legacy 'preset:*' keys intentionally map to nothing: they must never show a
+// specific family member's face. They fall back to the generic illustrated avatar.
 
 /** Image URL for a built-in character / legacy preset key, if any. */
 export const getCharacterImageSrc = (avatarKey: string): string | undefined =>
-  CHAR_IMAGE_BY_KEY[avatarKey] || LEGACY_PRESETS[avatarKey];
+  CHAR_IMAGE_BY_KEY[avatarKey];
 
 interface SvgCharStyle {
   bg: string;
@@ -118,6 +116,8 @@ export const IllustratedSvgCharacter: React.FC<{ styleKey: string; label: string
 
 interface CharacterAvatarProps {
   avatarKey: string;
+  /** When given, the picture is resolved from the member's seat (see utils/seating). */
+  uid?: string;
   name: string;
   offline?: boolean;
   idleAnimate?: boolean;
@@ -127,7 +127,8 @@ interface CharacterAvatarProps {
 }
 
 export const CharacterAvatar: React.FC<CharacterAvatarProps> = ({
-  avatarKey,
+  avatarKey: avatarKeyProp,
+  uid,
   name,
   offline = false,
   idleAnimate = false,
@@ -135,6 +136,8 @@ export const CharacterAvatar: React.FC<CharacterAvatarProps> = ({
   sizeClass = 'h-14 w-14',
   ringClass = 'border-[#D4AF37]/50',
 }) => {
+  const resolveAvatar = useAvatarResolver();
+  const avatarKey = uid ? resolveAvatar(uid, avatarKeyProp) : avatarKeyProp;
   const [customUrl, setCustomUrl] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -158,7 +161,7 @@ export const CharacterAvatar: React.FC<CharacterAvatarProps> = ({
     };
   }, [avatarKey]);
 
-  const charUrl = CHAR_IMAGE_BY_KEY[avatarKey] || LEGACY_PRESETS[avatarKey];
+  const charUrl = CHAR_IMAGE_BY_KEY[avatarKey];
   const resolvedSrc = avatarKey.startsWith('media:') ? customUrl : charUrl;
   const isCharacterCutout = Boolean(charUrl);
 

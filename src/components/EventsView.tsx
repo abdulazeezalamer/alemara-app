@@ -30,6 +30,7 @@ import {
 import { formatDateTimeArabic, isTodayIso } from '../utils/arabicTime';
 import { createSafeId } from '../utils/media';
 import { CharacterAvatar } from './CharacterAvatar';
+import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 
 interface EventsViewProps {
   currentUid: string;
@@ -183,6 +184,7 @@ const EventCard: React.FC<{
                   className="flex items-center gap-1.5 rounded-xl bg-[#140C07] border border-[#D4AF37]/20 px-2 py-1"
                 >
                   <CharacterAvatar
+                    uid={r.uid}
                     avatarKey={r.avatarKey}
                     name={r.memberName}
                     sizeClass="h-6 w-6 rounded-lg"
@@ -323,14 +325,15 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
       {/* Create Event Sheet */}
       {showCreate && (
+        <SheetPortal>
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setShowCreate(false)}
         >
           <form
             onSubmit={handleCreate}
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6 space-y-4"
+            className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#D4AF37]/35 bg-[#1E130C] p-6 space-y-4 ${SHEET_PANEL}`}
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-[#F3D98B]">
@@ -413,6 +416,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             </button>
           </form>
         </div>
+        </SheetPortal>
       )}
     </div>
   );
