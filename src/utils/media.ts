@@ -90,6 +90,101 @@ export async function compressImageToDataUrl(
   }
 }
 
+/** HEIC/HEIF from an iPhone (by type or by name, since some browsers leave type empty). */
+export const isHeicFile = (file: File) =>
+  /image\/hei[cf]/i.test(file.type) || /\.(heic|heif)$/i.test(file.name || '');
+
+type Decoded = { source: CanvasImageSource; width: number; height: number; close: () => void };
+
+async function decodeImage(file: File): Promise<Decoded> {
+  // createImageBitmap honours the EXIF rotation and decodes off the main thread.
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' } as ImageBitmapOptions);
+      return { source: bmp, width: bmp.width, height: bmp.height, close: () => bmp.close() };
+    } catch {
+      // fall back to <img> (older Safari)
+    }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode'));
+      el.src = url;
+    });
+    return { source: img, width: img.naturalWidth, height: img.naturalHeight, close: () => {} };
+  } finally {
+    // The decoded <img> keeps its pixels after the URL goes.
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+}
+
+/**
+ * Every chat image goes out as WebP (or JPEG where WebP can't be made), at most
+ * 1600 px on its longest side and quality 0.82, so HEIC, huge PNGs and odd formats
+ * never reach other phones. If that is still over the stored-size limit, the quality
+ * and then the size step down until it fits.
+ */
+export async function prepareChatImage(
+  file: File,
+  opts: { maxDimension?: number; quality?: number; maxChars?: number } = {}
+): Promise<{ dataUrl: string; mimeType: 'image/webp' | 'image/jpeg'; width: number; height: number }> {
+  const maxDimension = opts.maxDimension ?? 1600;
+  const quality = opts.quality ?? 0.82;
+  const maxChars = opts.maxChars ?? VALIDATION_LIMITS.MEDIA_DATA_URL_MAX;
+
+  let decoded: Decoded;
+  try {
+    decoded = await decodeImage(file);
+  } catch {
+    throw new Error(
+      isHeicFile(file)
+        ? 'الصورة بصيغة HEIC وجهازك ما يقدر يفتحها. من إعدادات الكاميرا اختر «الأكثر توافقاً» أو أرسلها لقطة شاشة'
+        : 'ما قدرنا نفتح الصورة، يمكن صيغتها ما تنقرأ. جرّب صورة ثانية'
+    );
+  }
+  try {
+    if (!decoded.width || !decoded.height) throw new Error('ما قدرنا نقرأ مقاس الصورة');
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('جهازك ما قدر يجهّز الصورة');
+
+    let scale = Math.min(1, maxDimension / Math.max(decoded.width, decoded.height));
+    let webpOk: boolean | null = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const width = Math.max(1, Math.round(decoded.width * scale));
+      const height = Math.max(1, Math.round(decoded.height * scale));
+      canvas.width = width;
+      canvas.height = height;
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(decoded.source, 0, 0, width, height);
+
+      for (let q = quality; q >= 0.55 - 1e-9; q -= 0.09) {
+        if (webpOk !== false) {
+          const webp = canvas.toDataURL('image/webp', q);
+          webpOk = webp.startsWith('data:image/webp');
+          if (webpOk && webp.length <= maxChars) return { dataUrl: webp, mimeType: 'image/webp', width, height };
+        }
+        if (!webpOk) {
+          // JPEG has no transparency: put a white floor under see-through PNGs.
+          ctx.globalCompositeOperation = 'destination-over';
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.globalCompositeOperation = 'source-over';
+          const jpeg = canvas.toDataURL('image/jpeg', q);
+          if (jpeg.length <= maxChars) return { dataUrl: jpeg, mimeType: 'image/jpeg', width, height };
+        }
+      }
+      scale *= 0.8;
+    }
+    throw new Error('الصورة كبيرة حيل حتى بعد الضغط، جرّب صورة أصغر');
+  } finally {
+    decoded.close();
+  }
+}
+
 export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

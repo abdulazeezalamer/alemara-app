@@ -11,6 +11,7 @@ import {
   savedFcmToken,
   sendTestPushDebug,
 } from '../utils/push';
+import { IMAGE_FAIL_LABEL, imageFailureSummary } from '../utils/imageDiagnostics';
 
 type Line = { ok: boolean | null; label: string; detail?: string };
 
@@ -80,6 +81,18 @@ export const SystemCheck: React.FC<{ hasTokenOnAccount: boolean }> = ({ hasToken
       push({ ok: Boolean(PUSH_ENDPOINT_VALUE), label: 'VITE_PUSH_ENDPOINT', detail: PUSH_ENDPOINT_VALUE ? maskUrl(PUSH_ENDPOINT_VALUE) : 'مو موجود بالنسخة' });
       push({ ok: Boolean(TURN_ENDPOINT), label: 'VITE_TURN_ENDPOINT', detail: TURN_ENDPOINT ? maskUrl(TURN_ENDPOINT) : 'مو موجود بالنسخة' });
       push({ ok: VAPID_KEY_PRESENT, label: 'VITE_FIREBASE_VAPID_KEY', detail: VAPID_KEY_PRESENT ? 'موجود' : 'مو موجود بالنسخة' });
+
+      /* 1b) Chat images that failed to open this session */
+      const imgs = imageFailureSummary();
+      push({
+        ok: imgs.count === 0,
+        label: 'صور ما انفتحت بهالجلسة',
+        detail:
+          imgs.count === 0
+            ? 'ولا صورة'
+            : `${imgs.count} — ${[...imgs.byReason].map(([r, n]) => `${IMAGE_FAIL_LABEL[r]}: ${n}`).join('، ')}` +
+              ` · آخرها: ${imgs.recent.map((id) => mask(id, 18)).join('، ')}`,
+      });
 
       /* 2) TURN from the Worker */
       const servers = await getIceServers({ fresh: true });

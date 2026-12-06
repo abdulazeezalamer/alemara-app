@@ -15,6 +15,7 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  ArrowClockwise,
   ArrowRight,
   ArrowUUpLeft,
   Check,
@@ -35,6 +36,7 @@ import {
   FileText,
   FilmStrip,
   Image as ImageIcon,
+  ImageBroken,
   MapPin,
   Microphone,
   PaperPlaneRight,
@@ -68,7 +70,7 @@ import { useLockBodyScroll, useViewport } from '../utils/viewport';
 import { pauseVoice, playVoice, registerVoice, seekVoice, stopVoice, useVoiceView } from '../utils/mediaPlayback';
 import {
   blobToDataUrl,
-  compressImageToDataUrl,
+  prepareChatImage,
   createSafeId,
   fetchMediaDataUrl,
   fetchVoiceBlobUrl,
@@ -81,6 +83,12 @@ import { StarredEntry, lightHaptic, saveMediaToDevice, useLocalList } from '../u
 import { MediaViewer, MediaViewerItem } from './MediaViewer';
 import { MessageAction, MessageActionsOverlay } from './MessageActionsOverlay';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
+import {
+  type ImageFailReason,
+  classifyImageError,
+  clearImageFailure,
+  recordImageFailure,
+} from '../utils/imageDiagnostics';
 import { LocationBubble, isValidLatLng, nativeMapsUrl } from './LocationMessage';
 import type { PickedLocation } from './LocationPickerSheet';
 import { activeMentionQuery, mentionRank, mentionedUids, nameMatches, splitMentions } from '../utils/mentions';
@@ -208,25 +216,66 @@ const buildWaveBars = (waveform: number[], seed: string): number[] => {
 
 /* ---------- Image ---------- */
 
+const IMAGE_LOAD_TIMEOUT_MS = 20_000;
+
 const ChatImageBubble: React.FC<{ mediaId: string; onOpen: (src: string) => void }> = ({
   mediaId,
   onOpen,
 }) => {
   const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState<ImageFailReason | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
+    setSrc(null);
+    setFailed(null);
+    const fail = (reason: ImageFailReason, detail: string) => {
+      if (!active) return;
+      recordImageFailure(mediaId, reason, detail);
+      setFailed(reason);
+    };
+    const timer = window.setTimeout(() => fail('timeout', `no answer in ${IMAGE_LOAD_TIMEOUT_MS / 1000}s`), IMAGE_LOAD_TIMEOUT_MS);
     fetchMediaDataUrl(mediaId)
       .then((url) => {
-        if (active) setSrc(url);
+        window.clearTimeout(timer);
+        if (!active) return;
+        if (!url) fail('missing', 'media doc missing, deleted or not an image');
+        else if (!url.startsWith('data:image/')) fail('decode', `stored as ${url.slice(0, 30)}`);
+        else setSrc(url);
       })
-      .catch(() => {
-        if (active) setSrc(null);
+      .catch((err) => {
+        window.clearTimeout(timer);
+        const { reason, detail } = classifyImageError(err);
+        fail(reason, detail);
       });
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [mediaId]);
+  }, [mediaId, attempt]);
+
+  if (failed) {
+    return (
+      <div className="flex h-[150px] w-[220px] max-w-full flex-col items-center justify-center gap-1.5 rounded-[13px] border border-[#D4AF37]/20 bg-black/25 px-3 text-center">
+        <ImageBroken weight="duotone" color={GOLD} className="h-8 w-8 opacity-80" />
+        <p className="text-[13px] font-bold text-[#E8DAC6]">ما انفتحت الصورة</p>
+        {failed === 'missing' && <p className="text-[11px] text-[#8E7963]">يمكن انحذفت</p>}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setAttempt((n) => n + 1);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="mt-0.5 flex h-9 items-center gap-1.5 rounded-full border border-[#D4AF37]/40 px-3.5 text-[12.5px] font-extrabold text-[#F3D98B] active:scale-95"
+        >
+          <ArrowClockwise weight="bold" className="h-3.5 w-3.5" />
+          حاول مرة ثانية
+        </button>
+      </div>
+    );
+  }
 
   if (!src) {
     return <div className="h-40 w-[220px] max-w-full animate-pulse rounded-[13px] bg-black/25" />;
@@ -244,6 +293,12 @@ const ChatImageBubble: React.FC<{ mediaId: string; onOpen: (src: string) => void
         alt="صورة"
         decoding="async"
         referrerPolicy="no-referrer"
+        onLoad={() => attempt > 0 && clearImageFailure(mediaId)}
+        onError={() => {
+          // The data is there but this phone can't draw it (e.g. an old HEIC upload).
+          recordImageFailure(mediaId, 'decode', src.slice(0, 30));
+          setFailed('decode');
+        }}
         className="block max-h-[300px] w-[220px] max-w-full object-cover"
       />
     </button>
@@ -1000,7 +1055,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setSending(true);
     setErrorNote('');
     try {
-      const { dataUrl, mimeType } = await compressImageToDataUrl(file, 900, 0.78);
+      // Always WebP/JPEG, ≤1600 px, q 0.82 (HEIC and big PNGs never go out as-is).
+      const { dataUrl, mimeType } = await prepareChatImage(file);
       const mediaId = await uploadMediaAsset({
         ownerUid: currentUid,
         kind: 'chat_image',
@@ -1015,7 +1071,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
         waveform: [],
       });
     } catch (err) {
-      setErrorNote(err instanceof Error ? err.message : 'ما قدرنا نرسل الصورة');
+      const msg = err instanceof Error ? err.message : '';
+      console.warn('[chat-image] ما انرسلت الصورة', { name: file.name, type: file.type, size: file.size, err: msg });
+      // Our own messages are Arabic; Firestore's JSON errors get a plain one.
+      setErrorNote(
+        msg && !msg.startsWith('{') && /[\u0600-\u06FF]/.test(msg)
+          ? msg
+          : /permission|insufficient/i.test(msg)
+            ? 'ما عندك صلاحية ترسل صور هنا'
+            : 'ما قدرنا نرسل الصورة، تأكد من النت وجرّب مرة ثانية'
+      );
     } finally {
       setSending(false);
       e.target.value = '';
