@@ -132,6 +132,30 @@ function promote(db: Firestore, qid: string, startedAt: unknown = serverTimestam
   return b.commit();
 }
 
+/* Sticker helpers */
+const pack = (owner: string, type: string, visibility: string, extra: Record<string, unknown> = {}) => ({
+  name: 'حزمتي', iconRef: 'emoji:🔥', type, ownerUid: owner, visibility, order: 1,
+  createdAt: serverTimestamp(), updatedAt: serverTimestamp(), ...extra,
+});
+const sticker = (packId: string, by: string, owner: string, shared: boolean, extra: Record<string, unknown> = {}) => ({
+  packId, mediaRef: 'stm1', animated: false, createdBy: by, ownerUid: owner, shared, order: 1,
+  createdAt: serverTimestamp(), ...extra,
+});
+async function seedStickers() {
+  await env.withSecurityRulesDisabled(async (c) => {
+    const db = c.firestore();
+    const now = Timestamp.now();
+    const p = (owner: string, type: string, visibility: string) => ({ name: 'حزمة', iconRef: '', type, ownerUid: owner, visibility, order: 1, createdAt: now, updatedAt: now });
+    await setDoc(doc(db, 'stickerPacks/off1'), p('boss', 'official', 'shared'));
+    await setDoc(doc(db, 'stickerPacks/alice_private'), p('alice', 'personal', 'private'));
+    await setDoc(doc(db, 'stickerPacks/alice_shared'), p('alice', 'community', 'shared'));
+    const s = (packId: string, owner: string, shared: boolean) => ({ packId, mediaRef: 'stm1', animated: false, createdBy: owner, ownerUid: owner, shared, order: 1, createdAt: now });
+    await setDoc(doc(db, 'stickers/st_alice'), s('alice_shared', 'alice', true));
+    await setDoc(doc(db, 'stickers/st_private'), s('alice_private', 'alice', false));
+    await setDoc(doc(db, 'stickers/st_off'), s('off1', 'boss', true));
+  });
+}
+
 const DIRTY: Record<number, () => Promise<void>> = {
   1: async () => {
     await t('#1 control: newcomer asks to join (pending)', assertSucceeds(setDoc(doc(NEW, 'members/newbie'), member('newbie', 'pending'))));
@@ -293,6 +317,35 @@ const DIRTY: Record<number, () => Promise<void>> = {
     await t('#23 control: alice deletes her own', assertSucceeds(deleteDoc(doc(A, 'radioQueue/q_alice'))));
     await seedRadio({ playing: true });
     await t("#23 control: admin deletes alice's", assertSucceeds(deleteDoc(doc(BOSS, 'radioQueue/q_alice'))));
+  },
+  24: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    await t('#24 control: admin makes an official pack', assertSucceeds(setDoc(doc(BOSS, 'stickerPacks/off_ok'), pack('boss', 'official', 'shared'))));
+    await t('#24 attack: member makes an official pack', assertFails(setDoc(doc(A, 'stickerPacks/off_fake'), pack('alice', 'official', 'shared'))));
+    await seedStickers();
+    await t('#24 attack: member adds to an official pack', assertFails(setDoc(doc(A, 'stickers/st_off_x'), sticker('off1', 'alice', 'boss', true))));
+    await t('#24 control: admin adds to it', assertSucceeds(setDoc(doc(BOSS, 'stickers/st_off_ok'), sticker('off1', 'boss', 'boss', true))));
+  },
+  25: async () => {
+    await seedStickers();
+    await t('#25 control: owner reads his private pack', assertSucceeds(getDoc(doc(A, 'stickerPacks/alice_private'))));
+    await t("#25 attack: bob reads alice's private pack", assertFails(getDoc(doc(B, 'stickerPacks/alice_private'))));
+    await t("#25 attack: bob reads a private sticker", assertFails(getDoc(doc(B, 'stickers/st_private'))));
+    await t('#25 control: bob reads a shared pack', assertSucceeds(getDoc(doc(B, 'stickerPacks/alice_shared'))));
+  },
+  26: async () => {
+    await seedStickers();
+    await t('#26 control: alice adds to her pack', assertSucceeds(setDoc(doc(A, 'stickers/st_ok26'), sticker('alice_shared', 'alice', 'alice', true))));
+    await t("#26 attack: bob adds to alice's pack", assertFails(setDoc(doc(B, 'stickers/st_intruder'), sticker('alice_shared', 'bob', 'alice', true))));
+    await t('#26 attack: shared flag not matching the pack', assertFails(setDoc(doc(A, 'stickers/st_bad26'), sticker('alice_private', 'alice', 'alice', true))));
+  },
+  27: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    await seedStickers();
+    await t("#27 attack: bob deletes alice's sticker", assertFails(deleteDoc(doc(B, 'stickers/st_alice'))));
+    await t('#27 control: alice deletes hers', assertSucceeds(deleteDoc(doc(A, 'stickers/st_alice'))));
+    await seedStickers();
+    await t("#27 control: admin removes a member's shared sticker", assertSucceeds(deleteDoc(doc(BOSS, 'stickers/st_alice'))));
   },
 };
 
@@ -469,6 +522,51 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('radio chunk #24 denied', assertFails(setDoc(doc(A, 'media/rmbig/voiceChunks/24'), chunk(24))));
   await t('chunk past chunkCount denied', assertFails(setDoc(doc(A, 'media/rm1/voiceChunks/3'), chunk(3))));
   await t('chunk inside chunkCount ok', assertSucceeds(setDoc(doc(A, 'media/rm1/voiceChunks/2'), chunk(2))));
+}
+
+// stickers
+{
+  const BOSS = env.authenticatedContext('boss', tok).firestore();
+  await seedStickers();
+  await t('packs: shared list', assertSucceeds(getDocs(query(collection(B, 'stickerPacks'), where('visibility', '==', 'shared'), limit(100)))));
+  await t('packs: my own list', assertSucceeds(getDocs(query(collection(A, 'stickerPacks'), where('ownerUid', '==', 'alice'), limit(100)))));
+  await t('packs: list everything denied', assertFails(getDocs(query(collection(B, 'stickerPacks'), limit(100)))));
+  await t('packs: guest denied', assertFails(getDocs(query(collection(G, 'stickerPacks'), where('visibility', '==', 'shared'), limit(100)))));
+  await t('stickers: shared in a pack', assertSucceeds(getDocs(query(collection(B, 'stickers'), where('packId', '==', 'alice_shared'), where('shared', '==', true), limit(200)))));
+  await t('stickers: my private pack', assertSucceeds(getDocs(query(collection(A, 'stickers'), where('packId', '==', 'alice_private'), where('ownerUid', '==', 'alice'), limit(200)))));
+  await t("stickers: someone's private pack denied", assertFails(getDocs(query(collection(B, 'stickers'), where('packId', '==', 'alice_private'), limit(200)))));
+  await t('pack: name 31 denied', assertFails(setDoc(doc(A, 'stickerPacks/p31'), pack('alice', 'personal', 'private', { name: 'x'.repeat(31) }))));
+  await t('pack: personal but shared denied', assertFails(setDoc(doc(A, 'stickerPacks/pmix'), pack('alice', 'personal', 'shared'))));
+  await t('pack: for someone else denied', assertFails(setDoc(doc(A, 'stickerPacks/pother'), pack('bob', 'personal', 'private'))));
+  await t('pack: pending denied', assertFails(setDoc(doc(P, 'stickerPacks/ppend'), pack('pend', 'personal', 'private'))));
+  await t('pack: owner renames + shares it', assertSucceeds(updateDoc(doc(A, 'stickerPacks/alice_private'), { name: 'جديدة', type: 'community', visibility: 'shared', updatedAt: serverTimestamp() })));
+  await t("pack: bob renames alice's denied", assertFails(updateDoc(doc(B, 'stickerPacks/alice_shared'), { name: 'هههه', updatedAt: serverTimestamp() })));
+  await t('pack: member turns his pack official denied', assertFails(updateDoc(doc(A, 'stickerPacks/alice_shared'), { type: 'official', updatedAt: serverTimestamp() })));
+  await t("pack: admin deletes a member's shared pack", assertSucceeds(deleteDoc(doc(BOSS, 'stickerPacks/alice_shared'))));
+  await seedStickers();
+  await t("pack: bob deletes alice's denied", assertFails(deleteDoc(doc(B, 'stickerPacks/alice_shared'))));
+  await t('sticker: animated with thumb + edit source', assertSucceeds(setDoc(doc(A, 'stickers/st_anim'), sticker('alice_shared', 'alice', 'alice', true, { animated: true, thumbRef: 'stt1', durationMs: 3000, editSourceRef: 'src1', editSettings: '{"crop":"circle"}' }))));
+  await t('sticker: 11 s denied', assertFails(setDoc(doc(A, 'stickers/st_long'), sticker('alice_shared', 'alice', 'alice', true, { animated: true, durationMs: 11000 }))));
+  await t('sticker: settings 4001 denied', assertFails(setDoc(doc(A, 'stickers/st_set'), sticker('alice_shared', 'alice', 'alice', true, { editSettings: 'x'.repeat(4001) }))));
+  await t('sticker: extra field denied', assertFails(setDoc(doc(A, 'stickers/st_x'), sticker('alice_shared', 'alice', 'alice', true, { nsfw: false }))));
+  await t('sticker: forged createdBy denied', assertFails(setDoc(doc(A, 'stickers/st_y'), sticker('alice_shared', 'bob', 'alice', true))));
+  await t('sticker: reorder', assertSucceeds(updateDoc(doc(A, 'stickers/st_alice'), { order: 5, updatedAt: serverTimestamp() })));
+  await t('sticker: move to my private pack', assertSucceeds(updateDoc(doc(A, 'stickers/st_alice'), { packId: 'alice_private', shared: false, updatedAt: serverTimestamp() })));
+  await t("sticker: move into bob's pack denied", assertFails(updateDoc(doc(A, 'stickers/st_private'), { packId: 'off1', ownerUid: 'boss', shared: true, updatedAt: serverTimestamp() })));
+  await t('sticker: pack goes shared, stickers follow (batch)', assertSucceeds((async () => {
+    const b = writeBatch(A);
+    b.update(doc(A, 'stickerPacks/alice_private'), { type: 'community', visibility: 'shared', updatedAt: serverTimestamp() });
+    b.update(doc(A, 'stickers/st_private'), { shared: true, updatedAt: serverTimestamp() });
+    b.update(doc(A, 'stickers/st_alice'), { shared: true, updatedAt: serverTimestamp() });
+    await b.commit();
+  })()));
+  await t('sticker media kind', assertSucceeds(setDoc(doc(A, 'media/stmA'), { ownerUid: 'alice', kind: 'sticker', mimeType: 'image/webp', dataUrl: 'chunked', chunkCount: 2, createdAt: serverTimestamp() })));
+  // prefs
+  await t('prefs: own', assertSucceeds(setDoc(doc(A, 'users/alice/prefs/stickers'), { recent: ['sticker:coffee'], favorites: [], tabOrder: ['recent', 'fav'], updatedAt: serverTimestamp() })));
+  await t('prefs: read own', assertSucceeds(getDoc(doc(A, 'users/alice/prefs/stickers'))));
+  await t("prefs: bob reads alice's denied", assertFails(getDoc(doc(B, 'users/alice/prefs/stickers'))));
+  await t('prefs: 31 recent denied', assertFails(setDoc(doc(A, 'users/alice/prefs/stickers'), { recent: Array.from({ length: 31 }, (_, i) => `k${i}`), updatedAt: serverTimestamp() })));
+  await t('prefs: other doc denied', assertFails(setDoc(doc(A, 'users/alice/prefs/other'), { updatedAt: serverTimestamp() })));
 }
 
 console.log(`\n${n - bad}/${n} passed`);

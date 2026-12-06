@@ -430,7 +430,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'createdAt']) &&
         data.keys().hasOnly(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'chunkCount', 'createdAt']) &&
         isValidId(data.ownerUid) &&
-        data.kind in ['avatar', 'portrait', 'chat_image', 'chat_voice', 'chat_video', 'chat_file', 'radio_audio'] &&
+        data.kind in ['avatar', 'portrait', 'chat_image', 'chat_voice', 'chat_video', 'chat_file', 'radio_audio', 'sticker', 'sticker_src'] &&
         isValidString(data.mimeType, 3, 64) &&
         isValidString(data.dataUrl, 6, 450000) &&
         // A radio clip (≤ 10 MB) may take 24 chunks; everything else keeps 20.
@@ -572,6 +572,103 @@ service cloud.firestore {
         (isApprovedMember() && isValidUserLocation(incoming(), uid) && isFreshLocationWrite(false))
       );
       allow delete: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+    }
+
+    // 2d. الملصقات: packs (official by the admin, the members' own: private or shared with
+    // the family) and their stickers (the image itself lives in media/chunks).
+    function stickerPackPath(packId) {
+      return /databases/$(database)/documents/stickerPacks/$(packId);
+    }
+    function isValidStickerPack(d) {
+      return d.keys().hasAll(['name', 'iconRef', 'type', 'ownerUid', 'visibility', 'order', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['name', 'iconRef', 'type', 'ownerUid', 'visibility', 'order', 'createdAt', 'updatedAt']) &&
+        isValidString(d.name, 1, 30) &&
+        isValidString(d.iconRef, 0, 300) &&
+        d.type in ['official', 'community', 'personal'] &&
+        isValidId(d.ownerUid) &&
+        d.visibility in ['private', 'shared'] &&
+        // official packs are shared; a member's pack is community when shared, personal when private.
+        (d.type == 'official' ? d.visibility == 'shared'
+          : (d.visibility == 'shared') == (d.type == 'community')) &&
+        d.order is number && d.order >= -1000000 && d.order <= 1000000000 &&
+        d.createdAt is timestamp &&
+        d.updatedAt == request.time;
+    }
+    // Who may put stickers in (and change) this pack: its owner; the admin for official ones.
+    function canWriteStickerPack(p) {
+      return p.type == 'official' ? isAdmin() : (p.ownerUid == request.auth.uid);
+    }
+    match /stickerPacks/{packId} {
+      allow get: if isValidId(packId) && isApprovedMember() &&
+        (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+      allow list: if isApprovedMember() && request.query.limit <= 100 &&
+        (resource.data.visibility == 'shared' || resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(packId) && isApprovedMember() && isValidStickerPack(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (incoming().type != 'official' || isAdmin());
+      allow update: if isValidId(packId) && isApprovedMember() && isValidStickerPack(incoming()) &&
+        canWriteStickerPack(existing()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        (incoming().type == 'official') == (existing().type == 'official');
+      allow delete: if isValidId(packId) && isApprovedMember() &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+    function isValidSticker(d) {
+      return d.keys().hasAll(['packId', 'mediaRef', 'animated', 'createdBy', 'ownerUid', 'shared', 'order', 'createdAt']) &&
+        d.keys().hasOnly(['packId', 'mediaRef', 'thumbRef', 'animated', 'durationMs', 'createdBy', 'ownerUid', 'shared',
+          'order', 'editSourceRef', 'editSettings', 'createdAt', 'updatedAt']) &&
+        isValidId(d.packId) &&
+        isValidId(d.mediaRef) &&
+        (!('thumbRef' in d) || d.thumbRef == '' || isValidId(d.thumbRef)) &&
+        d.animated is bool &&
+        (!('durationMs' in d) || (d.durationMs is int && d.durationMs >= 0 && d.durationMs <= 10000)) &&
+        isValidId(d.createdBy) &&
+        isValidId(d.ownerUid) &&
+        d.shared is bool &&
+        d.order is number && d.order >= -1000000 && d.order <= 1000000000 &&
+        (!('editSourceRef' in d) || d.editSourceRef == '' || isValidId(d.editSourceRef)) &&
+        (!('editSettings' in d) || isValidString(d.editSettings, 0, 4000)) &&
+        d.createdAt is timestamp &&
+        (!('updatedAt' in d) || d.updatedAt == request.time);
+    }
+    // A sticker carries its pack's owner and sharing, so a list query can be checked.
+    function matchesItsPack(d) {
+      return exists(stickerPackPath(d.packId)) &&
+        getAfter(stickerPackPath(d.packId)).data.ownerUid == d.ownerUid &&
+        (getAfter(stickerPackPath(d.packId)).data.visibility == 'shared') == d.shared &&
+        canWriteStickerPack(getAfter(stickerPackPath(d.packId)).data);
+    }
+    match /stickers/{stickerId} {
+      allow get: if isValidId(stickerId) && isApprovedMember() &&
+        (existing().shared == true || existing().ownerUid == request.auth.uid);
+      allow list: if isApprovedMember() && request.query.limit <= 200 &&
+        (resource.data.shared == true || resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(stickerId) && isApprovedMember() && isValidSticker(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        matchesItsPack(incoming());
+      // Reorder, move to another of his packs, re-edit, or follow the pack's sharing.
+      allow update: if isValidId(stickerId) && isApprovedMember() && isValidSticker(incoming()) &&
+        (existing().createdBy == request.auth.uid || existing().ownerUid == request.auth.uid || isAdmin()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        matchesItsPack(incoming());
+      allow delete: if isValidId(stickerId) && isApprovedMember() &&
+        (existing().createdBy == request.auth.uid || existing().ownerUid == request.auth.uid || isAdmin());
+    }
+    // Each member's recent stickers, favourites and tab order (only his own).
+    match /users/{uid}/prefs/{prefId} {
+      allow get: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid && prefId == 'stickers';
+      allow list: if false;
+      allow create, update: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid && prefId == 'stickers' &&
+        incoming().keys().hasOnly(['recent', 'favorites', 'tabOrder', 'updatedAt']) &&
+        (!('recent' in incoming()) || (incoming().recent is list && incoming().recent.size() <= 30)) &&
+        (!('favorites' in incoming()) || (incoming().favorites is list && incoming().favorites.size() <= 200)) &&
+        (!('tabOrder' in incoming()) || (incoming().tabOrder is list && incoming().tabOrder.size() <= 60)) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && request.auth.uid == uid;
     }
 
     // 2c. Chat read markers (unread counts): each member sees and writes only his own.

@@ -365,7 +365,7 @@ export async function fetchVoiceBlobUrl(
  */
 export async function uploadChunkedBlobAsset(params: {
   ownerUid: string;
-  kind: 'chat_video' | 'chat_image' | 'radio_audio';
+  kind: 'chat_video' | 'chat_image' | 'radio_audio' | 'sticker' | 'sticker_src';
   mimeType: string;
   blob: Blob;
   onProgress?: (fraction: number) => void;

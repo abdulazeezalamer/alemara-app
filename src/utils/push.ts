@@ -335,7 +335,7 @@ export function pushBodyFor(type: string, text: string): string {
     case 'video':
       return '🎬 مقطع';
     case 'sticker':
-      return 'ملصق';
+      return 'أرسل ملصق 🎨';
     case 'file':
       return '📎 ملف';
     case 'location':

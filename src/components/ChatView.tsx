@@ -109,6 +109,8 @@ export interface OpenLocationRequest {
   peer: Member | null;
 }
 import { StatusPhosphorIcon, StickerPhosphorIcon } from './DiwaniyaIcons';
+import { StickerView } from '../stickers/StickerView';
+import { STICKER_CHAT_PX } from '../stickers/stickerKeys';
 
 interface ChatViewProps {
   currentUid: string;
@@ -330,55 +332,9 @@ const ChatVideoBubble: React.FC<{ durationSec: number; onOpen: () => void }> = (
   </button>
 );
 
-/* ---------- Custom stickers (made from a chat image / video) ---------- */
-
-const MediaSticker: React.FC<{ value: string; size: number }> = ({ value, size }) => {
-  const isVideo = value.startsWith('video:');
-  const mediaId = value.slice(value.indexOf(':') + 1);
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    fetchMediaDataUrl(mediaId)
-      .then((url) => active && setSrc(url))
-      .catch(() => active && setSrc(null));
-    return () => {
-      active = false;
-    };
-  }, [mediaId]);
-  if (!src) {
-    return <div style={{ width: size, height: size }} className="animate-pulse rounded-2xl bg-white/5" />;
-  }
-  return isVideo ? (
-    <video
-      src={src}
-      autoPlay
-      loop
-      muted
-      playsInline
-      style={{ width: size, height: size }}
-      className="pointer-events-none rounded-2xl object-cover"
-    />
-  ) : (
-    <img
-      draggable={false}
-      src={src}
-      alt="ملصق"
-      style={{ width: size, height: size }}
-      className="rounded-2xl object-contain"
-    />
-  );
-};
+/* ---------- Stickers: drawn by src/stickers/StickerView (built-in, old local, cloud) ---------- */
 
 const isMediaSticker = (v: string) => v.startsWith('media:') || v.startsWith('video:');
-
-const StickerView: React.FC<{ value: string; size: number }> = ({ value, size }) =>
-  isMediaSticker(value) ? (
-    <MediaSticker value={value} size={size} />
-  ) : (
-    <span style={{ width: size, height: size }} className="block">
-      <StickerPhosphorIcon value={value} color={GOLD} className="h-full w-full" />
-    </span>
-  );
 
 /* ---------- Voice ---------- */
 
@@ -2333,12 +2289,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           </div>
                         )}
                         <div
-                          style={{
-                            filter:
-                              'drop-shadow(0 0 1px rgba(255,255,255,0.95)) drop-shadow(0 0 1px rgba(255,255,255,0.95)) drop-shadow(0 0 8px rgba(255,255,255,0.22))',
-                          }}
+                          style={
+                            msg.text.startsWith('stk:')
+                              ? { filter: 'drop-shadow(0 2px 6px rgba(0,0,0,0.35))' }
+                              : {
+                                  filter:
+                                    'drop-shadow(0 0 1px rgba(255,255,255,0.95)) drop-shadow(0 0 1px rgba(255,255,255,0.95)) drop-shadow(0 0 8px rgba(255,255,255,0.22))',
+                                }
+                          }
                         >
-                          <StickerView value={msg.text} size={120} />
+                          <StickerView value={msg.text} size={STICKER_CHAT_PX} />
                         </div>
                         <span className="rounded-full bg-black/35 px-2 py-1">{timeRow}</span>
                         {reactionPill}

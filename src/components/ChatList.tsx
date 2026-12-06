@@ -46,7 +46,7 @@ export function messagePreview(m: Pick<ChatMessage, 'type' | 'text' | 'fileName'
     case 'video':
       return '🎬 مقطع';
     case 'sticker':
-      return 'ملصق';
+      return '🎨 ملصق';
     case 'file':
       return `📎 ${m.fileName || 'ملف'}`;
     case 'location':

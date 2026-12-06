@@ -62,6 +62,7 @@ import { buildMemberByCharacterId } from '../utils/seating';
 import { lightHaptic } from '../utils/chatLocal';
 import { CharacterAvatar } from './CharacterAvatar';
 import { StatusPhosphorIcon, StickerPhosphorIcon } from './DiwaniyaIcons';
+import { StickerView } from '../stickers/StickerView';
 import { PWAInstallButton } from './PWABanner';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 import { useCalls } from '../calls/CallProvider';
@@ -736,11 +737,15 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
       case 'sticker':
         return (
           <span className="flex items-center justify-center py-0.5">
-            <StickerPhosphorIcon
-              value={msg.text}
-              color="#B6891B"
-              className="h-8 w-8"
-            />
+            {msg.text.startsWith('sticker:') ? (
+              <StickerPhosphorIcon
+                value={msg.text}
+                color="#B6891B"
+                className="h-8 w-8"
+              />
+            ) : (
+              <StickerView value={msg.text} size={40} />
+            )}
           </span>
         );
       case 'text':
@@ -810,7 +815,11 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
       case 'sticker':
         return (
           <span className="inline-flex items-center gap-1 text-[#B9A590]">
-            <StickerPhosphorIcon value={msg.text} className="h-3.5 w-3.5" />
+            {msg.text.startsWith('sticker:') ? (
+              <StickerPhosphorIcon value={msg.text} className="h-3.5 w-3.5" />
+            ) : (
+              <span className="text-[12px] leading-none">🎨</span>
+            )}
             <span>ملصق</span>
           </span>
         );
