@@ -44,12 +44,14 @@ import {
   FamilyEvent,
   GUEST_SEAT_COORDS,
   GuestSession,
+  JamiaCollection,
   Member,
   STATUS_OPTIONS,
   getStatusMeta,
 } from '../types/diwaniya';
 import { DiwaniyaClock } from './DiwaniyaClock';
 import { DiwaniyaTV } from './DiwaniyaTV';
+import { FloorObjects } from './floor/FloorObjects';
 import { formatRelativeArabic, formatTimeArabic, isTodayIso } from '../utils/arabicTime';
 import { markManualStatus, useAreaName, useLocationSharing } from '../utils/LocationSharing';
 import { gatheringLabel } from '../utils/memberLocations';
@@ -85,6 +87,9 @@ interface DiwaniyaRoomProps {
   guestSessions: GuestSession[];
   groupMessages?: ChatMessage[];
   events: FamilyEvent[];
+  collections?: JamiaCollection[];
+  onOpenEvent?: (eventId: string | null) => void;
+  onNavigateJamia?: () => void;
   onStartPrivateChat: (targetMember: Member) => void;
   onOpenGroupChat: () => void;
   onNavigateEvents: () => void;
@@ -264,6 +269,9 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   guestSessions,
   groupMessages = [],
   events,
+  collections = [],
+  onOpenEvent,
+  onNavigateJamia,
   onStartPrivateChat,
   onOpenGroupChat,
   onNavigateEvents,
@@ -844,6 +852,21 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
         {/* Live wall clock (Baghdad time) and the TV, above the background, under everyone */}
         <DiwaniyaClock />
         <DiwaniyaTV members={members} visible={assetsReady} />
+
+        {/* The majlis floor: prayer times, next event, notices, the جمعية box… */}
+        <FloorObjects
+          currentUid={currentUid}
+          currentMember={currentMember}
+          isAdmin={isAdmin}
+          isGuest={isGuest}
+          members={members}
+          events={events}
+          collections={collections}
+          onOpenEvent={(id) => (onOpenEvent ? onOpenEvent(id) : onNavigateEvents())}
+          onCreateEvent={() => (onOpenEvent ? onOpenEvent(null) : onNavigateEvents())}
+          onNavigateJamia={() => onNavigateJamia?.()}
+          roomShiftPx={roomShiftPx}
+        />
 
         {/* 9 Family Member Characters in exact back-to-front order */}
         {DIWANIYA_CHARACTERS.map((char) => {

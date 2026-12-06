@@ -97,6 +97,8 @@ function DiwaniyaAppShell() {
   const [settings, setSettings] = useState<DiwaniyaSettings>(DEFAULT_SETTINGS);
   const [events, setEvents] = useState<FamilyEvent[]>([]);
   const [collections, setCollections] = useState<JamiaCollection[]>([]);
+  /** Open a given event (or the "new event" form, id null) in the المناسبات tab. */
+  const [eventFocus, setEventFocus] = useState<{ id: string | null; nonce: number } | null>(null);
   const [groupMessages, setGroupMessages] = useState<ChatMessage[]>([]);
 
   const [activeTab, setActiveTab] = useState<NavTab>('room');
@@ -675,6 +677,12 @@ function DiwaniyaAppShell() {
           guestSessions={guestSessions}
           groupMessages={groupMessages}
           events={events}
+          collections={collections}
+          onOpenEvent={(id) => {
+            setEventFocus({ id, nonce: Date.now() });
+            setActiveTab('events');
+          }}
+          onNavigateJamia={() => setActiveTab('jamia')}
           onStartPrivateChat={openPrivateChat}
           onOpenGroupChat={() => {
             setPrivateChatTarget(null);
@@ -756,6 +764,7 @@ function DiwaniyaAppShell() {
               currentMember={currentMember}
               isAdmin={isAdmin}
               events={events}
+              focus={eventFocus}
             />
           )}
 

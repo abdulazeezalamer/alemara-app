@@ -359,3 +359,58 @@ select {
 @media (prefers-reduced-motion: reduce) {
   .tv-noise, .tv-live-dot { animation: none; }
 }
+
+/* ---------- Diwaniya floor objects (wood, gold, ivory) ---------- */
+.floor-obj {
+  position: absolute;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.14s ease, filter 0.14s ease;
+  font-family: 'Tajawal', 'Cairo', sans-serif;
+}
+.floor-obj:active { transform: scale(0.95); filter: brightness(1.08); }
+/* Soft contact shadow on the floor, under every object */
+.floor-shadow {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  bottom: -9%;
+  height: 22%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(28, 12, 3, 0.55) 0%, rgba(28, 12, 3, 0.28) 45%, transparent 72%);
+  filter: blur(2px);
+  pointer-events: none;
+}
+.floor-wood {
+  background:
+    repeating-linear-gradient(92deg, rgba(255, 226, 170, 0.05) 0 2px, transparent 2px 11px),
+    repeating-linear-gradient(88deg, rgba(0, 0, 0, 0.06) 0 1px, transparent 1px 17px),
+    linear-gradient(180deg, #8a5527 0%, #6b3d19 48%, #522c10 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 222, 160, 0.4),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.35),
+    0 0 0 1px #2c170a,
+    0 3px 6px rgba(0, 0, 0, 0.35);
+}
+.floor-wood-dark {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 226, 170, 0.04) 0 2px, transparent 2px 9px),
+    linear-gradient(180deg, #5d3415 0%, #44240c 100%);
+}
+.floor-gold-edge {
+  border: 1.5px solid #c9a04a;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 236, 180, 0.25),
+    0 0 0 1px rgba(60, 34, 10, 0.8);
+}
+.floor-ivory {
+  background:
+    radial-gradient(ellipse at 30% 20%, rgba(255, 255, 255, 0.55), transparent 60%),
+    linear-gradient(170deg, #f8f0de 0%, #efe2c4 70%, #e6d3ab 100%);
+  color: #3b2412;
+}
+.floor-brass {
+  background: linear-gradient(180deg, #f3d98b 0%, #d4af37 45%, #a67c1f 100%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .floor-obj { transition: none; }
+}

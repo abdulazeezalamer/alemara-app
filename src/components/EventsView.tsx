@@ -39,6 +39,7 @@ interface EventsViewProps {
   currentMember: Member;
   isAdmin: boolean;
   events: FamilyEvent[];
+  focus?: { id: string | null; nonce: number } | null;
 }
 
 const RSVP_OPTIONS: RsvpResponse[] = ['حاضر', 'يمكن', 'ما اگدر'];
@@ -48,7 +49,8 @@ const EventCard: React.FC<{
   currentUid: string;
   currentMember: Member;
   isAdmin: boolean;
-}> = ({ ev, currentUid, currentMember, isAdmin }) => {
+  flash?: boolean;
+}> = ({ ev, currentUid, currentMember, isAdmin, flash = false }) => {
   const names = useMemberNames();
   const [rsvps, setRsvps] = useState<EventRsvp[]>([]);
   const [savingRsvp, setSavingRsvp] = useState(false);
@@ -101,7 +103,8 @@ const EventCard: React.FC<{
 
   return (
     <article
-      className={`rounded-3xl border p-5 shadow-lg transition-colors ${
+      id={`event-${ev.id}`}
+      className={`rounded-3xl border p-5 shadow-lg transition-colors ${flash ? 'ring-2 ring-[#D4AF37]' : ''} ${
         isToday
           ? 'border-[#D4AF37]/60 bg-gradient-to-b from-[#2E1A10] to-[#1E130C]'
           : 'border-[#D4AF37]/25 bg-[#1E130C]'
@@ -228,8 +231,27 @@ export const EventsView: React.FC<EventsViewProps> = ({
   currentMember,
   isAdmin,
   events,
+  focus = null,
 }) => {
   const [showCreate, setShowCreate] = useState(false);
+  // From the Diwaniya floor: open the "new event" form, or scroll to (and flash) an event.
+  const [flashId, setFlashId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focus) return;
+    if (!focus.id) {
+      setShowCreate(true);
+      return;
+    }
+    setFlashId(focus.id);
+    const t1 = window.setTimeout(() => {
+      document.getElementById(`event-${focus.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    const t2 = window.setTimeout(() => setFlashId(null), 2400);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [focus?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   const [title, setTitle] = useState('');
   const [dateTimeIso, setDateTimeIso] = useState('');
   const [place, setPlace] = useState('');
@@ -317,6 +339,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             currentUid={currentUid}
             currentMember={currentMember}
             isAdmin={isAdmin}
+            flash={flashId === ev.id}
           />
         ))}
       </div>
