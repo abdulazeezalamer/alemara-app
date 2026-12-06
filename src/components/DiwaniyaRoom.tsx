@@ -416,7 +416,9 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   useEffect(() => {
     if (latestMessageByUid.size === 0) return;
     const currentNow = Date.now();
-    setNowMs(currentNow);
+    // Only catch up when the clock is stale: setting it on every run (nowMs is a dependency)
+    // made this effect re-run itself without end while any message was on screen.
+    if (currentNow - nowMs > 1000) setNowMs(currentNow);
 
     let nextWakeMs = 30000;
     latestMessageByUid.forEach(({ sentAtMs }) => {

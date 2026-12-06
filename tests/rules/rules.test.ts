@@ -44,6 +44,7 @@ await env.withSecurityRulesDisabled(async (c) => {
   await setDoc(doc(db, 'members/carl'), m('carl', 'approved'));
   await setDoc(doc(db, 'members/boss'), m('boss', 'approved'));
   await setDoc(doc(db, 'admins/boss'), { uid: 'boss', createdAt: Timestamp.now() });
+  await setDoc(doc(db, 'prayerTimes/2026-12-06'), { date: '2026-12-06', fajr: '05:31', sunrise: '07:01', dhuhr: '12:02', asr: '14:36', maghrib: '16:58', isha: '18:20', source: 'athkarapp', fetchedAt: Timestamp.now() });
   await setDoc(doc(db, 'users/bob'), { uid: 'bob', locationMode: 'approx', updatedAt: Timestamp.now() });
   await setDoc(doc(db, 'guestSessions/guest'), { uid: 'guest', inviteId: 'inv1', guestName: 'ضيف', seatNumber: 1, presence: 'online', lastSeen: Timestamp.now(), updatedAt: Timestamp.now() });
   await setDoc(doc(db, 'memberPrivate/bob'), { uid: 'bob', email: 'bob@x.z', phone: '', updatedAt: Timestamp.now() });
@@ -164,6 +165,16 @@ const DIRTY: Record<number, () => Promise<void>> = {
     await t('#14 attack: admin sets a 61-char name', assertFails(updateDoc(doc(BOSS, 'members/carl'), { displayName: 'x'.repeat(61), updatedAt: serverTimestamp() })));
     await t('#14 attack: admin sets an empty name', assertFails(updateDoc(doc(BOSS, 'members/carl'), { displayName: '', updatedAt: serverTimestamp() })));
     await t('#14 attack: member sets an 81-char full name', assertFails(updateDoc(doc(C, 'members/carl'), { fullName: 'y'.repeat(81), updatedAt: serverTimestamp() })));
+  },
+  15: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    const day = { date: '2026-12-06', fajr: '05:31', sunrise: '07:01', dhuhr: '12:02', asr: '14:36', maghrib: '16:58', isha: '18:20' };
+    await t('#15 control: member reads today\'s prayer times', assertSucceeds(getDoc(doc(A, 'prayerTimes/2026-12-06'))));
+    await t('#15 attack: member writes prayer times', assertFails(setDoc(doc(A, 'prayerTimes/2026-12-07'), day)));
+    await t('#15 attack: admin writes prayer times', assertFails(setDoc(doc(BOSS, 'prayerTimes/2026-12-07'), day)));
+    await t('#15 attack: admin edits stored prayer times', assertFails(updateDoc(doc(BOSS, 'prayerTimes/2026-12-06'), { fajr: '04:00' })));
+    await t('#15 attack: guest reads prayer times', assertFails(getDoc(doc(G, 'prayerTimes/2026-12-06'))));
+    await t('#15 attack: pending member reads prayer times', assertFails(getDoc(doc(P, 'prayerTimes/2026-12-06'))));
   },
 };
 

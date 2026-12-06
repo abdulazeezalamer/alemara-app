@@ -3,6 +3,7 @@ import type { FamilyEvent, JamiaCollection, Member } from '../../types/diwaniya'
 import { DiwaniyaFloor } from './DiwaniyaFloor';
 import { DhikrLine } from './DhikrLine';
 import { WeatherWindow } from './WeatherWindow';
+import { PrayerBoard } from './PrayerBoard';
 
 export interface FloorObjectsProps {
   currentUid: string;
@@ -23,12 +24,13 @@ export interface FloorObjectsProps {
  * Everything on the majlis floor (and the weather at the window). Each object is its own
  * component, so any of them can later be swapped for a picture.
  */
-export const FloorObjects: React.FC<FloorObjectsProps> = ({ roomShiftPx }) => (
+export const FloorObjects: React.FC<FloorObjectsProps> = ({ roomShiftPx, isGuest }) => (
   <DiwaniyaFloor
     remeasureKey={roomShiftPx}
     render={(b, roomW) => (
       <>
         <WeatherWindow roomW={roomW} />
+        {b.prayer && <PrayerBoard box={b.prayer} canRead={!isGuest} />}
         {b.dhikr && <DhikrLine box={b.dhikr} />}
       </>
     )}

@@ -124,4 +124,12 @@ export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
     expected: 'PERMISSION_DENIED',
     rationale: 'displayName is 1–60 chars and fullName at most 80, even for the admin.',
   },
+  {
+    id: 15,
+    name: 'Forged Prayer Times',
+    targetPath: '/prayerTimes/2026-12-06',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    rationale: 'prayerTimes is written only by the Worker (service account); members and the admin may only read it.',
+  },
 ];

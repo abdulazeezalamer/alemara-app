@@ -111,10 +111,11 @@ export const WeatherWindow: React.FC<{ roomW: number }> = ({ roomW }) => {
 
   return (
     <>
-      {/* Centred on the window, just above its frame. */}
+      {/* On the window glass (lower half), as if read off the window; the top of the right
+          wall is where the stories strip sits. */}
       <div
         className="pointer-events-none absolute"
-        style={{ left: '89.85%', top: '19.7%', transform: 'translate(-50%, -50%)', fontSize: fs }}
+        style={{ left: '89.85%', top: '31%', transform: 'translate(-50%, -50%)', fontSize: fs }}
       >
         <button
           type="button"

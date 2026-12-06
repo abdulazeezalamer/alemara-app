@@ -127,26 +127,32 @@ function useFloorLayout(remeasureKey: unknown) {
   useLayoutEffect(() => {
     measure();
     // The room glides down (top transition 0.3 s) when the stories strip appears.
-    const t = window.setTimeout(measure, 380);
+    const t = window.setTimeout(() => window.requestAnimationFrame(measure), 380);
     return () => window.clearTimeout(t);
   }, [measure, remeasureKey]);
 
   useEffect(() => {
-    const onResize = () => measure();
+    // One measurement per frame at most (resizes come in bursts while the page loads).
+    let raf = 0;
+    const onResize = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
     window.addEventListener('resize', onResize);
     window.visualViewport?.addEventListener('resize', onResize);
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
-    if (ro) {
-      if (hostRef.current) ro.observe(hostRef.current);
-      ro.observe(document.documentElement);
-    }
+    const ro = typeof ResizeObserver !== 'undefined' && hostRef.current ? new ResizeObserver(onResize) : null;
+    if (ro && hostRef.current) ro.observe(hostRef.current);
     // The tab bar's height lands in --bottom-nav-h a moment after the first paint.
-    const t = window.setTimeout(measure, 600);
+    const t = window.setTimeout(onResize, 600);
     return () => {
       window.removeEventListener('resize', onResize);
       window.visualViewport?.removeEventListener('resize', onResize);
       ro?.disconnect();
       window.clearTimeout(t);
+      if (raf) window.cancelAnimationFrame(raf);
     };
   }, [measure]);
 
