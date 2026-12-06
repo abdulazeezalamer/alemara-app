@@ -30,6 +30,7 @@ import {
 import { CharacterAvatar } from './CharacterAvatar';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 import { NameEditSheet, SavedToast } from './NameEditSheet';
+import { AnnouncementEditor, useAnnouncement } from './floor/announcement';
 
 interface AdminPanelProps {
   currentUid: string;
@@ -50,6 +51,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [adminUids, setAdminUids] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<Member | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const announcement = useAnnouncement(true);
   useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 2200);
@@ -283,6 +285,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <span>{savingSettings ? 'جاري الحفظ...' : 'حفظ الاسم'}</span>
             </button>
           </form>
+        </section>
+
+        {/* لوحة الإعلانات (also editable with a long press on the board on the floor) */}
+        <section className="space-y-3 border-t border-[#D4AF37]/15 pt-4">
+          <h3 className="font-display text-sm font-bold text-[#F7EFE4]">📌 لوحة الإعلانات</h3>
+          <AnnouncementEditor current={announcement} uid={currentUid} onDone={(msg) => setToast(msg)} />
         </section>
 
         {/* 3. Approved Members & Linking to 9 Diwaniya Characters */}

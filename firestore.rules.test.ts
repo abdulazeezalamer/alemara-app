@@ -132,4 +132,12 @@ export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
     expected: 'PERMISSION_DENIED',
     rationale: 'prayerTimes is written only by the Worker (service account); members and the admin may only read it.',
   },
+  {
+    id: 16,
+    name: 'Member Posts an Announcement',
+    targetPath: '/diwaniya/announcement',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    rationale: 'Only isAdmin() writes diwaniya/announcement (text ≤ 140, expiry ≤ 8 days); approved members only read it.',
+  },
 ];

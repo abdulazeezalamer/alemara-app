@@ -589,6 +589,25 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isAdmin();
     }
 
+    // 3a. لوحة الإعلانات: one announcement, written by the admin, read by approved members.
+    function isValidAnnouncement(data) {
+      return data.keys().hasOnly(['text', 'updatedBy', 'updatedAt', 'expiresAt']) &&
+        isValidString(data.text, 1, 140) &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt == request.time &&
+        (!('expiresAt' in data) || (
+          data.expiresAt is timestamp &&
+          data.expiresAt > request.time &&
+          data.expiresAt <= request.time + duration.value(8, 'd')
+        ));
+    }
+    match /diwaniya/{docId} {
+      allow get: if docId == 'announcement' && isApprovedMember();
+      allow list: if false;
+      allow create, update: if docId == 'announcement' && isAdmin() && isValidAnnouncement(incoming());
+      allow delete: if docId == 'announcement' && isAdmin();
+    }
+
     // 3b. مواقيت الصلاة · الموصل: written only by the Worker (service account, rules
     // bypassed), read by approved members.
     match /prayerTimes/{dateKey} {

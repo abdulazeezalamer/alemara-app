@@ -176,6 +176,22 @@ const DIRTY: Record<number, () => Promise<void>> = {
     await t('#15 attack: guest reads prayer times', assertFails(getDoc(doc(G, 'prayerTimes/2026-12-06'))));
     await t('#15 attack: pending member reads prayer times', assertFails(getDoc(doc(P, 'prayerTimes/2026-12-06'))));
   },
+  16: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    const ann = (uid: string, extra: Record<string, unknown> = {}) => ({ text: 'العشا يوم الخميس', updatedBy: uid, updatedAt: serverTimestamp(), ...extra });
+    await t('#16 control: admin pins an announcement', assertSucceeds(setDoc(doc(BOSS, 'diwaniya/announcement'), ann('boss'))));
+    await t('#16 control: admin sets a week expiry', assertSucceeds(setDoc(doc(BOSS, 'diwaniya/announcement'), ann('boss', { expiresAt: Timestamp.fromMillis(Date.now() + 7 * 86400000) }))));
+    await t('#16 control: member reads it', assertSucceeds(getDoc(doc(A, 'diwaniya/announcement'))));
+    await t('#16 attack: member writes it', assertFails(setDoc(doc(A, 'diwaniya/announcement'), ann('alice'))));
+    await t('#16 attack: member edits the text', assertFails(updateDoc(doc(A, 'diwaniya/announcement'), { text: 'هههه', updatedBy: 'alice', updatedAt: serverTimestamp() })));
+    await t('#16 attack: member deletes it', assertFails(deleteDoc(doc(A, 'diwaniya/announcement'))));
+    await t('#16 attack: guest reads it', assertFails(getDoc(doc(G, 'diwaniya/announcement'))));
+    await t('#16 attack: 141-char announcement', assertFails(setDoc(doc(BOSS, 'diwaniya/announcement'), { ...ann('boss'), text: 'x'.repeat(141) })));
+    await t('#16 attack: admin signs as someone else', assertFails(setDoc(doc(BOSS, 'diwaniya/announcement'), ann('alice'))));
+    await t('#16 attack: 30-day expiry', assertFails(setDoc(doc(BOSS, 'diwaniya/announcement'), ann('boss', { expiresAt: Timestamp.fromMillis(Date.now() + 30 * 86400000) }))));
+    await t('#16 attack: other doc in diwaniya', assertFails(setDoc(doc(BOSS, 'diwaniya/other'), ann('boss'))));
+    await t('#16 control: admin clears it', assertSucceeds(deleteDoc(doc(BOSS, 'diwaniya/announcement'))));
+  },
 };
 
 console.log('— Dirty Dozen —');

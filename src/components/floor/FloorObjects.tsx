@@ -5,6 +5,7 @@ import { DhikrLine } from './DhikrLine';
 import { WeatherWindow } from './WeatherWindow';
 import { PrayerBoard } from './PrayerBoard';
 import { EventInvite } from './EventInvite';
+import { NoticeBoard } from './NoticeBoard';
 
 export interface FloorObjectsProps {
   currentUid: string;
@@ -28,6 +29,8 @@ export interface FloorObjectsProps {
 export const FloorObjects: React.FC<FloorObjectsProps> = ({
   roomShiftPx,
   isGuest,
+  isAdmin,
+  currentUid,
   events,
   onOpenEvent,
   onCreateEvent,
@@ -39,6 +42,7 @@ export const FloorObjects: React.FC<FloorObjectsProps> = ({
         <WeatherWindow roomW={roomW} />
         {b.prayer && <PrayerBoard box={b.prayer} canRead={!isGuest} />}
         {b.dhikr && <DhikrLine box={b.dhikr} />}
+        {!isGuest && b.notice && <NoticeBoard box={b.notice} currentUid={currentUid} isAdmin={isAdmin} />}
         {!isGuest && b.event && (
           <EventInvite box={b.event} events={events} onOpenEvent={onOpenEvent} onCreateEvent={onCreateEvent} />
         )}
