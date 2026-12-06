@@ -330,6 +330,8 @@ export interface ChatMessage {
   lat?: number;
   lng?: number;
   placeName?: string;
+  /** uids @mentioned in a text message. */
+  mentions?: string[];
   waveform: number[];
   replyToId: string;
   replyToName: string;

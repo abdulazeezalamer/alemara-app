@@ -174,10 +174,12 @@ service cloud.firestore {
     }
 
     // Location messages: a point and an optional area name (all optional; old ones have none).
+    // Text messages: the uids @mentioned (at most 20).
     function isValidMessageLocation(data) {
       return (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
         (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
-        (!('placeName' in data) || isValidString(data.placeName, 0, 120));
+        (!('placeName' in data) || isValidString(data.placeName, 0, 120)) &&
+        (!('mentions' in data) || (data.mentions is list && data.mentions.size() <= 20));
     }
 
     function isValidGroupMessage(data) {
@@ -189,7 +191,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'senderUid', 'senderName', 'senderAvatarKey', 'isGuest',
         'type', 'text', 'mediaId', 'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform',
-        'lat', 'lng', 'placeName', 'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'reactions', 'readAt',
+        'lat', 'lng', 'placeName', 'mentions', 'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'reactions', 'readAt',
         'editedAt', 'deleted', 'forwarded', 'createdAt'
       ]) &&
       isValidId(data.senderUid) &&
@@ -241,7 +243,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'senderUid', 'senderName', 'type', 'text', 'mediaId',
         'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform', 'lat', 'lng', 'placeName',
-        'replyToId', 'replyToName',
+        'mentions', 'replyToId', 'replyToName',
         'replyToPreview', 'readBy', 'reactions', 'readAt', 'editedAt', 'deleted', 'forwarded', 'createdAt'
       ]) &&
       isValidId(data.senderUid) &&
@@ -298,7 +300,7 @@ service cloud.firestore {
         oldData.type == 'text' &&
         oldData.get('deleted', false) == false &&
         request.time < oldData.createdAt + duration.value(15, 'm') &&
-        newData.diff(oldData).affectedKeys().hasOnly(['text', 'editedAt']) &&
+        newData.diff(oldData).affectedKeys().hasOnly(['text', 'editedAt', 'mentions']) &&
         newData.text.size() >= 1 &&
         newData.editedAt == request.time;
     }
@@ -314,7 +316,7 @@ service cloud.firestore {
         newData.diff(oldData).affectedKeys().hasOnly([
           'deleted', 'text', 'mediaId', 'fileName', 'waveform', 'voiceDurationSec',
           'videoDurationSec', 'voiceMimeType', 'replyToId', 'replyToName', 'replyToPreview',
-          'reactions', 'editedAt', 'lat', 'lng', 'placeName'
+          'reactions', 'editedAt', 'lat', 'lng', 'placeName', 'mentions'
         ]) &&
         newData.deleted == true &&
         newData.text == '' &&

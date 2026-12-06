@@ -229,6 +229,13 @@ const pLoc = { senderUid: 'alice', senderName: 'a', type: 'location', text: 'م�
 await t('private location msg', assertSucceeds(setDoc(doc(A, 'privateThreads/alice_bob/messages/loc1'), { ...pLoc, lat: -33.9, lng: 151.2, placeName: 'سيدني' })));
 await t('private lat -91 denied', assertFails(setDoc(doc(A, 'privateThreads/alice_bob/messages/loc2'), { ...pLoc, lat: -91, lng: 1 })));
 await t('delete-for-all clears location', assertSucceeds(updateDoc(doc(A, 'groupMessages/loc_ok'), { deleted: true, text: '', mediaId: '', waveform: [], replyToId: '', replyToName: '', replyToPreview: '', lat: deleteField(), lng: deleteField(), placeName: deleteField() })));
+// @mentions
+await t('group msg with mentions', assertSucceeds(setDoc(doc(A, 'groupMessages/men_ok'), { ...groupMsg('alice', '@bob هلا'), mentions: ['bob'] })));
+await t('21 mentions denied', assertFails(setDoc(doc(A, 'groupMessages/men_big'), { ...groupMsg('alice', '@x'), mentions: Array.from({ length: 21 }, (_, i) => `u${i}`) })));
+await t('mentions not a list denied', assertFails(setDoc(doc(A, 'groupMessages/men_bad'), { ...groupMsg('alice', '@bob'), mentions: 'bob' })));
+await t('private msg with mention', assertSucceeds(setDoc(doc(A, 'privateThreads/alice_bob/messages/men1'), { ...pLoc, type: 'text', text: '@bob تعال', mentions: ['bob'] })));
+await t('edit updates mentions', assertSucceeds(updateDoc(doc(A, 'groupMessages/men_ok'), { text: 'هلا والله', mentions: deleteField(), editedAt: serverTimestamp() })));
+await t('bob cannot edit alice mentions', assertFails(updateDoc(doc(B, 'groupMessages/men_ok'), { mentions: ['bob'] })));
 
 console.log(`\n${n - bad}/${n} passed`);
 await env.cleanup();

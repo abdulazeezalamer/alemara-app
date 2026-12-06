@@ -83,6 +83,7 @@ import { MessageAction, MessageActionsOverlay } from './MessageActionsOverlay';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 import { LocationBubble, isValidLatLng, nativeMapsUrl } from './LocationMessage';
 import type { PickedLocation } from './LocationPickerSheet';
+import { activeMentionQuery, mentionRank, mentionedUids, nameMatches, splitMentions } from '../utils/mentions';
 
 const LocationPickerSheet = React.lazy(() => import('./LocationPickerSheet'));
 
@@ -750,8 +751,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }).catch(() => {});
   };
 
-  const handleTextChange = (val: string) => {
+  const [mentionQuery, setMentionQuery] = useState<{ start: number; query: string } | null>(null);
+  const trackMention = (val: string, caret: number | null) => {
+    setMentionQuery(activeMentionQuery(val, caret ?? val.length));
+  };
+
+  const handleTextChange = (val: string, caret: number | null = null) => {
     setDraftText(val);
+    trackMention(val, caret);
     if (val.trim().length > 0) {
       updateTyping(true);
       if (typingClearTimerRef.current) window.clearTimeout(typingClearTimerRef.current);
@@ -828,6 +835,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (payload.fileName) {
       extraFields.fileName = payload.fileName.slice(0, 120);
     }
+    const mentionUids =
+      payload.type === 'text' ? mentionedUids(payload.text, mentionCandidates, currentUid) : [];
+    if (mentionUids.length > 0) extraFields.mentions = mentionUids;
     if (payload.location && isValidLatLng(payload.location.lat, payload.location.lng)) {
       extraFields.lat = payload.location.lat;
       extraFields.lng = payload.location.lng;
@@ -853,15 +863,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
           createdAt: serverTimestamp(),
         });
         const body = pushBodyFor(payload.type, payload.text);
+        // The stored mentions decide who gets a "منشنك" push; text matching is the fallback.
         const mentioned =
-          payload.type === 'text' ? findMentions(payload.text, approvedMembers, currentUid) : [];
+          mentionUids.length > 0
+            ? mentionUids
+            : payload.type === 'text'
+              ? findMentions(payload.text, approvedMembers, currentUid).map((m) => m.uid)
+              : [];
         if (mentioned.length > 0) {
           sendPush({
             type: 'mention',
             title: `${currentName} منشنك`,
             body,
             url: pushUrls.group(),
-            targets: mentioned.map((m) => m.uid),
+            targets: mentioned,
             tag: 'chat-group',
           });
         }
@@ -870,7 +885,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           title: `${currentName} · الديوانية`,
           body,
           url: pushUrls.group(),
-          exclude: mentioned.map((m) => m.uid),
+          exclude: mentioned,
           tag: 'chat-group',
         });
       } else if (activePeer) {
@@ -928,6 +943,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const clean = draftText.trim();
     if (!clean || sending) return;
     setDraftText('');
+    setMentionQuery(null);
     await sendMessagePayload({
       type: 'text',
       text: clean,
@@ -1457,9 +1473,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
     try {
+      const editedMentions = mentionedUids(clean, mentionCandidates, currentUid);
       await updateDoc(doc(db, msgPath(msg)), {
         text: clean.slice(0, VALIDATION_LIMITS.MESSAGE_MAX),
         editedAt: serverTimestamp(),
+        ...(editedMentions.length > 0 ? { mentions: editedMentions } : msg.mentions ? { mentions: deleteField() } : {}),
       });
       showToast('انعدلت');
     } catch {
@@ -1713,6 +1731,55 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Fresh copy of the peer (presence / lastSeen change while the chat is open).
   const livePeer = activePeer ? memberByUid.get(activePeer.uid) ?? activePeer : null;
+
+  /* ---------- @mentions ---------- */
+  // Private chat: only the peer. Group: every approved member but me.
+  const mentionCandidates: Member[] =
+    mode === 'private'
+      ? livePeer
+        ? [livePeer]
+        : []
+      : approvedMembers.filter((m) => m.uid !== currentUid);
+  const mentionMatches = mentionQuery
+    ? mentionCandidates
+        .filter((m) => m.displayName && nameMatches(m.displayName, mentionQuery.query))
+        .sort(
+          (a, b) =>
+            mentionRank(a.displayName, mentionQuery.query) - mentionRank(b.displayName, mentionQuery.query) ||
+            a.displayName.localeCompare(b.displayName, 'ar')
+        )
+        .slice(0, 8)
+    : [];
+  const insertMention = (m: Member) => {
+    const q = mentionQuery;
+    const input = composerInputRef.current;
+    if (!q) return;
+    const caret = q.start + 1 + q.query.length;
+    const insert = `@${m.displayName} `;
+    const next = (draftText.slice(0, q.start) + insert + draftText.slice(caret)).slice(0, VALIDATION_LIMITS.MESSAGE_MAX);
+    const pos = Math.min(next.length, q.start + insert.length);
+    setDraftText(next);
+    setMentionQuery(null);
+    lightHaptic();
+    // Keep the keyboard up and the caret right after the name.
+    input?.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      input?.focus({ preventScroll: true });
+      input?.setSelectionRange(pos, pos);
+    });
+  };
+  /** Who a gold "@name" in a message points to (stored mentions, then name match). */
+  const mentionPeopleFor = (msg: ChatMessage): Member[] => {
+    const out: Member[] = [];
+    for (const uid of msg.mentions || []) {
+      const m = memberByUid.get(uid);
+      if (m) out.push(m);
+    }
+    if (msg.text.includes('@')) {
+      for (const m of members) if (m.displayName && !out.includes(m) && msg.text.includes(`@${m.displayName}`)) out.push(m);
+    }
+    return out;
+  };
   const livePeerOnline = livePeer?.presence === 'online';
   const peerTyping = mode === 'private' && activeTypers.length > 0;
   const groupOnlineFaces = onlineMembers.filter((m) => m.uid !== currentUid);
@@ -1985,9 +2052,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </p>
                 );
               } else if (msg.type === 'text') {
+                const people = msg.text.includes('@') ? mentionPeopleFor(msg) : [];
                 content = (
                   <p className="whitespace-pre-wrap break-words text-[15px] leading-[1.45] text-[#F1E6D4]">
-                    {msg.text}
+                    {people.length === 0
+                      ? msg.text
+                      : splitMentions(msg.text, people).map((part, i) => {
+                          const who = part.uid ? memberByUid.get(part.uid) : undefined;
+                          return who ? (
+                            <button
+                              key={i}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                memberMenu.open(who);
+                              }}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              className="inline font-extrabold text-[#F0CF7C] active:opacity-70"
+                            >
+                              {part.text}
+                            </button>
+                          ) : (
+                            <React.Fragment key={i}>{part.text}</React.Fragment>
+                          );
+                        })}
                   </p>
                 );
               } else if (msg.type === 'location') {
@@ -2365,6 +2453,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
+            {/* @mention picker, right above the input (moves with the keyboard) */}
+            {mentionQuery && mentionMatches.length > 0 && !recording && (
+              <div
+                role="listbox"
+                aria-label="منشن"
+                className="chat-fade-in mx-2.5 mt-2 max-h-[min(232px,38dvh)] overflow-y-auto overscroll-contain rounded-2xl border border-[#D4AF37]/25 bg-[#24170F] py-1 shadow-[0_-8px_24px_rgba(0,0,0,0.45)]"
+              >
+                {mentionMatches.map((m) => (
+                  <button
+                    key={m.uid}
+                    type="button"
+                    role="option"
+                    aria-selected={false}
+                    // pointerdown/mousedown would blur the input and drop the keyboard
+                    onPointerDown={(e) => e.preventDefault()}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => insertMention(m)}
+                    className="flex w-full items-center gap-2.5 px-3 py-2 text-right active:bg-[#D4AF37]/10"
+                  >
+                    <FaceCircle uid={m.uid} avatarKey={m.avatarKey} name={m.displayName} size={32} />
+                    <span className="min-w-0 flex-1 truncate text-[14.5px] font-bold text-[#F1E6D4]">{m.displayName}</span>
+                    {m.presence === 'online' && <span className="h-2 w-2 shrink-0 rounded-full bg-[#4ADE80]" />}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Composer */}
             <form
               onSubmit={editingMsg ? handleSaveEdit : handleSendText}
@@ -2423,7 +2538,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     type="text"
                     maxLength={VALIDATION_LIMITS.MESSAGE_MAX}
                     value={draftText}
-                    onChange={(e) => handleTextChange(e.target.value)}
+                    onChange={(e) => handleTextChange(e.target.value, e.target.selectionStart)}
+                    onSelect={(e) => trackMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+                    onBlur={() => window.setTimeout(() => {
+                      if (document.activeElement !== composerInputRef.current) setMentionQuery(null);
+                    }, 150)}
                     placeholder="سولف مع الربع..."
                     className="h-full min-w-0 flex-1 bg-transparent px-1 text-[16px] text-[#F1E6D4] placeholder:text-[#8E7963] focus:outline-none"
                   />
