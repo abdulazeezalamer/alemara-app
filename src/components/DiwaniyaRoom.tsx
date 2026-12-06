@@ -403,6 +403,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   const latestMessageByUid = useMemo(() => {
     const map = new Map<string, { msg: ChatMessage; sentAtMs: number }>();
     for (const msg of groupMessages) {
+      if (msg.type === 'system') continue;
       const sentAtMs = msg.createdAt ? msg.createdAt.toMillis() : Date.now();
       const prev = map.get(msg.senderUid);
       if (!prev || sentAtMs >= prev.sentAtMs) {
@@ -1462,7 +1463,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
 
             <div className="space-y-2">
               <p className="text-xs font-bold text-[#F3D98B]">آخر السوالف</p>
-              {groupMessages.slice(0, 5).map((msg) => (
+              {groupMessages.filter((m) => m.type !== 'system').slice(0, 5).map((msg) => (
                 <button
                   key={msg.id}
                   type="button"

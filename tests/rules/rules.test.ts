@@ -45,6 +45,8 @@ await env.withSecurityRulesDisabled(async (c) => {
   await setDoc(doc(db, 'members/boss'), m('boss', 'approved'));
   await setDoc(doc(db, 'admins/boss'), { uid: 'boss', createdAt: Timestamp.now() });
   await setDoc(doc(db, 'prayerTimes/2026-12-06'), { date: '2026-12-06', fajr: '05:31', sunrise: '07:01', dhuhr: '12:02', asr: '14:36', maghrib: '16:58', isha: '18:20', source: 'athkarapp', fetchedAt: Timestamp.now() });
+  await setDoc(doc(db, 'groupMessages/adhan_2026-12-06_dhuhr'), { type: 'system', kind: 'adhan', prayer: 'dhuhr', date: '2026-12-06', text: '🕌 حان وقت صلاة الظهر · الموصل', createdAt: Timestamp.now() });
+  await setDoc(doc(db, 'diwaniyaSettings/main'), { roomTitle: 'الإمارة', portraitLeftMediaKey: 'a', portraitLeftTitle: 'a', portraitRightMediaKey: 'b', portraitRightTitle: 'b', updatedAt: Timestamp.now() });
   await setDoc(doc(db, 'users/bob'), { uid: 'bob', locationMode: 'approx', updatedAt: Timestamp.now() });
   await setDoc(doc(db, 'guestSessions/guest'), { uid: 'guest', inviteId: 'inv1', guestName: 'ضيف', seatNumber: 1, presence: 'online', lastSeen: Timestamp.now(), updatedAt: Timestamp.now() });
   await setDoc(doc(db, 'memberPrivate/bob'), { uid: 'bob', email: 'bob@x.z', phone: '', updatedAt: Timestamp.now() });
@@ -191,6 +193,39 @@ const DIRTY: Record<number, () => Promise<void>> = {
     await t('#16 attack: 30-day expiry', assertFails(setDoc(doc(BOSS, 'diwaniya/announcement'), ann('boss', { expiresAt: Timestamp.fromMillis(Date.now() + 30 * 86400000) }))));
     await t('#16 attack: other doc in diwaniya', assertFails(setDoc(doc(BOSS, 'diwaniya/other'), ann('boss'))));
     await t('#16 control: admin clears it', assertSucceeds(deleteDoc(doc(BOSS, 'diwaniya/announcement'))));
+  },
+  17: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    const line = { type: 'system', kind: 'adhan', prayer: 'asr', date: '2026-12-06', text: '🕌 حان وقت صلاة العصر · الموصل', createdAt: serverTimestamp() };
+    const ref = (db: typeof A) => doc(db, 'groupMessages/adhan_2026-12-06_dhuhr');
+    await t('#17 control: member reads an adhan line', assertSucceeds(getDoc(ref(A))));
+    await t('#17 attack: member writes an adhan line', assertFails(setDoc(doc(A, 'groupMessages/adhan_2026-12-06_asr'), line)));
+    await t('#17 attack: admin writes an adhan line', assertFails(setDoc(doc(BOSS, 'groupMessages/adhan_2026-12-06_asr'), line)));
+    await t('#17 attack: system line in a normal message shape', assertFails(setDoc(doc(A, 'groupMessages/sys1'), { ...groupMsg('alice'), type: 'system' })));
+    await t('#17 attack: member reacts to it', assertFails(updateDoc(ref(A), { 'reactions.alice': '👍' })));
+    await t('#17 attack: member marks it read', assertFails(updateDoc(ref(A), { readBy: ['alice'] })));
+    await t('#17 attack: member edits its text', assertFails(updateDoc(ref(A), { text: 'هههه' })));
+    await t('#17 attack: member deletes it', assertFails(deleteDoc(ref(A))));
+    await t('#17 control: admin deletes it', assertSucceeds(deleteDoc(ref(BOSS))));
+  },
+  18: async () => {
+    const C = env.authenticatedContext('carl', tok).firestore();
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    const pn = (prayerNotify: unknown) => ({ prayerNotify, updatedAt: serverTimestamp() });
+    await t('#18 control: member saves his adhan setting', assertSucceeds(updateDoc(doc(C, 'members/carl'), pn({ enabled: true, prayers: ['fajr', 'asr'] }))));
+    await t('#18 control: member switches it off', assertSucceeds(updateDoc(doc(C, 'members/carl'), pn({ enabled: false, prayers: [] }))));
+    await t("#18 attack: member changes another's", assertFails(updateDoc(doc(C, 'members/alice'), pn({ enabled: false, prayers: [] }))));
+    await t("#18 attack: admin changes a member's", assertFails(updateDoc(doc(BOSS, 'members/carl'), pn({ enabled: true, prayers: ['asr'] }))));
+    await t('#18 attack: sunrise is not an adhan', assertFails(updateDoc(doc(C, 'members/carl'), pn({ enabled: true, prayers: ['sunrise'] }))));
+    await t('#18 attack: extra key', assertFails(updateDoc(doc(C, 'members/carl'), pn({ enabled: true, prayers: [], sound: 'x' }))));
+    await t('#18 attack: enabled not a bool', assertFails(updateDoc(doc(C, 'members/carl'), pn({ enabled: 'yes', prayers: [] }))));
+  },
+  19: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    await t('#19 control: admin turns the adhan line off', assertSucceeds(updateDoc(doc(BOSS, 'diwaniyaSettings/main'), { adhanGroupMessage: false, updatedAt: serverTimestamp() })));
+    await t('#19 control: member reads the setting', assertSucceeds(getDoc(doc(A, 'diwaniyaSettings/main'))));
+    await t('#19 attack: member turns it on', assertFails(updateDoc(doc(A, 'diwaniyaSettings/main'), { adhanGroupMessage: true, updatedAt: serverTimestamp() })));
+    await t('#19 attack: not a bool', assertFails(updateDoc(doc(BOSS, 'diwaniyaSettings/main'), { adhanGroupMessage: 'off', updatedAt: serverTimestamp() })));
   },
 };
 

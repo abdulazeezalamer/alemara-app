@@ -4,6 +4,7 @@ import { DiwaniyaFloor } from './DiwaniyaFloor';
 import { DhikrLine } from './DhikrLine';
 import { WeatherWindow } from './WeatherWindow';
 import { PrayerBoard } from './PrayerBoard';
+import { AdhanNotifySettings } from './AdhanSettings';
 import { EventInvite } from './EventInvite';
 import { NoticeBoard } from './NoticeBoard';
 import { JamiaChest } from './JamiaChest';
@@ -44,7 +45,13 @@ export const FloorObjects: React.FC<FloorObjectsProps> = ({
     render={(b, roomW) => (
       <>
         <WeatherWindow roomW={roomW} />
-        {b.prayer && <PrayerBoard box={b.prayer} canRead={!isGuest} />}
+        {b.prayer && (
+          <PrayerBoard
+            box={b.prayer}
+            canRead={!isGuest}
+            sheetExtra={!isGuest && currentUid ? <AdhanNotifySettings uid={currentUid} compact /> : undefined}
+          />
+        )}
         {b.dhikr && <DhikrLine box={b.dhikr} />}
         {!isGuest && b.jamia && (
           <JamiaChest box={b.jamia} collections={collections} members={members} currentUid={currentUid} onOpen={onNavigateJamia} />

@@ -140,4 +140,28 @@ export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
     expected: 'PERMISSION_DENIED',
     rationale: 'Only isAdmin() writes diwaniya/announcement (text ≤ 140, expiry ≤ 8 days); approved members only read it.',
   },
+  {
+    id: 17,
+    name: 'Forged Adhan Line',
+    targetPath: '/groupMessages/adhan_2026-12-06_asr',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    rationale: "type 'system' group lines come only from the Worker; nobody (not even the admin) creates, edits or reacts to one from the app.",
+  },
+  {
+    id: 18,
+    name: "Changing Another Member's Adhan Setting",
+    targetPath: '/members/otherUid',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    rationale: 'prayerNotify { enabled, prayers ⊆ five prayers } is written by the member himself only.',
+  },
+  {
+    id: 19,
+    name: 'Member Turns Off the Adhan Line',
+    targetPath: '/diwaniyaSettings/main',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    rationale: 'adhanGroupMessage (bool) on diwaniyaSettings/main is the admin\'s switch.',
+  },
 ];

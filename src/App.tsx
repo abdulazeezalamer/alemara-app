@@ -1,3 +1,4 @@
+import { toGroupMessage } from './utils/systemMessages';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
@@ -421,12 +422,7 @@ function DiwaniyaAppShell() {
         limit(40)
       ),
       (snap) => {
-        setGroupMessages(
-          snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<ChatMessage, 'id'>),
-          }))
-        );
+        setGroupMessages(snap.docs.map((d) => toGroupMessage(d.id, d.data())));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'groupMessages')
     );

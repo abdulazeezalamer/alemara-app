@@ -3,7 +3,8 @@
  *
  *   POST /push   send a push (FCM HTTP v1) to members, honouring each one's notifyPref / mutes
  *   POST /turn   short-lived Cloudflare TURN credentials for WebRTC calls  → { iceServers }
- *   cron         event reminders (a day before + two hours before) and jamia deadlines
+ *   cron         every minute: the adhan (push + a line in the group), see runAdhan;
+ *                every 30 minutes: event reminders (a day before + two hours before) and jamia deadlines
  *
  * Every request needs `Authorization: Bearer <Firebase ID token>`; the Worker verifies it
  * against Google's public keys and checks the caller's membership in Firestore itself
@@ -22,9 +23,11 @@ export interface Env {
   FIREBASE_SERVICE_ACCOUNT: string;
   TURN_KEY_ID?: string;
   TURN_KEY_API_TOKEN?: string;
+  /** Workers KV (free tier): the day's prayer times, subscribers, settings, sent marks. */
+  ALEMARA_KV?: KVNamespace;
 }
 
-type PushType = 'message' | 'mention' | 'call' | 'majlis' | 'event' | 'jamia' | 'approval' | 'story' | 'test';
+type PushType = 'message' | 'mention' | 'call' | 'majlis' | 'event' | 'jamia' | 'approval' | 'story' | 'test' | 'adhan';
 const PUSH_TYPES: PushType[] = ['message', 'mention', 'call', 'majlis', 'event', 'jamia', 'approval', 'story', 'test'];
 
 interface PushPayload {
@@ -34,6 +37,22 @@ interface PushPayload {
   url: string;
   tag?: string;
 }
+
+import {
+  ADHAN_KEYS,
+  AdhanKey,
+  DayTimes,
+  MOSUL,
+  PRAYER_KEYS,
+  PRAYER_NAMES,
+  addDaysKey,
+  baghdadDateKey,
+  baghdadToMs,
+  computeDayTimes,
+  isDayTimes,
+  looksRight,
+  parseAthkarTable,
+} from './prayer';
 
 /* ============================== HTTP ============================== */
 
@@ -63,8 +82,13 @@ export default {
     }
   },
 
-  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(runReminders(env).catch((e) => console.error('reminders failed', e)));
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    const at = event.scheduledTime || Date.now();
+    ctx.waitUntil(runAdhan(env, at).catch((e) => console.error('adhan failed', e)));
+    // The cron runs every minute for the adhan; the reminders keep their half-hour beat.
+    if (new Date(at).getUTCMinutes() % 30 === 0) {
+      ctx.waitUntil(runReminders(env).catch((e) => console.error('reminders failed', e)));
+    }
   },
 };
 
@@ -252,6 +276,8 @@ async function handlePush(
 /** Who wants which push. Defaults to "all". */
 function wants(pref: string, type: PushType): boolean {
   if (type === 'test') return true;
+  // The adhan has its own switch (members/{uid}.prayerNotify); "none" still means none.
+  if (type === 'adhan') return pref !== 'none';
   switch (pref) {
     case 'none':
       return false;
@@ -433,6 +459,218 @@ async function runReminders(env: Env) {
     }
   }
   if (changed) await setDocFields(env, 'pushState/reminders', { sent: toValue(sent) });
+}
+
+/* ============================== Adhan (cron, every minute) ============================== */
+
+/** A prayer's adhan is handled within this long after its time (a missed cron minute is fine). */
+const ADHAN_WINDOW_MS = 10 * 60_000;
+const DAY_S = 24 * 3600;
+
+/** Per-isolate memory in front of KV, so most minutes cost no read at all. */
+const mem = new Map<string, { at: number; value: unknown }>();
+
+async function cached<T>(env: Env, key: string, ttlS: number, load: () => Promise<T>): Promise<T> {
+  const hit = mem.get(key);
+  if (hit && Date.now() - hit.at < Math.min(ttlS, 600) * 1000) return hit.value as T;
+  if (env.ALEMARA_KV) {
+    const kv = await env.ALEMARA_KV.get(key, 'json').catch(() => null);
+    if (kv !== null) {
+      mem.set(key, { at: Date.now(), value: kv });
+      return kv as T;
+    }
+  }
+  const value = await load();
+  mem.set(key, { at: Date.now(), value });
+  if (env.ALEMARA_KV) {
+    await env.ALEMARA_KV.put(key, JSON.stringify(value), { expirationTtl: Math.max(60, ttlS) }).catch(() => {});
+  }
+  return value;
+}
+
+/** Today's times: KV → prayerTimes/{date} → the calculation (also saved to Firestore). */
+async function dayTimes(env: Env, key: string): Promise<DayTimes> {
+  return cached(env, `times:${key}`, 2 * DAY_S, async () => {
+    const doc = await getDoc(env, `prayerTimes/${key}`).catch(() => null);
+    const stored = doc ? { ...doc, date: key } : null;
+    if (isDayTimes(stored, key)) return { ...stored, source: stored.source === 'adhan' ? 'adhan' : 'athkarapp' } as DayTimes;
+    const calc = computeDayTimes(key);
+    await writePrayerDay(env, calc).catch((e) => console.error('prayerTimes write', e));
+    return calc;
+  });
+}
+
+async function writePrayerDay(env: Env, d: DayTimes) {
+  const fields: Record<string, FsValue> = { date: toValue(d.date), source: toValue(d.source) };
+  PRAYER_KEYS.forEach((k) => (fields[k] = toValue(d[k])));
+  await commitWrites(env, [
+    {
+      update: { name: docName(env, `prayerTimes/${d.date}`), fields },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+  ]);
+}
+
+/**
+ * Once a day: read the athkarapp Mosul page and store the days of its table that are
+ * today or later; any of the next 7 days still missing is filled from the calculation.
+ */
+async function scrapePrayerTimes(env: Env, todayKey: string, fetchHtml = fetchAthkar) {
+  let scraped: DayTimes[] = [];
+  try {
+    scraped = parseAthkarTable(await fetchHtml(), todayKey).filter(looksRight);
+  } catch (e) {
+    console.error('athkarapp scrape', e);
+  }
+  const want = Array.from({ length: 7 }, (_, i) => addDaysKey(todayKey, i));
+  const lastKey = addDaysKey(todayKey, 10);
+  const fresh = scraped.filter((d) => d.date >= todayKey && d.date <= lastKey);
+  const have = new Set(fresh.map((d) => d.date));
+  const existing = await getDocs(env, want.map((k) => `prayerTimes/${k}`));
+  const writes = [...fresh];
+  want.forEach((k, i) => {
+    if (!have.has(k) && !existing[i]) writes.push(computeDayTimes(k));
+  });
+  for (const d of writes) await writePrayerDay(env, d);
+  // The cached day may have changed.
+  for (const d of writes) {
+    mem.delete(`times:${d.date}`);
+    await env.ALEMARA_KV?.delete(`times:${d.date}`).catch(() => {});
+  }
+  return { scraped: scraped.length, written: writes.map((d) => `${d.date}:${d.source}`) };
+}
+
+async function fetchAthkar(): Promise<string> {
+  const res = await fetch(MOSUL.source, { headers: { 'User-Agent': 'alemara-push (prayer times)', Accept: 'text/html' } });
+  if (!res.ok) throw new Error(`athkarapp ${res.status}`);
+  return res.text();
+}
+
+interface AdhanSubscriber {
+  uid: string;
+  prayers: string[] | null;
+}
+
+/** Approved members who want the adhan push (on unless they switched it off). */
+async function adhanSubscribers(env: Env): Promise<AdhanSubscriber[]> {
+  return cached(env, 'adhan:subs', 600, async () => {
+    const members = await listApprovedMembers(env);
+    const out: AdhanSubscriber[] = [];
+    members.forEach((m, uid) => {
+      const p = (m.prayerNotify || {}) as { enabled?: unknown; prayers?: unknown };
+      if (p.enabled === false) return;
+      out.push({ uid, prayers: Array.isArray(p.prayers) ? (p.prayers as string[]) : null });
+    });
+    return out;
+  });
+}
+
+/** The admin's "رسالة الأذان بالقروب" (on unless switched off). */
+async function adhanGroupMessageOn(env: Env): Promise<boolean> {
+  return cached(env, 'adhan:groupMsg', 600, async () => {
+    const s = await getDoc(env, 'diwaniyaSettings/main').catch(() => null);
+    return s?.adhanGroupMessage !== false;
+  });
+}
+
+async function runAdhan(env: Env, nowMs: number, opts: { fetchHtml?: () => Promise<string> } = {}) {
+  const todayKey = baghdadDateKey(nowMs);
+
+  // The daily scrape: the first run of the day after 00:05 (Baghdad).
+  const minuteOfDay = Math.floor(((nowMs + MOSUL.utcOffsetMin * 60_000) % 86_400_000) / 60_000);
+  if (minuteOfDay >= 5) {
+    const flag = `scraped:${todayKey}`;
+    const done = mem.has(flag) || (env.ALEMARA_KV ? (await env.ALEMARA_KV.get(flag).catch(() => null)) !== null : minuteOfDay !== 5);
+    if (!done) {
+      mem.set(flag, { at: nowMs, value: 1 });
+      await env.ALEMARA_KV?.put(flag, '1', { expirationTtl: 2 * DAY_S }).catch(() => {});
+      const r = await scrapePrayerTimes(env, todayKey, opts.fetchHtml).catch((e) => console.error('scrape', e));
+      if (r) console.log('prayer times', JSON.stringify(r));
+    }
+  }
+
+  const times = await dayTimes(env, todayKey);
+  const due = ADHAN_KEYS.filter((k) => {
+    const at = baghdadToMs(todayKey, times[k]);
+    return nowMs >= at && nowMs < at + ADHAN_WINDOW_MS;
+  });
+  const results: string[] = [];
+  for (const k of due) results.push(await announceAdhan(env, todayKey, k));
+  return results;
+}
+
+/**
+ * One prayer, once: the group line and the push each sit behind a create-only write with
+ * the fixed id adhan_YYYY-MM-DD_<prayer>, so a second run (or a second isolate) does nothing.
+ */
+async function announceAdhan(env: Env, dateKey: string, k: AdhanKey): Promise<string> {
+  const id = `adhan_${dateKey}_${k}`;
+  const doneKey = `done:${id}`;
+  if (mem.has(doneKey)) return `${id}: done`;
+  if (env.ALEMARA_KV && (await env.ALEMARA_KV.get(doneKey).catch(() => null)) !== null) {
+    mem.set(doneKey, { at: Date.now(), value: 1 });
+    return `${id}: done`;
+  }
+  const name = PRAYER_NAMES[k];
+
+  // 1) The line in the group (system, no sender; members can't write these).
+  let line = 'off';
+  if (await adhanGroupMessageOn(env)) {
+    line = (await createOnce(env, `groupMessages/${id}`, {
+      type: toValue('system'),
+      kind: toValue('adhan'),
+      prayer: toValue(k),
+      date: toValue(dateKey),
+      text: toValue(`🕌 حان وقت صلاة ${name} · ${MOSUL.city}`),
+    }))
+      ? 'written'
+      : 'exists';
+  }
+
+  // 2) The push, behind its own lock.
+  let push = 'exists';
+  if (await createOnce(env, `pushState/${id}`, { prayer: toValue(k), date: toValue(dateKey) })) {
+    const subs = (await adhanSubscribers(env)).filter((s) => !s.prayers || s.prayers.includes(k));
+    const sent = await sendToUsers(
+      env,
+      subs.map((s) => s.uid),
+      {
+        type: 'adhan',
+        title: `حان وقت صلاة ${name} · ${MOSUL.city}`,
+        body: 'حيّ على الصلاة 🕌',
+        url: '/',
+        tag: `adhan-${k}`,
+      },
+      { senderUid: null, isGroupBroadcast: false }
+    );
+    push = `sent to ${subs.length} members (${sent} devices)`;
+  }
+
+  mem.set(doneKey, { at: Date.now(), value: 1 });
+  await env.ALEMARA_KV?.put(doneKey, '1', { expirationTtl: 2 * DAY_S }).catch(() => {});
+  return `${id}: line ${line}, push ${push}`;
+}
+
+/** Create a doc only if it doesn't exist (createdAt = server time). false = it was already there. */
+async function createOnce(env: Env, path: string, fields: Record<string, FsValue>): Promise<boolean> {
+  try {
+    await commitWrites(env, [
+      {
+        update: { name: docName(env, path), fields },
+        currentDocument: { exists: false },
+        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+    ]);
+    return true;
+  } catch (e) {
+    if (/ALREADY_EXISTS|FAILED_PRECONDITION|\b409\b/.test(String((e as Error)?.message || e))) return false;
+    throw e;
+  }
+}
+
+async function commitWrites(env: Env, writes: unknown[]) {
+  const res = await fsFetch(env, `${docsBase(env)}:commit`, { method: 'POST', body: JSON.stringify({ writes }) });
+  if (!res.ok) throw new Error(`firestore commit ${res.status}: ${(await res.text()).slice(0, 300)}`);
 }
 
 /** "2026-12-05T20:00" typed in the app (local time) → epoch ms. */

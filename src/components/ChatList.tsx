@@ -1,3 +1,4 @@
+import { isSystemMessage, lastListMessage } from '../utils/systemMessages';
 import { useMemberNames } from '../utils/memberNames';
 import React, { useMemo, useState } from 'react';
 import { Crown, PencilSimple, PushPin, X, ChatsCircle } from '@phosphor-icons/react';
@@ -157,8 +158,11 @@ export const ChatList: React.FC<{
     [members, currentUid]
   );
 
-  const lastGroup = groupMessages[groupMessages.length - 1];
-  const groupPreview = lastGroup
+  // Oldest first here; a system line (the adhan) gives way to a real message of the same day.
+  const lastGroup = useMemo(() => lastListMessage([...groupMessages].reverse()), [groupMessages]);
+  const groupPreview = lastGroup && isSystemMessage(lastGroup)
+    ? lastGroup.text
+    : lastGroup
     ? `${lastGroup.senderUid === currentUid ? 'أنت' : names.getFirstName(lastGroup.senderUid, lastGroup.senderName)}: ${names.liveMentions(messagePreview(lastGroup), lastGroup.mentions)}`
     : 'سلّم على الربع وافتح السالفة';
 

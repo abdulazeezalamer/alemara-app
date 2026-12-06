@@ -83,11 +83,12 @@ service cloud.firestore {
       data.keys().hasOnly([
         'uid', 'displayName', 'seatRole', 'seatSide', 'seatOrder',
         'avatarKey', 'approvalStatus', 'presence', 'statusLocation',
-        'lastSeen', 'joinedAt', 'updatedAt', 'fullName'
+        'lastSeen', 'joinedAt', 'updatedAt', 'fullName', 'prayerNotify'
       ]) &&
       isValidId(data.uid) &&
       isValidString(data.displayName, 1, 60) &&
       (!('fullName' in data) || isValidString(data.fullName, 0, 80)) &&
+      (!('prayerNotify' in data) || isValidPrayerNotify(data.prayerNotify)) &&
       data.seatRole in ['sadr_admin', 'sadr_partner', 'member'] &&
       data.seatSide in ['center', 'left', 'right'] &&
       data.seatOrder is number && data.seatOrder >= 0 && data.seatOrder <= 100 &&
@@ -98,6 +99,15 @@ service cloud.firestore {
       data.lastSeen is timestamp &&
       data.joinedAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    // إشعار الأذان: { enabled, prayers: up to the five adhan prayers }.
+    function isValidPrayerNotify(p) {
+      return p is map &&
+        p.keys().hasAll(['enabled', 'prayers']) && p.keys().hasOnly(['enabled', 'prayers']) &&
+        p.enabled is bool &&
+        p.prayers is list && p.prayers.size() <= 5 &&
+        p.prayers.hasOnly(['fajr', 'dhuhr', 'asr', 'maghrib', 'isha']);
     }
 
     function isValidMemberPrivate(data) {
@@ -116,8 +126,9 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'roomTitle', 'portraitLeftMediaKey', 'portraitLeftTitle',
-        'portraitRightMediaKey', 'portraitRightTitle', 'updatedAt'
+        'portraitRightMediaKey', 'portraitRightTitle', 'adhanGroupMessage', 'updatedAt'
       ]) &&
+      (!('adhanGroupMessage' in data) || data.adhanGroupMessage is bool) &&
       isValidString(data.roomTitle, 1, 60) &&
       isValidString(data.portraitLeftMediaKey, 1, 128) &&
       isValidString(data.portraitLeftTitle, 1, 80) &&
@@ -488,7 +499,8 @@ service cloud.firestore {
             incoming().seatSide == existing().seatSide &&
             incoming().seatOrder == existing().seatOrder &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'fullName', 'avatarKey', 'presence', 'statusLocation', 'lastSeen', 'updatedAt'
+              'displayName', 'fullName', 'avatarKey', 'presence', 'statusLocation', 'lastSeen', 'updatedAt',
+              'prayerNotify'
             ])
           )
         );
@@ -626,7 +638,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'roomTitle', 'portraitLeftMediaKey', 'portraitLeftTitle',
-          'portraitRightMediaKey', 'portraitRightTitle', 'updatedAt'
+          'portraitRightMediaKey', 'portraitRightTitle', 'adhanGroupMessage', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -681,6 +693,9 @@ service cloud.firestore {
     }
 
     // 7. Group Chat Messages (Approved Members + Active Guests)
+    // System lines (type 'system', e.g. the adhan) are written only by the push Worker with its
+    // service account: isValidGroupMessage has no 'system' type, so nobody creates, edits or
+    // reacts to one from the app; only the admin can delete one.
     match /groupMessages/{msgId} {
       allow get: if isValidId(msgId) && isVerifiedUser() && (isApprovedMember() || isActiveGuest());
       allow list: if isVerifiedUser() && (isApprovedMember() || isActiveGuest()) && request.query.limit <= 100;
@@ -698,7 +713,8 @@ service cloud.firestore {
           isValidSenderEdit(incoming(), existing()) ||
           isValidDeleteForAll(incoming(), existing())
         );
-      allow delete: if isValidId(msgId) && (isAdmin() || (isVerifiedUser() && existing().senderUid == request.auth.uid));
+      allow delete: if isValidId(msgId) && (isAdmin() || (isVerifiedUser() &&
+        existing().get('type', '') != 'system' && existing().get('senderUid', '') == request.auth.uid));
     }
 
     // 8. Private 1-to-1 Threads & Messages (Approved Members ONLY)

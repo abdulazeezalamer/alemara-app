@@ -1,3 +1,4 @@
+import { isSystemMessage, toGroupMessage } from '../utils/systemMessages';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   arrayUnion,
@@ -638,9 +639,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const unsub = onSnapshot(
       q,
       (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }))
-          .reverse();
+        const list = snap.docs.map((d) => toGroupMessage(d.id, d.data())).reverse();
         setGroupMessages(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'groupMessages')
@@ -777,7 +776,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (!activeThreadId || displayedMessages.length === 0) return;
     const unread = displayedMessages
-      .filter((m) => m.senderUid !== currentUid && !(m.readBy || []).includes(currentUid))
+      .filter((m) => !isSystemMessage(m) && m.senderUid !== currentUid && !(m.readBy || []).includes(currentUid))
       .slice(-5);
     unread.forEach((m) => {
       const path =
@@ -1303,7 +1302,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [displayedMessages]);
   // Old names saved on messages let an "@old name" still point at the renamed member.
   useEffect(() => {
-    rememberSavedNames(displayedMessages.map((m) => ({ uid: m.senderUid, name: m.senderName })));
+    rememberSavedNames(
+      displayedMessages.filter((m) => !isSystemMessage(m)).map((m) => ({ uid: m.senderUid, name: m.senderName }))
+    );
   }, [displayedMessages]);
   /** Who the reply quotes: the quoted message's sender, else whoever had the saved name. */
   const replyNameOf = (msg: ChatMessage) => {
@@ -2210,6 +2211,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     waveform={msg.waveform || []}
                     isOwn={isOwn}
                   />
+                );
+              }
+
+              if (isSystemMessage(msg)) {
+                // The adhan line: a small dim-gold strip, no bubble, no reactions, no reply.
+                return (
+                  <React.Fragment key={msg.id}>
+                    {newDay && (
+                      <div className="my-3 flex justify-center">
+                        <span className="rounded-full bg-white/5 px-3 py-1 text-[11.5px] font-medium text-[#B9A68A] backdrop-blur-sm">
+                          {dayLabel(date)}
+                        </span>
+                      </div>
+                    )}
+                    <div id={`msg-${msg.id}`} className="my-2 flex justify-center px-6" role="note">
+                      <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[#D4AF37]/15 bg-[#D4AF37]/[0.07] px-3 py-1 text-[12px] font-bold text-[#C9A96A]/85">
+                        <span className="truncate">{msg.text}</span>
+                        <span className="shrink-0 text-[10.5px] font-medium text-[#8E7963]">{formatTimeArabic(msg.createdAt)}</span>
+                      </span>
+                    </div>
+                  </React.Fragment>
                 );
               }
 

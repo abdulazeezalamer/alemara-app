@@ -1,3 +1,4 @@
+import { AdhanGroupMessageToggle } from './floor/AdhanSettings';
 import React, { useEffect, useState } from 'react';
 import {
   collection,
@@ -291,6 +292,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <section className="space-y-3 border-t border-[#D4AF37]/15 pt-4">
           <h3 className="font-display text-sm font-bold text-[#F7EFE4]">📌 لوحة الإعلانات</h3>
           <AnnouncementEditor current={announcement} uid={currentUid} onDone={(msg) => setToast(msg)} />
+        </section>
+
+        {/* الأذان */}
+        <section className="space-y-3 border-t border-[#D4AF37]/15 pt-4">
+          <h3 className="font-display text-sm font-bold text-[#F7EFE4]">🕌 الأذان</h3>
+          <AdhanGroupMessageToggle />
         </section>
 
         {/* 3. Approved Members & Linking to 9 Diwaniya Characters */}

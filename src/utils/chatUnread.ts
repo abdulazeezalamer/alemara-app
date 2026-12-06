@@ -166,7 +166,7 @@ export function useChatUnread(
     const read = readAtMs[GROUP_THREAD_ID];
     if (read == null) return 0;
     return groupMessages.filter(
-      (m) => m.senderUid !== uid && !m.deleted && toMs(m.createdAt) > read
+      (m) => m.type !== 'system' && m.senderUid !== uid && !m.deleted && toMs(m.createdAt) > read
     ).length;
   }, [enabled, uid, reads, readAtMs, groupMessages]);
 

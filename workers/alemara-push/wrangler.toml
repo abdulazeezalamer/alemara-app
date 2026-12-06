@@ -2,9 +2,14 @@ name = "alemara-push"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 
-# Event reminders (a day before + 2 hours before) and jamia deadlines.
+# Every minute: the adhan (push + a line in the group).
+# Every 30 minutes (inside the same cron): event reminders and jamia deadlines.
 [triggers]
-crons = ["*/30 * * * *"]
+crons = ["* * * * *"]
+
+# Workers KV (free) binding ALEMARA_KV: the deploy Action finds or creates the namespace
+# "alemara-push-kv" and adds the binding here before deploying. Deploying by hand without it
+# also works: the Worker then keeps its cache in memory and still sends each adhan once.
 
 [vars]
 FIREBASE_PROJECT_ID = "gen-lang-client-0542623972"

@@ -259,6 +259,8 @@ export interface Member {
   displayName: string;
   /** Full name (optional; the admin or the member sets it). */
   fullName?: string;
+  /** إشعار الأذان: on unless switched off; prayers = which ones (all five when missing). */
+  prayerNotify?: { enabled: boolean; prayers: string[] };
   seatRole: SeatRole;
   seatSide: SeatSide;
   seatOrder: number;
@@ -277,6 +279,8 @@ export interface DiwaniyaSettings {
   portraitLeftTitle: string;
   portraitRightMediaKey: string;
   portraitRightTitle: string;
+  /** رسالة الأذان بالقروب (on unless false). */
+  adhanGroupMessage?: boolean;
   updatedAt: Timestamp | null;
 }
 
@@ -313,7 +317,9 @@ export type ChatMessageType =
   | 'location'
   | 'sticker'
   /** Call log line in a private chat ("مكالمة فائتة", "مكالمة صوتية · ٣:١٢"). */
-  | 'call';
+  | 'call'
+  /** A line the Worker writes in the group (the adhan); no sender. */
+  | 'system';
 
 export interface ChatMessage {
   id: string;
@@ -347,6 +353,10 @@ export interface ChatMessage {
   /** Deleted for everyone: content wiped, shown as a tombstone */
   deleted?: boolean;
   forwarded?: boolean;
+  /** System lines: what kind ('adhan'), which prayer and which day (YYYY-MM-DD). */
+  kind?: string;
+  prayer?: string;
+  date?: string;
   createdAt: Timestamp | null;
 }
 

@@ -12,5 +12,8 @@
     "@cloudflare/workers-types": "^4.20250101.0",
     "typescript": "^5.6.0",
     "wrangler": "^4.0.0"
+  },
+  "dependencies": {
+    "adhan": "^4.4.6"
   }
 }

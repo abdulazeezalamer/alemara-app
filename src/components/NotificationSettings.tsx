@@ -13,6 +13,7 @@ import {
   usePushPrefs,
 } from '../utils/push';
 import { SystemCheck } from './SystemCheck';
+import { AdhanNotifySettings } from './floor/AdhanSettings';
 
 /** "الإشعارات" section inside حسابي. */
 export const NotificationSettings: React.FC<{ uid: string }> = ({ uid }) => {
@@ -100,6 +101,9 @@ export const NotificationSettings: React.FC<{ uid: string }> = ({ uid }) => {
           </button>
         ))}
       </div>
+
+      {/* إشعار الأذان (approved members only; hides itself otherwise) */}
+      <AdhanNotifySettings uid={uid} />
 
       {enabled && (
         <button
