@@ -54,6 +54,7 @@ import { MemberMenuProvider } from './components/MemberActionSheet';
 import { SheetPortal } from './components/SheetPortal';
 import { CallProvider } from './calls/CallProvider';
 import { StoriesProvider } from './stories/StoriesProvider';
+import { RadioProvider } from './radio/RadioProvider';
 import { ViewportProvider, useViewportState } from './utils/viewport';
 import {
   refreshPushToken,
@@ -641,6 +642,16 @@ function DiwaniyaAppShell() {
       openUidRequest={storyRequest}
       toast={toast}
     >
+    <RadioProvider
+      enabled={isApproved}
+      currentUid={user.uid}
+      isAdmin={isAdmin}
+      inRoom={activeTab === 'room'}
+      hideMiniBar={viewport.keyboardOpen || (activeTab === 'chat' && chatThreadOpen)}
+      groupMessages={groupMessages}
+      toast={toast}
+      onOpenRoom={() => setActiveTab('room')}
+    >
     <MemberMenuProvider
       currentUid={user.uid}
       isAdmin={isAdmin}
@@ -862,6 +873,7 @@ function DiwaniyaAppShell() {
     </div>
     </ViewportProvider>
     </MemberMenuProvider>
+    </RadioProvider>
     </StoriesProvider>
     </CallProvider>
     </LocationSharingProvider>
