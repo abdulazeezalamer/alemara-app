@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { List } from '@phosphor-icons/react';
+import { List, SpeakerHigh, SpeakerSlash } from '@phosphor-icons/react';
+import { useCalls } from '../calls/CallProvider';
 import { SheetPortal } from '../components/SheetPortal';
+import { setGameAudio } from '../utils/mediaPlayback';
 import { EmulatorBridge } from './emulatorBridge';
 import { computeLayout, type Insets } from './padLayout';
 import { PadSettingsSheet } from './PadSettingsSheet';
 import { loadPadSettings, resetPadSettings, savePadSettings, type Offset, type PadGroup, type PadSettings } from './padSettings';
 import { PlayerMenu, type MenuAction } from './PlayerMenu';
 import { RetroCover } from './RetroCover';
+import { loadGameVolume, saveGameVolume, setUiSounds, uiSoundsOn, type GameVolume } from './retroSounds';
 import type { RetroSave } from './romStore';
 import { SYSTEMS, type SystemId } from './systems';
 import { TouchPad } from './TouchPad';
@@ -137,7 +140,13 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
   const [editing, setEditing] = useState(false);
   const [remapping, setRemapping] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [audioLocked, setAudioLocked] = useState(false);
+  const [vol, setVolState] = useState<GameVolume>(loadGameVolume);
+  const [uiSounds, setUiSoundsState] = useState(uiSoundsOn);
+  const volRef = useRef(vol);
+  volRef.current = vol;
   const sys = SYSTEMS[game.system];
+  const { call } = useCalls();
   const [settings, setSettingsState] = useState<PadSettings>(() => loadPadSettings(game.system));
   const { w, h } = useWindowSize();
   const insets = useInsets();
@@ -164,6 +173,7 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
       onStarted: () => setStatus('playing'),
       onError: () => setStatus('error'),
       onProgress: (t) => setProgress(t),
+      onAudioLocked: (locked) => setAudioLocked(locked),
     });
     bridgeRef.current = bridge;
     (async () => {
@@ -178,8 +188,8 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
         rom: game.rom.slice(0),
         state,
         sram,
-        volume: 1,
-        muted: false,
+        volume: volRef.current.volume,
+        muted: volRef.current.muted,
       });
     })();
     return () => {
@@ -280,6 +290,38 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
 
   const unlock = useCallback(() => bridgeRef.current?.unlockAudio(), []);
 
+  /* ---------- sound: one player for the whole app ---------- */
+  // The game takes the sound: voice notes and videos stop, the radio goes quiet
+  // (and comes back on exit if it was on). A call, the majlis or a voice note pauses it.
+  useEffect(() => {
+    setGameAudio(true, () => setPaused(true));
+    return () => setGameAudio(false);
+  }, []);
+
+  const inCall = !!call && call.phase !== 'ended';
+  useEffect(() => {
+    if (inCall) setPaused(true);
+  }, [inCall]);
+
+  // To the background (home button, lock, another app): pause and go quiet.
+  useEffect(() => {
+    const on = () => {
+      if (document.visibilityState === 'hidden') setPaused(true);
+    };
+    document.addEventListener('visibilitychange', on);
+    window.addEventListener('pagehide', on);
+    return () => {
+      document.removeEventListener('visibilitychange', on);
+      window.removeEventListener('pagehide', on);
+    };
+  }, []);
+
+  const setVol = useCallback((v: GameVolume) => {
+    setVolState(v);
+    saveGameVolume(v);
+    bridgeRef.current?.volume(v.volume, v.muted);
+  }, []);
+
   const exit = useCallback(() => {
     onExit();
   }, [onExit]);
@@ -369,6 +411,34 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
           </button>
         )}
 
+        {status === 'playing' && audioLocked && running && !vol.muted && (
+          <button
+            type="button"
+            onClick={unlock}
+            dir="rtl"
+            className="absolute z-[3] rounded-full bg-black/70 px-3 py-1.5 text-xs font-bold text-white ring-1 ring-white/20"
+            style={{ left: s.x + s.w / 2, top: s.y + s.h - 40, transform: 'translateX(-50%)' }}
+          >
+            🔊 اضغط عشان يطلع الصوت
+          </button>
+        )}
+
+        {!editing && (
+          <button
+            type="button"
+            aria-label={vol.muted ? 'شغّل الصوت' : 'اكتم الصوت'}
+            aria-pressed={vol.muted}
+            onClick={() => {
+              unlock();
+              setVol({ ...vol, muted: !vol.muted });
+            }}
+            className="absolute z-[4] flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white ring-1 ring-white/20 backdrop-blur"
+            style={{ right: insets.right + 62, top: insets.top + 6 }}
+          >
+            {vol.muted ? <SpeakerSlash className="h-5 w-5" /> : <SpeakerHigh className="h-5 w-5" />}
+          </button>
+        )}
+
         {/* The small menu button. */}
         {!editing && (
           <button
@@ -439,6 +509,43 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
                   remapping={remapping}
                   onRemap={setRemapping}
                   canVibrate={canVibrate}
+                  sound={
+                    <div className="space-y-3 rounded-2xl bg-[#140C07] p-3">
+                      <p className="text-xs font-extrabold text-[#F3D98B]">الصوت</p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          aria-label={vol.muted ? 'شغّل الصوت' : 'اكتم الصوت'}
+                          onClick={() => setVol({ ...vol, muted: !vol.muted })}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#2B1D13] text-[#F3D98B]"
+                        >
+                          {vol.muted ? <SpeakerSlash className="h-5 w-5" /> : <SpeakerHigh className="h-5 w-5" />}
+                        </button>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={vol.volume}
+                          onChange={(e) => setVol({ volume: Number(e.target.value), muted: false })}
+                          className="w-full accent-[#D4AF37]"
+                          aria-label="صوت اللعبة"
+                        />
+                      </div>
+                      <label className="flex items-center justify-between text-xs font-bold text-[#E8DAC6]">
+                        أصوات اللانشر
+                        <input
+                          type="checkbox"
+                          checked={uiSounds}
+                          onChange={(e) => {
+                            setUiSounds(e.target.checked);
+                            setUiSoundsState(e.target.checked);
+                          }}
+                          className="h-5 w-5 accent-[#D4AF37]"
+                        />
+                      </label>
+                    </div>
+                  }
                 />
               </div>
             )}

@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, MagnifyingGlass, Play, Plus, Star, X } from '@phosphor-icons/react';
+import { ArrowRight, MagnifyingGlass, Play, Plus, SpeakerHigh, SpeakerSlash, Star, X } from '@phosphor-icons/react';
 import { GameDetails, type DetailsGame } from './GameDetails';
 import { RetroCover } from './RetroCover';
 import { RetroPlayer, type LaunchFrom, type PlayRequest } from './RetroPlayer';
+import { setUiSounds, soundFlip, soundOpen, uiSoundsOn } from './retroSounds';
 import { getGame, getRom, putGame, updateGame, type RetroGame, type RetroSave } from './romStore';
 import { fetchSharedRom, sharedLocalId, useSharedGames, type SharedGame } from './sharedGames';
 import { ShelfRow, SystemBadge } from './Shelf';
@@ -125,6 +126,7 @@ const RetroLauncher: React.FC<{
     }
   });
   const brokenIOS = isBrokenIOS();
+  const [sounds, setSounds] = useState(uiSoundsOn);
 
   const setSortMode = (m: SortMode) => {
     setSort(m);
@@ -194,6 +196,7 @@ const RetroLauncher: React.FC<{
       const launch: LaunchFrom | null = from
         ? { rect: from, system: record.system, title: record.title, officialName: record.officialName, customCover: record.customCover }
         : null;
+      soundOpen();
       setPlaying({
         gameId: record.id,
         system: record.system,
@@ -222,6 +225,18 @@ const RetroLauncher: React.FC<{
         >
           <ArrowRight weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
           <span>كل الألعاب</span>
+        </button>
+        <button
+          type="button"
+          aria-label={sounds ? 'طفّ أصوات اللانشر' : 'شغّل أصوات اللانشر'}
+          aria-pressed={sounds}
+          onClick={() => {
+            setUiSounds(!sounds);
+            setSounds(!sounds);
+          }}
+          className="mr-auto flex h-11 w-11 items-center justify-center rounded-xl border border-[#D4AF37]/30 bg-[#1E130C] text-[#F3D98B]"
+        >
+          {sounds ? <SpeakerHigh className="h-5 w-5" /> : <SpeakerSlash className="h-5 w-5" />}
         </button>
         <button
           type="button"
@@ -312,6 +327,7 @@ const RetroLauncher: React.FC<{
           }
           games={favorites}
           onOpen={open}
+          onScrolled={soundFlip}
         />
       )}
 
@@ -327,6 +343,7 @@ const RetroLauncher: React.FC<{
           color={SYSTEMS[id].color}
           games={visible.filter((g) => g.system === id)}
           onOpen={open}
+          onScrolled={soundFlip}
         />
       ))}
 
@@ -335,6 +352,7 @@ const RetroLauncher: React.FC<{
           title={<h2 className="font-display text-sm font-extrabold text-[#F3D98B]">🎁 ألعاب الربع المجانية</h2>}
           games={sharedVisible}
           onOpen={open}
+          onScrolled={soundFlip}
         />
       )}
 
