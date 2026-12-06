@@ -41,6 +41,9 @@ await env.withSecurityRulesDisabled(async (c) => {
   await setDoc(doc(db, 'members/alice'), m('alice', 'approved'));
   await setDoc(doc(db, 'members/bob'), m('bob', 'approved'));
   await setDoc(doc(db, 'members/pend'), m('pend', 'pending'));
+  await setDoc(doc(db, 'members/carl'), m('carl', 'approved'));
+  await setDoc(doc(db, 'members/boss'), m('boss', 'approved'));
+  await setDoc(doc(db, 'admins/boss'), { uid: 'boss', createdAt: Timestamp.now() });
   await setDoc(doc(db, 'users/bob'), { uid: 'bob', locationMode: 'approx', updatedAt: Timestamp.now() });
   await setDoc(doc(db, 'guestSessions/guest'), { uid: 'guest', inviteId: 'inv1', guestName: 'ضيف', seatNumber: 1, presence: 'online', lastSeen: Timestamp.now(), updatedAt: Timestamp.now() });
   await setDoc(doc(db, 'memberPrivate/bob'), { uid: 'bob', email: 'bob@x.z', phone: '', updatedAt: Timestamp.now() });
@@ -236,6 +239,17 @@ await t('mentions not a list denied', assertFails(setDoc(doc(A, 'groupMessages/m
 await t('private msg with mention', assertSucceeds(setDoc(doc(A, 'privateThreads/alice_bob/messages/men1'), { ...pLoc, type: 'text', text: '@bob تعال', mentions: ['bob'] })));
 await t('edit updates mentions', assertSucceeds(updateDoc(doc(A, 'groupMessages/men_ok'), { text: 'هلا والله', mentions: deleteField(), editedAt: serverTimestamp() })));
 await t('bob cannot edit alice mentions', assertFails(updateDoc(doc(B, 'groupMessages/men_ok'), { mentions: ['bob'] })));
+// names: the admin edits anyone's, a member only his own
+const BOSS = env.authenticatedContext('boss', tok).firestore();
+const C = env.authenticatedContext('carl', tok).firestore();
+await t('admin renames a member', assertSucceeds(updateDoc(doc(BOSS, 'members/carl'), { displayName: 'أبو فهد', fullName: 'كارل عبدالله الأمير', updatedAt: serverTimestamp() })));
+await t('admin fullName 81 denied', assertFails(updateDoc(doc(BOSS, 'members/carl'), { fullName: 'x'.repeat(81), updatedAt: serverTimestamp() })));
+await t('admin displayName 61 denied', assertFails(updateDoc(doc(BOSS, 'members/carl'), { displayName: 'x'.repeat(61), updatedAt: serverTimestamp() })));
+await t('member edits own name', assertSucceeds(updateDoc(doc(C, 'members/carl'), { displayName: 'كارل', fullName: 'كارل الأمير', updatedAt: serverTimestamp() })));
+await t('member clears own fullName', assertSucceeds(updateDoc(doc(C, 'members/carl'), { fullName: deleteField(), updatedAt: serverTimestamp() })));
+await t('member cannot rename another', assertFails(updateDoc(doc(C, 'members/bob'), { displayName: 'هههه', updatedAt: serverTimestamp() })));
+await t('member cannot set another fullName', assertFails(updateDoc(doc(C, 'members/bob'), { fullName: 'x', updatedAt: serverTimestamp() })));
+await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend'), { displayName: 'pend2', updatedAt: serverTimestamp() })));
 
 console.log(`\n${n - bad}/${n} passed`);
 await env.cleanup();

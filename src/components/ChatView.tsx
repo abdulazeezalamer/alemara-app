@@ -2201,12 +2201,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             if (sender) memberMenu.open(sender);
                           }}
                           className="chat-no-callout shrink-0 rounded-full"
-                          aria-label={msg.senderName}
+                          aria-label={sender?.displayName || msg.senderName}
                         >
                           <FaceCircle
                             uid={msg.senderUid}
                             avatarKey={senderAvatarKey}
-                            name={msg.senderName}
+                            name={sender?.displayName || msg.senderName}
                             size={30}
                             offline={senderOffline}
                             borderClass="border-[#D4AF37]/60"
@@ -2267,7 +2267,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               isMedia ? 'px-2 pt-0.5' : ''
                             }`}
                           >
-                            {msg.senderName}
+                            {sender?.displayName || msg.senderName}
                             {msg.isGuest ? (
                               <span className="font-medium text-[#B9A68A]"> · ضيف</span>
                             ) : null}

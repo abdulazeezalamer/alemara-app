@@ -83,10 +83,11 @@ service cloud.firestore {
       data.keys().hasOnly([
         'uid', 'displayName', 'seatRole', 'seatSide', 'seatOrder',
         'avatarKey', 'approvalStatus', 'presence', 'statusLocation',
-        'lastSeen', 'joinedAt', 'updatedAt'
+        'lastSeen', 'joinedAt', 'updatedAt', 'fullName'
       ]) &&
       isValidId(data.uid) &&
       isValidString(data.displayName, 1, 60) &&
+      (!('fullName' in data) || isValidString(data.fullName, 0, 80)) &&
       data.seatRole in ['sadr_admin', 'sadr_partner', 'member'] &&
       data.seatSide in ['center', 'left', 'right'] &&
       data.seatOrder is number && data.seatOrder >= 0 && data.seatOrder <= 100 &&
@@ -477,7 +478,7 @@ service cloud.firestore {
         incoming().joinedAt == existing().joinedAt &&
         incoming().updatedAt == request.time && (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'seatRole', 'seatSide', 'seatOrder', 'avatarKey',
+            'displayName', 'fullName', 'seatRole', 'seatSide', 'seatOrder', 'avatarKey',
             'approvalStatus', 'presence', 'statusLocation', 'lastSeen', 'updatedAt'
           ])) || (
             memberId == request.auth.uid &&
@@ -487,7 +488,7 @@ service cloud.firestore {
             incoming().seatSide == existing().seatSide &&
             incoming().seatOrder == existing().seatOrder &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'avatarKey', 'presence', 'statusLocation', 'lastSeen', 'updatedAt'
+              'displayName', 'fullName', 'avatarKey', 'presence', 'statusLocation', 'lastSeen', 'updatedAt'
             ])
           )
         );

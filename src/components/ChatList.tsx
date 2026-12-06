@@ -157,7 +157,7 @@ export const ChatList: React.FC<{
 
   const lastGroup = groupMessages[groupMessages.length - 1];
   const groupPreview = lastGroup
-    ? `${lastGroup.senderUid === currentUid ? 'أنت' : lastGroup.senderName}: ${messagePreview(lastGroup)}`
+    ? `${lastGroup.senderUid === currentUid ? 'أنت' : memberByUid.get(lastGroup.senderUid)?.displayName || lastGroup.senderName}: ${messagePreview(lastGroup)}`
     : 'سلّم على الربع وافتح السالفة';
 
   const rows = useMemo(

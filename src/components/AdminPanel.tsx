@@ -13,6 +13,7 @@ import {
 import {
   Check,
   Crown,
+  PencilSimple,
   ShieldCheck,
   Trash,
   UserCheck,
@@ -29,6 +30,7 @@ import {
 } from '../types/diwaniya';
 import { CharacterAvatar } from './CharacterAvatar';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
+import { NameEditSheet, SavedToast } from './NameEditSheet';
 
 interface AdminPanelProps {
   currentUid: string;
@@ -47,6 +49,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [savingSettings, setSavingSettings] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adminUids, setAdminUids] = useState<Set<string>>(new Set());
+  const [editing, setEditing] = useState<Member | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 2200);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+  const editButton = (m: Member) => (
+    <button
+      type="button"
+      onClick={() => setEditing(m)}
+      aria-label={`عدّل اسم ${m.displayName}`}
+      title="عدّل الاسم"
+      className="min-h-[40px] inline-flex items-center gap-1 rounded-xl border border-[#D4AF37]/30 bg-[#1E130C] px-2.5 text-xs font-bold text-[#F3D98B] active:scale-95"
+    >
+      <PencilSimple weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+      <span>عدّل الاسم</span>
+    </button>
+  );
 
   useEffect(() => {
     const q = query(collection(db, 'admins'), limit(20));
@@ -211,10 +232,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <p className="text-sm font-bold text-[#F7EFE4]">
                         {m.displayName}
                       </p>
-                      <p className="text-[11px] text-[#B9A590]">طلب عضوية جديد</p>
+                      <p className="text-[11px] text-[#B9A590]">{m.fullName || 'طلب عضوية جديد'}</p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {editButton(m)}
                     <button
                       type="button"
                       disabled={busyId === m.uid}
@@ -294,6 +316,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <Crown weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37]" />
                           )}
                         </p>
+                        {m.fullName && <p className="text-[11.5px] text-[#E8DAC6]">{m.fullName}</p>}
                         <p className="text-[11px] text-[#B9A590]">
                           {linkedChar
                             ? `مربوط بشخصية: ${linkedChar.name}`
@@ -302,6 +325,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
                     </div>
 
+                    <div className="flex items-center gap-2">
+                    {editButton(m)}
                     {m.uid !== currentUid && (
                       <button
                         type="button"
@@ -313,6 +338,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <Trash weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
                       </button>
                     )}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -364,6 +390,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </section>
       </div>
     </div>
+    {editing && (
+      <NameEditSheet
+        member={members.find((x) => x.uid === editing.uid) || editing}
+        self={editing.uid === currentUid}
+        onClose={() => setEditing(null)}
+        onSaved={() => setToast('انحفظ')}
+      />
+    )}
+    {toast && <SavedToast text={toast} />}
     </SheetPortal>
   );
 };

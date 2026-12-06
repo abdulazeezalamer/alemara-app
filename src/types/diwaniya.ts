@@ -257,6 +257,8 @@ export const VALIDATION_LIMITS = {
 export interface Member {
   uid: string;
   displayName: string;
+  /** Full name (optional; the admin or the member sets it). */
+  fullName?: string;
   seatRole: SeatRole;
   seatSide: SeatSide;
   seatOrder: number;

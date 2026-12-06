@@ -14,6 +14,7 @@ import {
   Link as LinkIcon,
   MapPin,
   Paperclip,
+  PencilSimple,
   Phone,
   ShieldCheck,
   SignOut,
@@ -66,6 +67,7 @@ import { StoriesStrip } from '../stories/StoriesStrip';
 import { useStories } from '../stories/StoriesProvider';
 import { useMemberMenu } from './MemberActionSheet';
 import { NotificationSettings } from './NotificationSettings';
+import { NameEditSheet, SavedToast } from './NameEditSheet';
 import { toArabicDigits } from '../utils/memberLocations';
 
 const ROOM_ASPECT_RATIO = 1080 / 2341;
@@ -311,6 +313,13 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   const [showContactsSheet, setShowContactsSheet] = useState(false);
   const [showAlertsSheet, setShowAlertsSheet] = useState(false);
   const [showProfileSheet, setShowProfileSheet] = useState(false);
+  const [showNameEdit, setShowNameEdit] = useState(false);
+  const [nameToast, setNameToast] = useState(false);
+  useEffect(() => {
+    if (!nameToast) return;
+    const t = window.setTimeout(() => setNameToast(false), 2200);
+    return () => window.clearTimeout(t);
+  }, [nameToast]);
 
   // Exact height ratio per character image to anchor speech bubbles right above name/status pill
   const [charAspectById, setCharAspectById] = useState<Record<string, number>>(() =>
@@ -811,6 +820,8 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   };
 
   const myDisplayName = currentMember?.displayName || currentGuest?.guestName || 'ضيف';
+  /** A message's sender as currently named (the admin may have renamed him). */
+  const nameOf = (uid: string, stored: string) => members.find((m) => m.uid === uid)?.displayName || stored;
 
   return (
     <div
@@ -1221,7 +1232,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                 <ChatsCircle weight="duotone" className="h-5 w-5 text-[#D4AF37] shrink-0" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#F3D98B]">
-                    <span className="truncate">{latestGroupMessage.senderName}</span>
+                    <span className="truncate">{nameOf(latestGroupMessage.senderUid, latestGroupMessage.senderName)}</span>
                     <span className="text-[#8E7963]">·</span>
                     <span className="text-[#B9A590] font-medium shrink-0">
                       {formatRelativeArabic(latestGroupMessage.createdAt)}
@@ -1511,7 +1522,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                 >
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-bold text-[#F3D98B]">
-                      {msg.senderName} ·{' '}
+                      {nameOf(msg.senderUid, msg.senderName)} ·{' '}
                       <span className="font-normal text-[#B9A590]">
                         {formatRelativeArabic(msg.createdAt)}
                       </span>
@@ -1535,6 +1546,16 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
       )}
 
       {/* MY ACCOUNT SHEET ("حسابي" — Status, Add to Home Screen, Admin Panel for Admin only, Logout) */}
+      {showNameEdit && currentMember && (
+        <NameEditSheet
+          member={currentMember}
+          self
+          onClose={() => setShowNameEdit(false)}
+          onSaved={() => setNameToast(true)}
+        />
+      )}
+      {nameToast && <SavedToast text="انحفظ" />}
+
       {showProfileSheet && (
         <SheetPortal>
         <div
@@ -1598,6 +1619,20 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             </div>
 
             <div className="space-y-2.5">
+              {!isGuest && currentMember?.approvalStatus === 'approved' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowProfileSheet(false);
+                    setShowNameEdit(true);
+                  }}
+                  className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-2xl border border-[#D4AF37]/30 bg-[#140C07] px-4 text-xs font-bold text-[#F7EFE4] hover:border-[#D4AF37]"
+                >
+                  <PencilSimple weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+                  <span>عدّل اسمي</span>
+                </button>
+              )}
+
               {!isGuest && currentMember && (
                 <button
                   type="button"
