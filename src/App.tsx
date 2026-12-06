@@ -94,6 +94,9 @@ function DiwaniyaAppShell() {
   const [currentMember, setCurrentMember] = useState<Member | null>(null);
   const [currentGuest, setCurrentGuest] = useState<GuestSession | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
+  // Reading members/{uid} failed (not "no doc"): show the error, never the sign-up screen.
+  const [memberError, setMemberError] = useState<string | null>(null);
+  const [memberRetry, setMemberRetry] = useState(0);
 
   const [members, setMembers] = useState<Member[]>([]);
   const [guestSessions, setGuestSessions] = useState<GuestSession[]>([]);
@@ -197,6 +200,7 @@ function DiwaniyaAppShell() {
   useEffect(() => {
     if (!authReady || !user) return;
     setProfileLoaded(false);
+    setMemberError(null);
 
     let gotMember = false;
     let gotGuest = false;
@@ -214,13 +218,20 @@ function DiwaniyaAppShell() {
       doc(db, 'members', user.uid),
       (snap) => {
         setCurrentMember(snap.exists() ? (snap.data() as Member) : null);
+        setMemberError(null);
         gotMember = true;
         checkDone();
       },
       (err) => {
+        const code = (err as { code?: string }).code;
+        setMemberError(`${code ? `${code}: ` : ''}${err.message || String(err)}`);
         gotMember = true;
         checkDone();
-        handleFirestoreError(err, OperationType.GET, `members/${user.uid}`);
+        try {
+          handleFirestoreError(err, OperationType.GET, `members/${user.uid}`);
+        } catch {
+          /* logged; shown on screen */
+        }
       }
     );
 
@@ -247,7 +258,7 @@ function DiwaniyaAppShell() {
       unsubMember();
       unsubGuest();
     };
-  }, [authReady, user]);
+  }, [authReady, user, memberRetry]);
 
   const isAdmin = isBootstrappedAdmin || isAdminDoc;
 
@@ -535,6 +546,34 @@ function DiwaniyaAppShell() {
         <p className="mt-3 font-display text-2xl font-extrabold text-[#F3D98B] tracking-wide">
           الإمارة
         </p>
+      </div>
+    );
+  }
+
+  if (user && memberError) {
+    return (
+      <div
+        dir="rtl"
+        role="alert"
+        className="min-h-screen bg-[#140C07] flex flex-col items-center justify-center gap-4 p-6 text-center"
+      >
+        <Crown weight="duotone" className="h-14 w-14 text-[#D4AF37]" />
+        <p className="font-display text-2xl font-extrabold text-[#F3D98B]">صار خطأ</p>
+        <p dir="ltr" className="max-w-md break-words rounded-xl bg-[#1E130C] px-3 py-2 text-xs text-[#E8DAC6]">
+          {memberError}
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            // Back to the loading screen (not the sign-up one) while it reads again.
+            setProfileLoaded(false);
+            setMemberError(null);
+            setMemberRetry((n) => n + 1);
+          }}
+          className="min-h-[48px] rounded-2xl bg-[#D4AF37] px-6 text-sm font-extrabold text-[#1A110B]"
+        >
+          حاول مرة ثانية
+        </button>
       </div>
     );
   }
