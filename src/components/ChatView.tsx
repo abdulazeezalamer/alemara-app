@@ -93,6 +93,8 @@ import {
 import { LocationBubble, isValidLatLng, nativeMapsUrl } from './LocationMessage';
 import type { PickedLocation } from './LocationPickerSheet';
 import { activeMentionQuery, mentionRank, mentionedUids, nameMatches, splitMentions } from '../utils/mentions';
+import { firstLink } from '../utils/links';
+import { LinkifiedText, LinkPreviewCard } from './LinkPreview';
 import { rememberSavedNames, useMemberNames } from '../utils/memberNames';
 
 const LocationPickerSheet = React.lazy(() => import('./LocationPickerSheet'));
@@ -2133,10 +2135,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 );
               } else if (msg.type === 'text') {
                 const people = msg.text.includes('@') ? mentionPeopleFor(msg) : [];
+                const link = firstLink(msg.text);
                 content = (
+                  <>
                   <p className="whitespace-pre-wrap break-words text-[15px] leading-[1.45] text-[#F1E6D4]">
                     {people.length === 0
-                      ? msg.text
+                      ? <LinkifiedText text={msg.text} own={isOwn} />
                       : splitMentions(msg.text, people).map((part, i) => {
                           const who = part.uid ? memberByUid.get(part.uid) : undefined;
                           return who ? (
@@ -2157,10 +2161,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               {`@${nameOf(who.uid, part.text.slice(1))}`}
                             </button>
                           ) : (
-                            <React.Fragment key={i}>{part.text}</React.Fragment>
+                            <React.Fragment key={i}><LinkifiedText text={part.text} own={isOwn} /></React.Fragment>
                           );
                         })}
                   </p>
+                  {link && <LinkPreviewCard href={link} own={isOwn} />}
+                  </>
                 );
               } else if (msg.type === 'location') {
                 content = (

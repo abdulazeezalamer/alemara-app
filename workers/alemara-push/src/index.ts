@@ -80,6 +80,7 @@ export default {
       if (!claims) return json({ error: 'auth' }, 401, cors);
 
       if (url.pathname === '/media') return await handleMediaUpload(req, env, claims, cors);
+      if (url.pathname === '/preview') return await handlePreview(req, claims, cors, ctx);
       if (url.pathname === '/push') return await handlePush(req, env, ctx, claims, cors);
       if (url.pathname === '/turn') return await handleTurn(env, claims, cors);
       return json({ error: 'not found' }, 404, cors);
@@ -266,6 +267,107 @@ async function serveMedia(req: Request, env: Env, url: URL, ctx: ExecutionContex
   const res = new Response(req.method === 'HEAD' ? null : body, { status: 200, headers });
   if (req.method === 'GET') ctx.waitUntil(cache.put(cacheKey, res.clone()).catch(() => {}));
   return res;
+}
+
+/* ============================== /preview (link cards) ============================== */
+
+function metaContent(html: string, names: string[]): string | undefined {
+  for (const n of names) {
+    const re = new RegExp(
+      `<meta[^>]+(?:property|name)=["']${n}["'][^>]*content=["']([^"']*)["']|<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${n}["']`,
+      'i'
+    );
+    const m = html.match(re);
+    const v = (m?.[1] ?? m?.[2] ?? '').trim();
+    if (v) return decodeEntities(v);
+  }
+  return undefined;
+}
+
+function decodeEntities(s: string) {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)));
+}
+
+async function oembed(endpoint: string, target: string) {
+  const r = await fetch(`${endpoint}?url=${encodeURIComponent(target)}&format=json`, {
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!r.ok) return null;
+  const j = (await r.json()) as { title?: string; thumbnail_url?: string; provider_name?: string; author_name?: string };
+  return { title: j.title, image: j.thumbnail_url, site: j.provider_name || j.author_name };
+}
+
+async function handlePreview(req: Request, claims: Claims, cors: Record<string, string>, ctx: ExecutionContext) {
+  if (!claims.uid) return json({ error: 'auth' }, 401, cors);
+  const { url: raw } = (await req.json().catch(() => ({}))) as { url?: string };
+  let target: URL;
+  try {
+    target = new URL(String(raw || ''));
+  } catch {
+    return json({ error: 'url' }, 400, cors);
+  }
+  if (!/^https?:$/.test(target.protocol)) return json({ error: 'url' }, 400, cors);
+
+  const cache = (caches as unknown as { default: Cache }).default;
+  const key = new Request(`https://preview.alemara/${encodeURIComponent(target.toString())}`);
+  const hit = await cache.match(key);
+  if (hit) return json(await hit.json(), 200, cors);
+
+  let out: { title?: string; image?: string; site?: string; description?: string } = {};
+  const host = target.hostname.replace(/^www\.|^m\./, '');
+  try {
+    if (host === 'youtu.be' || host.endsWith('youtube.com')) {
+      out = (await oembed('https://www.youtube.com/oembed', target.toString())) || {};
+    } else if (host.endsWith('tiktok.com')) {
+      out = (await oembed('https://www.tiktok.com/oembed', target.toString())) || {};
+    }
+    if (!out.title) {
+      const r = await fetch(target.toString(), {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; alemara-preview; +https://alemara-app.vercel.app)', Accept: 'text/html' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(5000),
+      });
+      const type = r.headers.get('content-type') || '';
+      if (r.ok && type.includes('text/html')) {
+        const html = (await r.text()).slice(0, 300_000);
+        const title = metaContent(html, ['og:title', 'twitter:title']) || html.match(/<title[^>]*>([^<]{1,300})<\/title>/i)?.[1]?.trim();
+        let image = metaContent(html, ['og:image', 'og:image:url', 'twitter:image']);
+        if (image) {
+          try {
+            image = new URL(image, r.url || target.toString()).toString();
+          } catch {
+            image = undefined;
+          }
+        }
+        out = {
+          title: title ? decodeEntities(title) : out.title,
+          image: image || out.image,
+          site: metaContent(html, ['og:site_name']) || out.site,
+          description: metaContent(html, ['og:description', 'description']),
+        };
+      }
+    }
+  } catch {
+    /* no card */
+  }
+  const clean = {
+    title: out.title?.slice(0, 200),
+    image: out.image && /^https:\/\//.test(out.image) ? out.image.slice(0, 600) : undefined,
+    site: out.site?.slice(0, 60),
+    description: out.description?.slice(0, 200),
+  };
+  ctx.waitUntil(
+    cache
+      .put(key, new Response(JSON.stringify(clean), { headers: { 'Cache-Control': 'public, max-age=86400' } }))
+      .catch(() => {})
+  );
+  return json(clean, 200, cors);
 }
 
 /* ============================== /turn ============================== */
