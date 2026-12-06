@@ -6,6 +6,7 @@ import { WeatherWindow } from './WeatherWindow';
 import { PrayerBoard } from './PrayerBoard';
 import { EventInvite } from './EventInvite';
 import { NoticeBoard } from './NoticeBoard';
+import { JamiaChest } from './JamiaChest';
 
 export interface FloorObjectsProps {
   currentUid: string;
@@ -32,8 +33,11 @@ export const FloorObjects: React.FC<FloorObjectsProps> = ({
   isAdmin,
   currentUid,
   events,
+  collections,
+  members,
   onOpenEvent,
   onCreateEvent,
+  onNavigateJamia,
 }) => (
   <DiwaniyaFloor
     remeasureKey={roomShiftPx}
@@ -42,6 +46,9 @@ export const FloorObjects: React.FC<FloorObjectsProps> = ({
         <WeatherWindow roomW={roomW} />
         {b.prayer && <PrayerBoard box={b.prayer} canRead={!isGuest} />}
         {b.dhikr && <DhikrLine box={b.dhikr} />}
+        {!isGuest && b.jamia && (
+          <JamiaChest box={b.jamia} collections={collections} members={members} currentUid={currentUid} onOpen={onNavigateJamia} />
+        )}
         {!isGuest && b.notice && <NoticeBoard box={b.notice} currentUid={currentUid} isAdmin={isAdmin} />}
         {!isGuest && b.event && (
           <EventInvite box={b.event} events={events} onOpenEvent={onOpenEvent} onCreateEvent={onCreateEvent} />
