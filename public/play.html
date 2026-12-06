@@ -25,6 +25,7 @@
       /* The app draws its own pad, menu and messages: EmulatorJS's are hidden. */
       .ejs_menu_bar,
       .ejs_virtualGamepad_parent,
+      .ejs_virtualGamepad_open,
       .ejs_context_menu,
       .ejs_popup_container,
       .ejs_start_button,
@@ -170,10 +171,33 @@
         function snapshot() {
           var g = gm();
           if (!g) return Promise.resolve(null);
+          // RetroArch writes the picture on the next frame: while paused (menu open),
+          // let the core run just long enough for it (the sound stays suspended).
+          var wasPaused = paused;
+          if (wasPaused) {
+            try {
+              g.toggleMainLoop(1);
+            } catch (err) {}
+          }
+          var shotDone = g.screenshot().then(
+            function (png) {
+              if (wasPaused && paused) {
+                try {
+                  g.toggleMainLoop(0);
+                } catch (err) {}
+              }
+              return png;
+            }
+          );
           return Promise.race([
-            g.screenshot(),
+            shotDone,
             new Promise(function (r) {
               setTimeout(function () {
+                if (wasPaused && paused) {
+                  try {
+                    g.toggleMainLoop(0);
+                  } catch (err) {}
+                }
                 r(null);
               }, 2500);
             }),
