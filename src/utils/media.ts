@@ -459,22 +459,13 @@ export async function fetchVoiceBlobUrl(
  */
 export async function uploadChunkedBlobAsset(params: {
   ownerUid: string;
-  kind: 'chat_video' | 'chat_image' | 'radio_audio' | 'sticker' | 'sticker_src' | 'game_rom';
+  kind: 'chat_video' | 'chat_image' | 'chat_file' | 'radio_audio' | 'sticker' | 'sticker_src' | 'game_rom';
   mimeType: string;
   blob: Blob;
   onProgress?: (fraction: number) => void;
   /** Stops between batches; what was written so far is deleted. */
   signal?: AbortSignal;
 }): Promise<string> {
-  const chunkRawSize = VALIDATION_LIMITS.VOICE_CHUNK_RAW_BYTES;
-  const totalChunks = Math.max(1, Math.ceil(params.blob.size / chunkRawSize));
-  // A radio clip may be up to 10 MB (24 chunks); the rules allow 20 for the rest.
-  const maxChunks = params.kind === 'radio_audio' ? 24 : 20;
-  if (totalChunks > maxChunks) {
-    throw new Error(
-      params.kind === 'game_rom' ? 'اللعبة أكبر من 8 ميقا.' : 'المقطع كبير حيل حتى بعد الضغط، اختر مقطع أقصر.'
-    );
-  }
   const aborted = () => {
     if (params.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
   };
@@ -492,6 +483,19 @@ export async function uploadChunkedBlobAsset(params: {
       memoryVoiceBlobUrlCache.set(mediaId, URL.createObjectURL(typed));
       void cachePut(mediaId, { blob: typed, mimeType: cleanMime });
       return mediaId;
+    }
+    const chunkRawSize = VALIDATION_LIMITS.VOICE_CHUNK_RAW_BYTES;
+    const totalChunks = Math.max(1, Math.ceil(params.blob.size / chunkRawSize));
+    // A radio clip may be up to 10 MB (24 chunks); the rules allow 20 for the rest.
+    const maxChunks = params.kind === 'radio_audio' ? 24 : 20;
+    if (totalChunks > maxChunks) {
+      throw new Error(
+        params.kind === 'game_rom'
+          ? 'اللعبة أكبر من 8 ميقا.'
+          : params.kind === 'chat_file'
+            ? 'الملف كبير، وبدون التخزين الجديد الحد تقريباً ٦ ميقا.'
+            : 'المقطع كبير حيل حتى بعد الضغط، اختر مقطع أقصر.'
+      );
     }
     await setDoc(doc(db, 'media', mediaId), {
       ownerUid: params.ownerUid,
@@ -532,6 +536,8 @@ export async function uploadChunkedBlobAsset(params: {
       await deleteMediaAsset(mediaId).catch(() => {});
       throw error;
     }
+    // Our own size message (not a Firestore error): show it as is.
+    if (error instanceof Error && !(error as { code?: string }).code) throw error;
     handleFirestoreError(error, OperationType.CREATE, parentPath);
   }
 }

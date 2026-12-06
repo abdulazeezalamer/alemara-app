@@ -6,12 +6,14 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -31,6 +33,7 @@ import {
   PushPinSlash,
   ShareFat,
   Sparkle,
+  ImagesSquare,
   Star,
   Trash,
   UsersThree,
@@ -75,6 +78,7 @@ import {
   fetchMediaDataUrl,
   fetchChunkedBlobUrl,
   fetchVoiceBlobUrl,
+  uploadChunkedBlobAsset,
   uploadChunkedVoiceAsset,
   uploadMediaAsset,
 } from '../utils/media';
@@ -95,6 +99,7 @@ import type { PickedLocation } from './LocationPickerSheet';
 import { activeMentionQuery, mentionRank, mentionedUids, nameMatches, splitMentions } from '../utils/mentions';
 import { firstLink } from '../utils/links';
 import { LinkifiedText, LinkPreviewCard } from './LinkPreview';
+import { ChatMediaSheet } from './ChatMediaSheet';
 import { rememberSavedNames, useMemberNames } from '../utils/memberNames';
 
 const LocationPickerSheet = React.lazy(() => import('./LocationPickerSheet'));
@@ -1121,16 +1126,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setSending(true);
     setErrorNote('');
     try {
-      const dataUrl = await blobToDataUrl(file);
-      let mediaId = '';
-      if (dataUrl.length <= VALIDATION_LIMITS.MEDIA_DATA_URL_MAX) {
-        mediaId = await uploadMediaAsset({
-          ownerUid: currentUid,
-          kind: 'chat_file',
-          mimeType: file.type || 'application/octet-stream',
-          dataUrl,
-        });
-      }
+      if (file.size > 25 * 1024 * 1024) throw new Error('الملف أكبر من ٢٥ ميقا.');
+      const mediaId = await uploadChunkedBlobAsset({
+        ownerUid: currentUid,
+        kind: 'chat_file',
+        mimeType: file.type || 'application/octet-stream',
+        blob: file,
+      });
       await sendMessagePayload({
         type: 'file',
         text: file.name.slice(0, 120),
@@ -1449,6 +1451,48 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [confirmDeleteMsg, setConfirmDeleteMsg] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [showStarred, setShowStarred] = useState(false);
+  const [showMediaSheet, setShowMediaSheet] = useState(false);
+  // Older messages fetched only for «الوسائط والروابط والملفات» (keyed by chat).
+  const [olderForSheet, setOlderForSheet] = useState<{ thread: string; list: ChatMessage[] }>({ thread: '', list: [] });
+
+  const loadOlderForSheet = async (): Promise<number> => {
+    const thread = activeThreadId || 'group';
+    const path = mode === 'group' ? 'groupMessages' : `privateThreads/${activeThreadId}/messages`;
+    const have = olderForSheet.thread === thread ? olderForSheet.list : [];
+    const oldest = have[0] ?? displayedMessages[0];
+    if (!oldest?.createdAt) return 0;
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('createdAt', 'desc'), startAfter(oldest.createdAt), limit(60))
+    );
+    const page = snap.docs
+      .map((d) =>
+        mode === 'group' ? toGroupMessage(d.id, d.data()) : ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) } as ChatMessage)
+      )
+      .reverse();
+    setOlderForSheet({ thread, list: [...page, ...have] });
+    return page.length;
+  };
+
+  const openFileMessage = async (msg: ChatMessage) => {
+    if (!msg.mediaId) {
+      showToast('هالملف ما انحفظ');
+      return;
+    }
+    try {
+      const url = await fetchChunkedBlobUrl(msg.mediaId);
+      if (!url) throw new Error('missing');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = msg.fileName || msg.text || 'ملف';
+      a.target = '_blank';
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {
+      showToast('ما قدرنا نفتح الملف');
+    }
+  };
   const composerInputRef = useRef<HTMLInputElement | null>(null);
 
   const msgAgeMs = (msg: ChatMessage) => Date.now() - tsToDate(msg.createdAt).getTime();
@@ -1925,6 +1969,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   className="h-4 w-4"
                 />
               </button>
+              <button
+                type="button"
+                onClick={() => setShowMediaSheet(true)}
+                aria-label="الوسائط والروابط والملفات"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full active:bg-white/10"
+              >
+                <ImagesSquare weight="duotone" color={GOLD} className="h-4 w-4" />
+              </button>
             </div>
             <div className="mt-0.5 flex h-[18px] items-center gap-1.5 whitespace-nowrap text-[12px] leading-none text-[#B9A68A]">
               {inPrivateThread && livePeer ? (
@@ -2179,7 +2231,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 );
               } else if (msg.type === 'file') {
                 content = (
-                  <div className="flex max-w-full items-center gap-2.5 rounded-xl bg-black/[0.16] px-2.5 py-2">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void openFileMessage(msg);
+                    }}
+                    className="flex max-w-full cursor-pointer items-center gap-2.5 rounded-xl bg-black/[0.16] px-2.5 py-2 active:opacity-80"
+                  >
                     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#D4AF37]/15">
                       <FileText weight="duotone" color={GOLD} className="h-5 w-5" />
                     </span>
@@ -2965,6 +3025,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       {/* Favourites */}
+      {showMediaSheet && (
+        <ChatMediaSheet
+          title={`الوسائط والروابط والملفات · ${inPrivateThread && livePeer ? livePeer.displayName : 'الديوانية'}`}
+          messages={[
+            ...(olderForSheet.thread === (activeThreadId || 'group') ? olderForSheet.list : []),
+            ...displayedMessages,
+          ]}
+          nameOf={(uid, saved) => nameOf(uid, saved)}
+          onClose={() => setShowMediaSheet(false)}
+          onOpenMedia={(m) => {
+            setShowMediaSheet(false);
+            if (m.type === 'image') {
+              void fetchMediaDataUrl(m.mediaId).then((src) => src && openViewer(m, 'image', src));
+            } else {
+              openViewer(m, 'video');
+            }
+          }}
+          onOpenFile={(m) => void openFileMessage(m)}
+          onLoadOlder={loadOlderForSheet}
+        />
+      )}
+
       {showStarred && (
         <SheetPortal>
           <div
