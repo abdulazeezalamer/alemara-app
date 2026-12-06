@@ -61,7 +61,6 @@ import {
   ChatPin,
   Member,
   PrivateThread,
-  STICKER_OPTIONS,
   TypingIndicator,
   VALIDATION_LIMITS,
   getStatusMeta,
@@ -108,9 +107,12 @@ export interface OpenLocationRequest {
   /** The private chat it came from (null = the group). */
   peer: Member | null;
 }
-import { StatusPhosphorIcon, StickerPhosphorIcon } from './DiwaniyaIcons';
+import { StatusPhosphorIcon } from './DiwaniyaIcons';
 import { StickerView } from '../stickers/StickerView';
-import { STICKER_CHAT_PX } from '../stickers/stickerKeys';
+import { STICKER_CHAT_PX, parseStickerKey } from '../stickers/stickerKeys';
+import { StickerPanel } from '../stickers/StickerPanel';
+import { StickerPreview } from '../stickers/StickerPreview';
+import { pushRecentSticker, toggleFavoriteSticker, useStickerPrefs } from '../stickers/stickerStore';
 
 interface ChatViewProps {
   currentUid: string;
@@ -468,6 +470,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
 }) => {
   const calls = useCalls();
   const viewport = useViewport();
+  // The sticker panel opens as tall as the keyboard was (remembered on this phone).
+  const [stickerPreview, setStickerPreview] = useState<string | null>(null);
+  const stickerPrefs = useStickerPrefs(currentUid, !isGuest);
+  const keyboardHRef = useRef<number>(Number(localStorage.getItem('alemara.kbH')) || 0);
+  const rememberKeyboardHeight = () => {
+    const vv = window.visualViewport;
+    const h = vv ? Math.round(window.innerHeight - vv.height) : 0;
+    if (viewport.keyboardOpen && h > 150 && h < window.innerHeight * 0.7) {
+      keyboardHRef.current = h;
+      try {
+        localStorage.setItem('alemara.kbH', String(h));
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  const stickerPanelHeight = Math.min(380, Math.max(250, (keyboardHRef.current || 300) - 20));
   const memberMenu = useMemberMenu();
   // The tab opens on the chat list; a direct request (bubble, "سولف معه") opens a chat.
   const [view, setView] = useState<'list' | 'chat'>(() =>
@@ -936,7 +955,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         });
       }
       setReplyTo(null);
-      setShowEmoji(false);
+      // Like WhatsApp: the sticker panel stays open for the next one.
+      if (payload.type !== 'sticker') setShowEmoji(false);
       setShowAttachMenu(false);
     } catch (err) {
       handleFirestoreError(
@@ -966,10 +986,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleSendSticker = async (sticker: string) => {
     if (sending) return;
+    const ref = parseStickerKey(sticker);
+    if (!ref) return;
+    if (!isGuest) pushRecentSticker(currentUid, sticker);
     await sendMessagePayload({
       type: 'sticker',
       text: sticker,
-      mediaId: '',
+      mediaId: ref.kind === 'cloud' ? ref.mediaRef : '',
       voiceDurationSec: 0,
       waveform: [],
     });
@@ -2279,6 +2302,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {isSticker ? (
                       <div
                         {...press}
+                        onClick={() => setStickerPreview(msg.text)}
                         className={`chat-no-callout relative flex max-w-[82%] flex-col gap-1 ${
                           isOwn ? 'items-start' : 'items-end'
                         }`}
@@ -2449,42 +2473,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
-            {/* Sticker tray */}
-            {showEmoji && myStickers.length > 0 && (
-              <div className="chat-fade-in px-2.5 pt-2.5">
-                <p className="mb-1.5 text-[11.5px] font-extrabold text-[#B9A68A]">ملصقاتي</p>
-                <div className="flex gap-1.5 overflow-x-auto overscroll-contain pb-0.5">
-                  {myStickers.map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      onClick={() => handleSendSticker(v)}
-                      aria-label="أرسل الملصق"
-                      className="shrink-0 rounded-2xl border border-[#D4AF37]/15 bg-[#2B1D13] p-1 transition-transform active:scale-95"
-                    >
-                      <StickerView value={v} size={56} />
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            {showEmoji && (
-              <div className="chat-fade-in grid grid-cols-6 gap-1.5 px-2.5 pt-2.5">
-                {STICKER_OPTIONS.map((st) => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => handleSendSticker(st.id)}
-                    aria-label={st.label}
-                    className="flex flex-col items-center gap-0.5 rounded-2xl border border-[#D4AF37]/15 bg-[#2B1D13] py-2 transition-transform active:scale-95"
-                  >
-                    <StickerPhosphorIcon value={st.id} className="h-8 w-8" />
-                    <span className="text-[10.5px] font-bold text-[#B9A68A]">{st.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-
             {/* Attachment menu */}
             {showAttachMenu && (
               <div className="chat-fade-in flex items-start justify-around px-2.5 pt-3">
@@ -2585,6 +2573,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      if (!showEmoji) {
+                        // Like WhatsApp: the panel takes the keyboard's place.
+                        rememberKeyboardHeight();
+                        composerInputRef.current?.blur();
+                      }
                       setShowEmoji((s) => !s);
                       setShowAttachMenu(false);
                     }}
@@ -2604,6 +2597,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     value={draftText}
                     onChange={(e) => handleTextChange(e.target.value, e.target.selectionStart)}
                     onSelect={(e) => trackMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+                    onFocus={() => setShowEmoji(false)}
                     onBlur={() => window.setTimeout(() => {
                       if (document.activeElement !== composerInputRef.current) setMentionQuery(null);
                     }, 150)}
@@ -2663,8 +2657,38 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </button>
               )}
             </form>
+
+            {/* Stickers: where the keyboard was */}
+            {showEmoji && !recording && (
+              <StickerPanel
+                uid={currentUid}
+                isAdmin={isAdmin}
+                cloud={!isGuest}
+                height={stickerPanelHeight}
+                nameOf={(uid) => nameOf(uid)}
+                legacyMine={myStickers}
+                onRemoveLegacy={(key) => setMyStickers((prev) => prev.filter((k) => k !== key))}
+                onSend={(key) => void handleSendSticker(key)}
+              />
+            )}
           </div>
         </>
+      )}
+
+      {stickerPreview && (
+        <StickerPreview
+          value={stickerPreview}
+          uid={currentUid}
+          isAdmin={isAdmin}
+          nameOf={(uid) => nameOf(uid)}
+          isFavorite={stickerPrefs.favorites.includes(stickerPreview)}
+          onToggleFavorite={isGuest ? undefined : () => toggleFavoriteSticker(currentUid, stickerPreview)}
+          onSend={() => {
+            void handleSendSticker(stickerPreview);
+            setStickerPreview(null);
+          }}
+          onClose={() => setStickerPreview(null)}
+        />
       )}
 
       {showLocationPicker && (

@@ -190,6 +190,32 @@ export function useStickersOfPack(pack: StickerPack | null | undefined, uid: str
   return list;
 }
 
+/** 🙋 my stickers (all my packs), or «الربع»: what the members shared lately. */
+export function useStickerList(kind: 'mine' | 'rab3', uid: string | null | undefined, enabled: boolean): Sticker[] | null {
+  const [list, setList] = useState<Sticker[] | null>(() => packStickerCache.get(`@${kind}`) || null);
+  useEffect(() => {
+    if (!uid || !enabled) return;
+    const col = collection(db, 'stickers');
+    const q =
+      kind === 'mine'
+        ? query(col, where('ownerUid', '==', uid), limit(200))
+        : query(col, where('shared', '==', true), limit(200));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const out = snap.docs
+          .map((d) => parseSticker(d.id, d.data()))
+          .filter((s): s is Sticker => !!s)
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        packStickerCache.set(`@${kind}`, out);
+        setList(out);
+      },
+      () => setList((cur) => cur || [])
+    );
+  }, [kind, uid, enabled]);
+  return list;
+}
+
 /** One sticker's doc and its pack (for the big preview in the chat). */
 export async function getStickerInfo(stickerId: string): Promise<{ sticker: Sticker; pack: StickerPack | null } | null> {
   try {
