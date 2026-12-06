@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Images, TextAa, X, PaperPlaneRight, FilmStrip } from '@phosphor-icons/react';
+import { Camera, Images, TextAa, X, PaperPlaneRight, FilmStrip, VideoCamera } from '@phosphor-icons/react';
 import { SHEET_PANEL, SheetPortal } from '../components/SheetPortal';
 import {
   blobToDataUrl,
   compressVideoForStory,
-  readVideoDuration,
+  isVideoFile,
+  probeVideo,
   uploadChunkedBlobAsset,
   uploadMediaAsset,
 } from '../utils/media';
@@ -19,8 +20,22 @@ const MAX_VIDEO_SEC = 30;
 
 type Draft =
   | { kind: 'image'; file: File; url: string }
-  | { kind: 'video'; file: File; url: string; duration: number }
+  | {
+      kind: 'video';
+      file: File;
+      url: string;
+      duration: number;
+      /** Already re-encoded to mp4/webm on pick (iPhone .MOV etc.): upload as is. */
+      converted: boolean;
+    }
   | { kind: 'text' };
+
+const hasArabic = (t: string) => /[\u0600-\u06FF]/.test(t);
+/** Our own errors are already Arabic; anything else (Firebase, browser) gets `fallback`. */
+const friendly = (err: unknown, fallback: string) =>
+  err instanceof Error && err.message && hasArabic(err.message) ? err.message : fallback;
+
+const isImageFile = (f: File) => f.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp|gif)$/i.test(f.name);
 
 /** Photo → max 1080px, WebP (or JPEG) ~80%. */
 async function compressStoryImage(file: File): Promise<{ blob: Blob; mimeType: string }> {
@@ -65,8 +80,12 @@ export const StoryComposer: React.FC<{
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState('');
   const cameraRef = useRef<HTMLInputElement | null>(null);
-  const galleryRef = useRef<HTMLInputElement | null>(null);
   const videoCamRef = useRef<HTMLInputElement | null>(null);
+  const galleryImageRef = useRef<HTMLInputElement | null>(null);
+  const galleryVideoRef = useRef<HTMLInputElement | null>(null);
+  /** Checking / converting a picked video before the preview. */
+  const [preparing, setPreparing] = useState('');
+  const [prepProgress, setPrepProgress] = useState(0);
 
   useEffect(
     () => () => {
@@ -78,15 +97,49 @@ export const StoryComposer: React.FC<{
   const pick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
-    if (file.type.startsWith('video/')) {
-      const duration = await readVideoDuration(file);
-      setTrimStart(0);
-      setDraft({ kind: 'video', file, url: URL.createObjectURL(file), duration });
-    } else if (file.type.startsWith('image/')) {
-      setDraft({ kind: 'image', file, url: URL.createObjectURL(file) });
-    } else {
-      toast('اختر صورة أو مقطع');
+    if (!file || preparing) return;
+    try {
+      if (isVideoFile(file)) {
+        setPrepProgress(0);
+        setPreparing('نفحص المقطع…');
+        const probe = await probeVideo(file);
+        if (probe.playable && probe.duration > 0) {
+          setTrimStart(0);
+          setDraft({ kind: 'video', file, url: URL.createObjectURL(file), duration: probe.duration, converted: false });
+          return;
+        }
+        // This browser can't preview it as is (e.g. iPhone .MOV / HEVC): re-encode first.
+        console.warn('[story] picked video not playable as is', file.type, file.name, probe);
+        setPreparing('نحوّل المقطع عشان يشتغل…');
+        const out = await compressVideoForStory(file, {
+          startSec: 0,
+          maxSec: MAX_VIDEO_SEC,
+          onProgress: setPrepProgress,
+        });
+        const ext = out.mimeType.includes('webm') ? 'webm' : out.mimeType.includes('quicktime') ? 'mov' : 'mp4';
+        const converted = new File([out.blob], `story.${ext}`, { type: out.mimeType });
+        const check = await probeVideo(converted);
+        if (!check.playable) throw new Error('ما قدرنا نشغّل المقطع حتى بعد التحويل، جرّب مقطع ثاني');
+        setTrimStart(0);
+        setDraft({
+          kind: 'video',
+          file: converted,
+          url: URL.createObjectURL(converted),
+          duration: check.duration || out.durationSec,
+          converted: out.blob !== file,
+        });
+        if (probe.duration > MAX_VIDEO_SEC + 0.5) toast('المقطع أطول من ٣٠ ثانية، أخذنا أول ٣٠ ثانية');
+      } else if (isImageFile(file)) {
+        setDraft({ kind: 'image', file, url: URL.createObjectURL(file) });
+      } else {
+        toast('هالملف مو صورة ولا مقطع، اختر صورة أو مقطع');
+      }
+    } catch (err) {
+      console.warn('[story] pick failed', err);
+      toast(friendly(err, 'ما قدرنا نفتح الملف، جرّب مرة ثانية'));
+    } finally {
+      setPreparing('');
+      setPrepProgress(0);
     }
   };
 
@@ -129,20 +182,34 @@ export const StoryComposer: React.FC<{
         }
         await onPublish({ type: 'image', mediaRef, mimeType, text: '', bg: '', caption: caption.trim(), durationSec: 6 });
       } else {
-        setStage('نجهّز المقطع (٧٢٠p)…');
-        const out = await compressVideoForStory(draft.file, {
-          startSec: draft.duration > MAX_VIDEO_SEC ? trimStart : 0,
-          maxSec: MAX_VIDEO_SEC,
-          onProgress: (f) => setProgress(f * 0.6),
-        });
+        let out: { blob: Blob; mimeType: string; durationSec: number };
+        if (draft.converted) {
+          out = { blob: draft.file, mimeType: draft.file.type || 'video/mp4', durationSec: Math.round(draft.duration) };
+        } else {
+          setStage('نجهّز المقطع (٧٢٠p)…');
+          out = await compressVideoForStory(draft.file, {
+            startSec: draft.duration > MAX_VIDEO_SEC ? trimStart : 0,
+            maxSec: MAX_VIDEO_SEC,
+            onProgress: (f) => setProgress(f * 0.6),
+          });
+        }
         setStage('نرفع…');
-        const mediaRef = await uploadChunkedBlobAsset({
-          ownerUid: currentUid,
-          kind: 'chat_video',
-          mimeType: out.mimeType,
-          blob: out.blob,
-          onProgress: (f) => setProgress(0.6 + f * 0.4),
-        });
+        const base = draft.converted ? 0 : 0.6;
+        let mediaRef: string;
+        try {
+          mediaRef = await uploadChunkedBlobAsset({
+            ownerUid: currentUid,
+            kind: 'chat_video',
+            mimeType: out.mimeType,
+            blob: out.blob,
+            onProgress: (f) => setProgress(base + f * (1 - base)),
+          });
+        } catch (err) {
+          console.warn('[story] video upload failed', err);
+          throw new Error(
+            friendly(err, out.blob.size > 9 * 1024 * 1024 ? 'المقطع كبير مرة وما انرفع، قصّره وجرّب' : 'ما انرفع المقطع، تأكد من النت وجرّب مرة ثانية')
+          );
+        }
         await onPublish({
           type: 'video',
           mediaRef,
@@ -155,7 +222,8 @@ export const StoryComposer: React.FC<{
       }
       onClose();
     } catch (err) {
-      toast(err instanceof Error && err.message ? err.message : 'ما نزل الستوري، جرّب مرة ثانية');
+      console.warn('[story] publish failed', err);
+      toast(friendly(err, 'ما نزل الستوري، تأكد من النت وجرّب مرة ثانية'));
     } finally {
       setBusy(false);
       setStage('');
@@ -166,7 +234,14 @@ export const StoryComposer: React.FC<{
     <>
       <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={pick} />
       <input ref={videoCamRef} type="file" accept="video/*" capture="environment" className="hidden" onChange={pick} />
-      <input ref={galleryRef} type="file" accept="image/*,video/*" className="hidden" onChange={pick} />
+      <input ref={galleryImageRef} type="file" accept="image/*" className="hidden" onChange={pick} />
+      <input
+        ref={galleryVideoRef}
+        type="file"
+        accept="video/*,video/mp4,video/quicktime"
+        className="hidden"
+        onChange={pick}
+      />
     </>
   );
 
@@ -188,7 +263,7 @@ export const StoryComposer: React.FC<{
           dir="rtl"
           style={FONT}
           className="chat-fade-in fixed inset-0 z-[100] flex items-end justify-center bg-black/75 backdrop-blur-sm"
-          onClick={onClose}
+          onClick={preparing ? undefined : onClose}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -199,9 +274,25 @@ export const StoryComposer: React.FC<{
             <div className="grid grid-cols-2 gap-2.5">
               {opt(<Camera weight="duotone" className="h-7 w-7 text-[#D4AF37]" />, 'صوّر', () => cameraRef.current?.click())}
               {opt(<FilmStrip weight="duotone" className="h-7 w-7 text-[#D4AF37]" />, 'صوّر مقطع', () => videoCamRef.current?.click())}
-              {opt(<Images weight="duotone" className="h-7 w-7 text-[#D4AF37]" />, 'من المعرض', () => galleryRef.current?.click())}
-              {opt(<TextAa weight="duotone" className="h-7 w-7 text-[#D4AF37]" />, 'اكتب كلام', () => setDraft({ kind: 'text' }))}
+              {opt(<Images weight="duotone" className="h-7 w-7 text-[#D4AF37]" />, 'صورة من الاستوديو', () => galleryImageRef.current?.click())}
+              {opt(<VideoCamera weight="duotone" className="h-7 w-7 text-[#D4AF37]" />, 'مقطع من الاستوديو', () => galleryVideoRef.current?.click())}
+              <div className="col-span-2">
+                {opt(<TextAa weight="duotone" className="h-7 w-7 text-[#D4AF37]" />, 'اكتب كلام', () => setDraft({ kind: 'text' }))}
+              </div>
             </div>
+            {preparing && (
+              <div className="mt-3 flex flex-col items-center gap-2 rounded-2xl border border-[#D4AF37]/25 bg-[#140C07] px-3 py-3">
+                <div className="flex items-center gap-2 text-[13px] font-bold text-[#F3D98B]">
+                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#D4AF37] border-t-transparent" />
+                  {preparing}
+                </div>
+                {prepProgress > 0 && (
+                  <div className="h-1.5 w-40 overflow-hidden rounded-full bg-white/15">
+                    <div className="h-full bg-[#D4AF37]" style={{ width: `${Math.round(prepProgress * 100)}%` }} />
+                  </div>
+                )}
+              </div>
+            )}
             <p className="mt-3 text-center text-[11.5px] text-[#8E7963]">يختفي بعد ٢٤ ساعة · المقطع لين ٣٠ ثانية</p>
             {inputs}
           </div>
@@ -256,7 +347,15 @@ export const StoryComposer: React.FC<{
           ) : draft.kind === 'image' ? (
             <img src={draft.url} alt="" className="max-h-full max-w-full object-contain" />
           ) : (
-            <video src={draft.url} playsInline muted autoPlay loop className="max-h-full max-w-full object-contain" />
+            <video
+              src={draft.url}
+              playsInline
+              muted
+              autoPlay
+              loop
+              onError={() => toast('المعاينة ما اشتغلت على جهازك، بس تقدر تنزّله وبنجهّزه قبل الرفع')}
+              className="max-h-full max-w-full object-contain"
+            />
           )}
           {busy && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55">

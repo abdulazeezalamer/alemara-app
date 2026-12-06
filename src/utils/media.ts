@@ -344,27 +344,83 @@ export async function deleteMediaAsset(mediaId: string): Promise<void> {
 }
 
 export function readVideoDuration(file: Blob): Promise<number> {
+  return probeVideo(file).then((p) => p.duration);
+}
+
+/** File looks like a video (iOS sometimes leaves file.type empty for .MOV). */
+export function isVideoFile(file: File): boolean {
+  return file.type.startsWith('video/') || /\.(mov|mp4|m4v|webm|3gp|qt|hevc|mkv)$/i.test(file.name);
+}
+
+/**
+ * A format every phone can play back (mp4/webm). iPhone .MOV (QuickTime, often HEVC)
+ * plays on iPhones but not on most Android phones, so it gets re-encoded.
+ */
+export function isPortableVideo(file: Blob & { name?: string }): boolean {
+  const t = (file.type || '').toLowerCase();
+  if (t.includes('quicktime') || /\.(mov|qt|hevc)$/i.test(file.name || '')) return false;
+  return t.startsWith('video/mp4') || t.startsWith('video/webm') || /\.(mp4|m4v|webm)$/i.test(file.name || '');
+}
+
+export interface VideoProbe {
+  /** Seconds, 0 when unknown. */
+  duration: number;
+  /** This browser decoded a frame (so it can preview and re-encode it). */
+  playable: boolean;
+  width: number;
+  height: number;
+}
+
+/**
+ * Loads a picked video far enough to know its length and whether this browser can
+ * decode it. Never hangs: iOS sometimes fires neither loadedmetadata nor error for
+ * a blob, so everything is bounded by a timeout.
+ */
+export function probeVideo(file: Blob, timeoutMs = 8000): Promise<VideoProbe> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const v = document.createElement('video');
-    v.preload = 'metadata';
+    v.preload = 'auto';
     v.muted = true;
     v.playsInline = true;
-    const done = (d: number) => {
-      URL.revokeObjectURL(url);
-      resolve(d);
-    };
-    v.onloadedmetadata = () => {
-      if (Number.isFinite(v.duration) && v.duration > 0) return done(v.duration);
-      // Some recordings report Infinity until seeked.
-      v.currentTime = 1e7;
-      v.ontimeupdate = () => {
-        v.ontimeupdate = null;
-        done(Number.isFinite(v.duration) ? v.duration : 0);
+    v.setAttribute('playsinline', '');
+    let duration = 0;
+    let settled = false;
+    const done = (playable: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      const res = {
+        duration: Number.isFinite(v.duration) && v.duration > 0 ? v.duration : duration,
+        playable: playable && v.videoWidth > 0,
+        width: v.videoWidth,
+        height: v.videoHeight,
       };
+      v.removeAttribute('src');
+      v.load();
+      URL.revokeObjectURL(url);
+      resolve(res);
     };
-    v.onerror = () => done(0);
+    const timer = window.setTimeout(() => done(v.readyState >= 2), timeoutMs);
+    v.onloadedmetadata = () => {
+      if (Number.isFinite(v.duration) && v.duration > 0) duration = v.duration;
+      else {
+        // Some recordings report Infinity until seeked to the end.
+        v.ontimeupdate = () => {
+          v.ontimeupdate = null;
+          if (Number.isFinite(v.duration)) duration = v.duration;
+          v.currentTime = 0;
+        };
+        v.currentTime = 1e7;
+      }
+    };
+    v.onloadeddata = () => {
+      if (duration > 0 || (Number.isFinite(v.duration) && v.duration > 0)) done(true);
+      else window.setTimeout(() => done(true), 600);
+    };
+    v.onerror = () => done(false);
     v.src = url;
+    v.load();
   });
 }
 
@@ -378,6 +434,7 @@ export async function compressVideoForStory(
   opts: { startSec: number; maxSec: number; onProgress?: (f: number) => void }
 ): Promise<{ blob: Blob; mimeType: string; durationSec: number }> {
   const fullDuration = await readVideoDuration(file);
+  const portable = isPortableVideo(file);
   const want = Math.min(opts.maxSec, Math.max(1, fullDuration - opts.startSec || opts.maxSec));
 
   const canRecord =
@@ -393,7 +450,7 @@ export async function compressVideoForStory(
     if (fullDuration > opts.maxSec + 0.5) {
       throw new Error('المقطع لازم ما يزيد عن ٣٠ ثانية');
     }
-    return { blob: file, mimeType: file.type || 'video/mp4', durationSec: Math.round(want) };
+    return { blob: file, mimeType: file.type || 'video/quicktime', durationSec: Math.round(want) };
   }
 
   const url = URL.createObjectURL(file);
@@ -406,9 +463,18 @@ export async function compressVideoForStory(
 
   try {
     await new Promise<void>((resolve, reject) => {
-      video.onloadeddata = () => resolve();
-      video.onerror = () => reject(new Error('تعذر قراءة المقطع'));
+      const t = window.setTimeout(() => reject(new Error('READ')), 12000);
+      video.onloadeddata = () => {
+        window.clearTimeout(t);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(t);
+        reject(new Error('READ'));
+      };
+      video.load();
     });
+    if (!video.videoWidth || !video.videoHeight) throw new Error('READ');
     const scale = Math.min(1, 720 / Math.min(video.videoWidth, video.videoHeight || 720));
     const w = Math.max(2, Math.round((video.videoWidth * scale) / 2) * 2);
     const h = Math.max(2, Math.round((video.videoHeight * scale) / 2) * 2);
@@ -424,6 +490,7 @@ export async function compressVideoForStory(
     try {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       audioCtx = new AC();
+      audioCtx.resume().catch(() => {});
       const src = audioCtx.createMediaElementSource(video);
       const dest = audioCtx.createMediaStreamDestination();
       src.connect(dest);
@@ -460,24 +527,50 @@ export async function compressVideoForStory(
     };
     const stopped = new Promise<void>((r) => (recorder.onstop = () => r()));
     recorder.start(1000);
-    await video.play();
+    try {
+      await video.play();
+    } catch {
+      // Autoplay with sound refused (no tap anymore): keep the picture, drop the sound.
+      video.muted = true;
+      await video.play();
+    }
+    // Stuck playback must not hang forever.
+    const guard = window.setTimeout(() => {
+      if (recorder.state !== 'inactive') recorder.stop();
+    }, (want + 15) * 1000);
     draw();
     await stopped;
+    window.clearTimeout(guard);
     cancelAnimationFrame(raf);
     audioCtx?.close().catch(() => {});
     stream.getTracks().forEach((t) => t.stop());
     const blob = new Blob(parts, { type: mimeType.split(';')[0] });
-    if (blob.size < 1000) throw new Error('empty');
-    // Keep whichever is smaller when no trimming was needed.
-    if (opts.startSec === 0 && fullDuration <= opts.maxSec + 0.5 && file.size < blob.size) {
+    if (blob.size < 1000) throw new Error('EMPTY');
+    // Keep whichever is smaller when no trimming was needed (only for mp4/webm:
+    // a .MOV is always re-encoded so Android phones can play it).
+    if (portable && opts.startSec === 0 && fullDuration > 0 && fullDuration <= opts.maxSec + 0.5 && file.size < blob.size) {
       return { blob: file, mimeType: file.type || 'video/mp4', durationSec: Math.round(want) };
     }
     return { blob, mimeType: mimeType.split(';')[0], durationSec: Math.round(want) };
-  } catch {
-    if (fullDuration <= opts.maxSec + 0.5) {
-      return { blob: file, mimeType: file.type || 'video/mp4', durationSec: Math.round(want) };
+  } catch (err) {
+    console.warn('[story] video re-encode failed', err);
+    const unreadable = err instanceof Error && err.message === 'READ';
+    if (!unreadable && fullDuration > 0 && fullDuration <= opts.maxSec + 0.5) {
+      // This phone plays it, only re-encoding failed: send it as it is.
+      return { blob: file, mimeType: file.type || (portable ? 'video/mp4' : 'video/quicktime'), durationSec: Math.round(want) };
     }
-    throw new Error('ما قدرنا نقص المقطع على هالجهاز، اختر مقطع ما يزيد عن ٣٠ ثانية');
+    if (unreadable) {
+      throw new Error(
+        portable
+          ? 'جهازك ما قدر يقرأ هالمقطع، جرّب مقطع ثاني'
+          : 'جهازك ما يقدر يقرأ مقطع الآيفون (MOV/HEVC). جرّب من الآيفون نفسه، أو غيّر بالآيفون: الإعدادات ← الكاميرا ← التنسيقات ← «الأكثر توافقاً»'
+      );
+    }
+    throw new Error(
+      fullDuration > opts.maxSec + 0.5
+        ? 'ما قدرنا نقص المقطع على هالجهاز، اختر مقطع ما يزيد عن ٣٠ ثانية'
+        : 'ما قدرنا نجهّز المقطع على هالجهاز، جرّب مقطع ثاني'
+    );
   } finally {
     URL.revokeObjectURL(url);
   }
