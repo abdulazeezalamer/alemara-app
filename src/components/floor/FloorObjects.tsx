@@ -1,6 +1,7 @@
 import React from 'react';
 import type { FamilyEvent, JamiaCollection, Member } from '../../types/diwaniya';
 import { DiwaniyaFloor } from './DiwaniyaFloor';
+import { DhikrLine } from './DhikrLine';
 
 export interface FloorObjectsProps {
   currentUid: string;
@@ -22,5 +23,8 @@ export interface FloorObjectsProps {
  * component, so any of them can later be swapped for a picture.
  */
 export const FloorObjects: React.FC<FloorObjectsProps> = ({ roomShiftPx }) => (
-  <DiwaniyaFloor remeasureKey={roomShiftPx} render={() => null} />
+  <DiwaniyaFloor
+    remeasureKey={roomShiftPx}
+    render={(b) => <>{b.dhikr && <DhikrLine box={b.dhikr} />}</>}
+  />
 );
