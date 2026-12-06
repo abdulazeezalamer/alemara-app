@@ -45,6 +45,7 @@ import { unreadLabel, useChatUnread } from './utils/chatUnread';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthGate } from './components/AuthGate';
 import { QuotaClosed, isQuotaError } from './components/QuotaClosed';
+import { OnboardingBanner } from './components/OnboardingBanner';
 import { ChatView } from './components/ChatView';
 import { DiwaniyaRoom } from './components/DiwaniyaRoom';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -934,6 +935,7 @@ function DiwaniyaAppShell() {
 
       <OfflineIndicator />
       <SharedStickerHost uid={user?.uid ?? null} enabled={isApproved} isAdmin={isAdmin} />
+      {user && <OnboardingBanner uid={user.uid} enabled={isApproved} />}
     </div>
     </ViewportProvider>
     </MemberMenuProvider>
