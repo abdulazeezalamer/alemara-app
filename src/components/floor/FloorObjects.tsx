@@ -4,6 +4,7 @@ import { DiwaniyaFloor } from './DiwaniyaFloor';
 import { DhikrLine } from './DhikrLine';
 import { WeatherWindow } from './WeatherWindow';
 import { PrayerBoard } from './PrayerBoard';
+import { EventInvite } from './EventInvite';
 
 export interface FloorObjectsProps {
   currentUid: string;
@@ -24,7 +25,13 @@ export interface FloorObjectsProps {
  * Everything on the majlis floor (and the weather at the window). Each object is its own
  * component, so any of them can later be swapped for a picture.
  */
-export const FloorObjects: React.FC<FloorObjectsProps> = ({ roomShiftPx, isGuest }) => (
+export const FloorObjects: React.FC<FloorObjectsProps> = ({
+  roomShiftPx,
+  isGuest,
+  events,
+  onOpenEvent,
+  onCreateEvent,
+}) => (
   <DiwaniyaFloor
     remeasureKey={roomShiftPx}
     render={(b, roomW) => (
@@ -32,6 +39,9 @@ export const FloorObjects: React.FC<FloorObjectsProps> = ({ roomShiftPx, isGuest
         <WeatherWindow roomW={roomW} />
         {b.prayer && <PrayerBoard box={b.prayer} canRead={!isGuest} />}
         {b.dhikr && <DhikrLine box={b.dhikr} />}
+        {!isGuest && b.event && (
+          <EventInvite box={b.event} events={events} onOpenEvent={onOpenEvent} onCreateEvent={onCreateEvent} />
+        )}
       </>
     )}
   />
