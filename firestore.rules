@@ -428,7 +428,7 @@ service cloud.firestore {
 
     function isValidMediaAsset(data) {
       return data.keys().hasAll(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'createdAt']) &&
-        data.keys().hasOnly(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'chunkCount', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'chunkCount', 'r2Key', 'size', 'createdAt']) &&
         isValidId(data.ownerUid) &&
         data.kind in ['avatar', 'portrait', 'chat_image', 'chat_voice', 'chat_video', 'chat_file', 'radio_audio', 'sticker', 'sticker_src', 'game_rom'] &&
         isValidString(data.mimeType, 3, 64) &&
@@ -436,12 +436,20 @@ service cloud.firestore {
         // A radio clip (≤ 10 MB) may take 24 chunks; everything else keeps 20.
         (!('chunkCount' in data) || (data.chunkCount is number && data.chunkCount >= 1 &&
           data.chunkCount <= (data.kind == 'radio_audio' ? 24 : 20))) &&
-        // A sticker is a WebP of at most 500 KB: chunked, 2 chunks at most.
+        // A file kept in Cloudflare R2 (the Worker checked its size): the doc holds only its key.
+        (!('r2Key' in data) || (data.dataUrl == 'r2file' && isValidString(data.r2Key, 20, 120) &&
+          data.r2Key.matches('^[a-z_]+/[0-9a-f-]{36,60}$') &&
+          data.size is int && data.size > 0 && data.size <= 26214400 && !('chunkCount' in data))) &&
+        (data.dataUrl != 'r2file' || 'r2Key' in data) &&
+        // A sticker is a WebP of at most 500 KB: chunked (2 chunks at most) or in R2.
         (data.kind != 'sticker' ||
-          (data.mimeType == 'image/webp' && data.dataUrl == 'chunked' && 'chunkCount' in data && data.chunkCount <= 2)) &&
-        // A shared game (ألعاب الربع المجانية) is at most 8 MB: chunked, 19 chunks at most.
+          (data.mimeType == 'image/webp' && (
+            (data.dataUrl == 'chunked' && 'chunkCount' in data && data.chunkCount <= 2) ||
+            (data.dataUrl == 'r2file' && data.size <= 614400)))) &&
+        // A shared game (ألعاب الربع المجانية) is at most 8 MB: chunked (19 chunks at most) or in R2.
         (data.kind != 'game_rom' ||
-          (data.dataUrl == 'chunked' && 'chunkCount' in data && data.chunkCount <= 19)) &&
+          (data.dataUrl == 'chunked' && 'chunkCount' in data && data.chunkCount <= 19) ||
+          (data.dataUrl == 'r2file' && data.size <= 9437184)) &&
         data.createdAt is timestamp;
     }
 

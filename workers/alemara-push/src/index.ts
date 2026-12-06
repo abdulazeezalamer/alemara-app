@@ -4,7 +4,7 @@
  *   POST /push   send a push (FCM HTTP v1) to members, honouring each one's notifyPref / mutes
  *   POST /turn   short-lived Cloudflare TURN credentials for WebRTC calls  → { iceServers }
  *   cron         every minute: the adhan (push + a line in the group), see runAdhan;
- *                every 30 minutes: event reminders (a day before + two hours before) and jamia deadlines
+ *                every hour: event reminders (a day before + two hours before) and jamia deadlines
  *
  * Every request needs `Authorization: Bearer <Firebase ID token>`; the Worker verifies it
  * against Google's public keys and checks the caller's membership in Firestore itself
@@ -25,6 +25,8 @@ export interface Env {
   TURN_KEY_API_TOKEN?: string;
   /** Workers KV (free tier): the day's prayer times, subscribers, settings, sent marks. */
   ALEMARA_KV?: KVNamespace;
+  /** R2 (free tier, 10 GB): the app's pictures, voice notes, clips, stickers… (see /media). */
+  MEDIA?: R2Bucket;
 }
 
 type PushType = 'message' | 'mention' | 'call' | 'majlis' | 'event' | 'jamia' | 'approval' | 'story' | 'test' | 'adhan';
@@ -64,7 +66,11 @@ export default {
     const url = new URL(req.url);
     try {
       if (req.method === 'GET' && url.pathname === '/') {
-        return json({ ok: true, service: 'alemara-push' }, 200, cors);
+        return json({ ok: true, service: 'alemara-push', media: Boolean(env.MEDIA) }, 200, cors);
+      }
+      // Media files are public by an unguessable key, cached for a year at Cloudflare's edge.
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/media/')) {
+        return await serveMedia(req, env, url, ctx);
       }
       if (req.method !== 'POST') return json({ error: 'method' }, 405, cors);
       if (origin && !isAllowedOrigin(env, origin)) return json({ error: 'origin' }, 403, cors);
@@ -73,6 +79,7 @@ export default {
       const claims = await verifyIdToken(token, env);
       if (!claims) return json({ error: 'auth' }, 401, cors);
 
+      if (url.pathname === '/media') return await handleMediaUpload(req, env, claims, cors);
       if (url.pathname === '/push') return await handlePush(req, env, ctx, claims, cors);
       if (url.pathname === '/turn') return await handleTurn(env, claims, cors);
       return json({ error: 'not found' }, 404, cors);
@@ -85,8 +92,8 @@ export default {
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     const at = event.scheduledTime || Date.now();
     ctx.waitUntil(runAdhan(env, at).catch((e) => console.error('adhan failed', e)));
-    // The cron runs every minute for the adhan; the reminders keep their half-hour beat.
-    if (new Date(at).getUTCMinutes() % 30 === 0) {
+    // The cron runs every minute for the adhan; the reminders run once an hour (fewer Firestore reads).
+    if (new Date(at).getUTCMinutes() === 0) {
       ctx.waitUntil(runReminders(env).catch((e) => console.error('reminders failed', e)));
     }
   },
@@ -106,8 +113,8 @@ function isAllowedOrigin(env: Env, origin: string) {
 
 function corsHeaders(env: Env, origin: string): Record<string, string> {
   const h: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Media-Kind',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -134,7 +141,18 @@ interface Caller {
   guest: boolean;
 }
 
+/** Per-isolate memory: a caller's membership barely changes, so most requests read nothing. */
+const callers = new Map<string, { at: number; caller: Caller }>();
+
 async function loadCaller(env: Env, claims: Claims): Promise<Caller> {
+  const hit = callers.get(claims.uid);
+  if (hit && Date.now() - hit.at < 600_000) return hit.caller;
+  const caller = await readCaller(env, claims);
+  callers.set(claims.uid, { at: Date.now(), caller });
+  return caller;
+}
+
+async function readCaller(env: Env, claims: Claims): Promise<Caller> {
   const verified = claims.email_verified === true || claims.firebase?.sign_in_provider === 'phone';
   const [member, adminDoc, guest] = await getDocs(env, [
     `members/${claims.uid}`,
@@ -160,6 +178,94 @@ async function loadCaller(env: Env, claims: Claims): Promise<Caller> {
     admin,
     guest: verified && guestActive,
   };
+}
+
+/* ============================== /media (R2) ============================== */
+
+const MEDIA_KINDS: Record<string, number> = {
+  avatar: 3 << 20,
+  portrait: 3 << 20,
+  chat_image: 8 << 20,
+  chat_voice: 6 << 20,
+  chat_video: 25 << 20,
+  chat_file: 25 << 20,
+  radio_audio: 12 << 20,
+  sticker: 600 << 10,
+  sticker_src: 8 << 20,
+  game_rom: 9 << 20,
+};
+
+/** Who may upload: approved members and active guests (kept 10 min per uid, so most uploads cost no read). */
+const uploaders = new Map<string, { at: number; ok: boolean; admin: boolean }>();
+
+async function canUpload(env: Env, claims: Claims) {
+  const hit = uploaders.get(claims.uid);
+  if (hit && Date.now() - hit.at < 600_000) return hit;
+  const caller = await loadCaller(env, claims);
+  const v = { at: Date.now(), ok: caller.approved || caller.guest, admin: caller.admin };
+  uploaders.set(claims.uid, v);
+  return v;
+}
+
+async function handleMediaUpload(req: Request, env: Env, claims: Claims, cors: Record<string, string>) {
+  if (!env.MEDIA) return json({ error: 'media off' }, 503, cors);
+  const kind = (req.headers.get('X-Media-Kind') || '').trim();
+  const max = MEDIA_KINDS[kind];
+  if (!max) return json({ error: 'kind' }, 400, cors);
+  const who = await canUpload(env, claims);
+  if (!who.ok) return json({ error: 'forbidden' }, 403, cors);
+  if (kind === 'game_rom' && !who.admin) return json({ error: 'forbidden' }, 403, cors);
+  const declared = Number(req.headers.get('Content-Length') || '0');
+  if (declared > max) return json({ error: 'too big' }, 413, cors);
+  const body = await req.arrayBuffer();
+  if (body.byteLength === 0) return json({ error: 'empty' }, 400, cors);
+  if (body.byteLength > max) return json({ error: 'too big' }, 413, cors);
+  const type = (req.headers.get('Content-Type') || 'application/octet-stream').slice(0, 64);
+  const key = `${kind}/${crypto.randomUUID()}${crypto.randomUUID().slice(0, 8)}`;
+  await env.MEDIA.put(key, body, {
+    httpMetadata: { contentType: type, cacheControl: 'public, max-age=31536000, immutable' },
+    customMetadata: { owner: claims.uid },
+  });
+  return json({ key, size: body.byteLength }, 200, cors);
+}
+
+async function serveMedia(req: Request, env: Env, url: URL, ctx: ExecutionContext): Promise<Response> {
+  const open: Record<string, string> = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+  };
+  if (!env.MEDIA) return new Response('media off', { status: 503, headers: open });
+  const key = decodeURIComponent(url.pathname.slice('/media/'.length));
+  if (!/^[a-z_]+\/[0-9a-f-]{36,60}$/.test(key)) return new Response('not found', { status: 404, headers: open });
+
+  // Whole files come from Cloudflare's edge cache after the first view; ranges go to R2.
+  const range = req.headers.get('Range');
+  const cache = (caches as unknown as { default: Cache }).default;
+  const cacheKey = new Request(url.toString(), { method: 'GET' });
+  if (!range && req.method === 'GET') {
+    const hit = await cache.match(cacheKey);
+    if (hit) return hit;
+  }
+  const obj = await env.MEDIA.get(key, range ? { range: req.headers } : undefined);
+  if (!obj) return new Response('not found', { status: 404, headers: open });
+  const headers = new Headers(open);
+  obj.writeHttpMetadata(headers);
+  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('Accept-Ranges', 'bytes');
+  headers.set('ETag', obj.httpEtag);
+  const body = 'body' in obj ? (obj as R2ObjectBody).body : null;
+  if (range && obj.range) {
+    const r = obj.range as { offset?: number; length?: number };
+    const start = r.offset ?? 0;
+    const len = r.length ?? obj.size - start;
+    headers.set('Content-Range', `bytes ${start}-${start + len - 1}/${obj.size}`);
+    headers.set('Content-Length', String(len));
+    return new Response(req.method === 'HEAD' ? null : body, { status: 206, headers });
+  }
+  headers.set('Content-Length', String(obj.size));
+  const res = new Response(req.method === 'HEAD' ? null : body, { status: 200, headers });
+  if (req.method === 'GET') ctx.waitUntil(cache.put(cacheKey, res.clone()).catch(() => {}));
+  return res;
 }
 
 /* ============================== /turn ============================== */
@@ -296,7 +402,7 @@ async function sendToUsers(
   payload: PushPayload,
   opts: { senderUid: string | null; isGroupBroadcast: boolean; report?: FcmResult[] }
 ): Promise<number> {
-  const users = await getDocs(env, uids.map((u) => `users/${u}`));
+  const users = await userDocs(env, uids);
   const jobs: Promise<void>[] = [];
   let sent = 0;
   users.forEach((u, i) => {
@@ -472,7 +578,7 @@ const mem = new Map<string, { at: number; value: unknown }>();
 
 async function cached<T>(env: Env, key: string, ttlS: number, load: () => Promise<T>): Promise<T> {
   const hit = mem.get(key);
-  if (hit && Date.now() - hit.at < Math.min(ttlS, 600) * 1000) return hit.value as T;
+  if (hit && Date.now() - hit.at < Math.min(ttlS, 3600) * 1000) return hit.value as T;
   if (env.ALEMARA_KV) {
     const kv = await env.ALEMARA_KV.get(key, 'json').catch(() => null);
     if (kv !== null) {
@@ -553,7 +659,7 @@ interface AdhanSubscriber {
 
 /** Approved members who want the adhan push (on unless they switched it off). */
 async function adhanSubscribers(env: Env): Promise<AdhanSubscriber[]> {
-  return cached(env, 'adhan:subs', 600, async () => {
+  return cached(env, 'adhan:subs', 3 * 3600, async () => {
     const members = await listApprovedMembers(env);
     const out: AdhanSubscriber[] = [];
     members.forEach((m, uid) => {
@@ -567,7 +673,7 @@ async function adhanSubscribers(env: Env): Promise<AdhanSubscriber[]> {
 
 /** The admin's "رسالة الأذان بالقروب" (on unless switched off). */
 async function adhanGroupMessageOn(env: Env): Promise<boolean> {
-  return cached(env, 'adhan:groupMsg', 600, async () => {
+  return cached(env, 'adhan:groupMsg', 3 * 3600, async () => {
     const s = await getDoc(env, 'diwaniyaSettings/main').catch(() => null);
     return s?.adhanGroupMessage !== false;
   });
@@ -748,7 +854,32 @@ async function runQuery(
     }));
 }
 
+/** users/{uid} (FCM tokens, notify settings), kept 15 minutes per isolate. */
+const userCache = new Map<string, { at: number; doc: Fields | null }>();
+
+async function userDocs(env: Env, uids: string[]): Promise<(Fields | null)[]> {
+  const now = Date.now();
+  const missing = uids.filter((u) => {
+    const hit = userCache.get(u);
+    return !hit || now - hit.at > 15 * 60_000;
+  });
+  if (missing.length > 0) {
+    const docs = await getDocs(env, missing.map((u) => `users/${u}`));
+    missing.forEach((u, i) => userCache.set(u, { at: now, doc: docs[i] }));
+  }
+  return uids.map((u) => userCache.get(u)?.doc ?? null);
+}
+
+let approvedCache: { at: number; map: Map<string, Fields> } | null = null;
+
 async function listApprovedMembers(env: Env): Promise<Map<string, Fields>> {
+  if (approvedCache && Date.now() - approvedCache.at < 10 * 60_000) return approvedCache.map;
+  const map = await readApprovedMembers(env);
+  approvedCache = { at: Date.now(), map };
+  return map;
+}
+
+async function readApprovedMembers(env: Env): Promise<Map<string, Fields>> {
   const rows = await runQuery(env, {
     from: [{ collectionId: 'members' }],
     where: { fieldFilter: { field: { fieldPath: 'approvalStatus' }, op: 'EQUAL', value: { stringValue: 'approved' } } },
@@ -763,6 +894,7 @@ async function listAdmins(env: Env): Promise<string[]> {
 }
 
 async function removeToken(env: Env, uid: string, token: string) {
+  userCache.delete(uid);
   await fsFetch(env, `${docsBase(env)}:commit`, {
     method: 'POST',
     body: JSON.stringify({

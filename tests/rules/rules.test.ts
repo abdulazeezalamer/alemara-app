@@ -522,6 +522,17 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('radio chunk #24 denied', assertFails(setDoc(doc(A, 'media/rmbig/voiceChunks/24'), chunk(24))));
   await t('chunk past chunkCount denied', assertFails(setDoc(doc(A, 'media/rm1/voiceChunks/3'), chunk(3))));
   await t('chunk inside chunkCount ok', assertSucceeds(setDoc(doc(A, 'media/rm1/voiceChunks/2'), chunk(2))));
+
+  // Media kept in Cloudflare R2: the doc holds only the key and size.
+  const r2Key = 'chat_image/0123456789abcdef-0123-4567-89ab-0123456789ab12345678';
+  const r2Doc = (extra: Record<string, unknown> = {}) => ({ ownerUid: 'alice', kind: 'chat_image', mimeType: 'image/jpeg', dataUrl: 'r2file', r2Key, size: 120000, createdAt: serverTimestamp(), ...extra });
+  await t('r2 media doc', assertSucceeds(setDoc(doc(A, 'media/r2a'), r2Doc())));
+  await t('r2 media: bad key denied', assertFails(setDoc(doc(A, 'media/r2b'), r2Doc({ r2Key: '../etc/passwd-0123456789abcdef0123456789' }))));
+  await t('r2 media: r2file without key denied', assertFails(setDoc(doc(A, 'media/r2c'), { ownerUid: 'alice', kind: 'chat_image', mimeType: 'image/jpeg', dataUrl: 'r2file', createdAt: serverTimestamp() })));
+  await t('r2 media: with chunkCount denied', assertFails(setDoc(doc(A, 'media/r2d'), r2Doc({ chunkCount: 2 }))));
+  await t('r2 sticker ok', assertSucceeds(setDoc(doc(A, 'media/r2e'), r2Doc({ kind: 'sticker', mimeType: 'image/webp', size: 400000 }))));
+  await t('r2 sticker too big denied', assertFails(setDoc(doc(A, 'media/r2f'), r2Doc({ kind: 'sticker', mimeType: 'image/webp', size: 900000 }))));
+  await t('r2 media: read back', assertSucceeds(getDoc(doc(A, 'media/r2a'))));
 }
 
 // stickers

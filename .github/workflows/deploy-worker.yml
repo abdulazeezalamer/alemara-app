@@ -79,6 +79,29 @@ jobs:
           echo "KV namespace $TITLE = $KV_ID"
           printf '\n[[kv_namespaces]]\nbinding = "ALEMARA_KV"\nid = "%s"\n' "$KV_ID" >> workers/alemara-push/wrangler.toml
 
+      - name: R2 bucket for the app's media
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -uo pipefail
+          api() { curl -sS -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" "$@"; }
+          ACCOUNT_ID=$(api https://api.cloudflare.com/client/v4/accounts | jq -r '.result[0].id // empty')
+          BUCKET=alemara-media
+          BASE="https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/r2/buckets"
+          FOUND=$(api "$BASE/$BUCKET" | jq -r '.success // false')
+          if [ "$FOUND" != "true" ]; then
+            CREATED=$(api -X POST "$BASE" --data "{\"name\":\"$BUCKET\"}" | tee /tmp/r2.json | jq -r '.success // false')
+            if [ "$CREATED" != "true" ]; then
+              echo "::warning::R2 bucket $BUCKET not available (is R2 enabled in the dashboard, and does the API token have Workers R2 Storage: Edit?). Deploying without it; the app keeps storing media in Firestore."
+              jq -c '.errors' /tmp/r2.json || true
+              echo "### R2 مو مفعّل ⚠️ — الميديا للحين تنخزن بـ Firestore. فعّل R2 وأضف صلاحية Workers R2 Storage: Edit للتوكن، وبعدين شغّل هالـ Action مرة ثانية." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "R2 bucket $BUCKET ready"
+          printf '\n[[r2_buckets]]\nbinding = "MEDIA"\nbucket_name = "%s"\n' "$BUCKET" >> workers/alemara-push/wrangler.toml
+          echo "### R2 جاهز ✅ (alemara-media)" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Install Worker dependencies
         working-directory: workers/alemara-push
         run: npm ci --no-audit --no-fund

@@ -12,6 +12,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebaseConfig';
 import { VALIDATION_LIMITS } from '../types/diwaniya';
+import { cacheDelete, cacheGet, cachePut, disableR2, downloadFromR2, uploadToR2 } from './mediaStore';
 
 const memoryMediaCache = new Map<string, string>();
 const memoryVoiceBlobUrlCache = new Map<string, string>();
@@ -19,6 +20,52 @@ const memoryVoiceBlobUrlCache = new Map<string, string>();
 export function createSafeId(prefix = 'id'): string {
   const rand = Math.random().toString(36).slice(2, 10);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+/** A tiny media doc pointing at an R2 file (no data in Firestore). */
+async function writeR2MediaDoc(params: {
+  mediaId: string;
+  ownerUid: string;
+  kind: string;
+  mimeType: string;
+  r2: { key: string; size: number } | null;
+}): Promise<boolean> {
+  if (!params.r2) return false;
+  try {
+    await writeR2Doc({ ...params, r2: params.r2 });
+    return true;
+  } catch {
+    // e.g. the rules that allow R2 docs aren't deployed yet: use the old way this session.
+    disableR2();
+    return false;
+  }
+}
+
+async function writeR2Doc(params: {
+  mediaId: string;
+  ownerUid: string;
+  kind: string;
+  mimeType: string;
+  r2: { key: string; size: number };
+}) {
+  await setDoc(doc(db, 'media', params.mediaId), {
+    ownerUid: params.ownerUid,
+    kind: params.kind,
+    mimeType: params.mimeType.slice(0, 64),
+    dataUrl: 'r2file',
+    r2Key: params.r2.key,
+    size: params.r2.size,
+    createdAt: serverTimestamp(),
+  });
+}
+
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  const comma = dataUrl.indexOf(',');
+  if (!dataUrl.startsWith('data:') || comma === -1) return null;
+  const meta = dataUrl.slice(5, comma);
+  const mime = meta.split(';')[0] || 'application/octet-stream';
+  if (!meta.includes(';base64')) return new Blob([decodeURIComponent(dataUrl.slice(comma + 1))], { type: mime });
+  return new Blob([base64ToUint8Array(dataUrl.slice(comma + 1))], { type: mime });
 }
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -212,6 +259,13 @@ export async function uploadMediaAsset(params: {
   const mediaId = createSafeId('m');
   const path = `media/${mediaId}`;
   try {
+    const asBlob = dataUrlToBlob(params.dataUrl);
+    const r2 = asBlob ? await uploadToR2(asBlob, params.kind, params.mimeType) : null;
+    if (await writeR2MediaDoc({ mediaId, ownerUid: params.ownerUid, kind: params.kind, mimeType: params.mimeType, r2 })) {
+      memoryMediaCache.set(mediaId, params.dataUrl);
+      void cachePut(mediaId, { dataUrl: params.dataUrl });
+      return mediaId;
+    }
     await setDoc(doc(db, 'media', mediaId), {
       ownerUid: params.ownerUid,
       kind: params.kind,
@@ -220,6 +274,7 @@ export async function uploadMediaAsset(params: {
       createdAt: serverTimestamp(),
     });
     memoryMediaCache.set(mediaId, params.dataUrl);
+    void cachePut(mediaId, { dataUrl: params.dataUrl });
     return mediaId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -242,6 +297,13 @@ export async function uploadChunkedVoiceAsset(params: {
   const parentPath = `media/${mediaId}`;
 
   try {
+    const r2 = await uploadToR2(params.blob, 'chat_voice', cleanMime);
+    if (await writeR2MediaDoc({ mediaId, ownerUid: params.ownerUid, kind: 'chat_voice', mimeType: cleanMime, r2 })) {
+      const typed = new Blob([params.blob], { type: cleanMime });
+      memoryVoiceBlobUrlCache.set(mediaId, URL.createObjectURL(typed));
+      void cachePut(mediaId, { blob: typed, mimeType: cleanMime });
+      return mediaId;
+    }
     await setDoc(doc(db, 'media', mediaId), {
       ownerUid: params.ownerUid,
       kind: 'chat_voice',
@@ -269,6 +331,7 @@ export async function uploadChunkedVoiceAsset(params: {
     const typedBlob = new Blob([params.blob], { type: cleanMime });
     const blobUrl = URL.createObjectURL(typedBlob);
     memoryVoiceBlobUrlCache.set(mediaId, blobUrl);
+    void cachePut(mediaId, { blob: typedBlob, mimeType: cleanMime });
     return mediaId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, parentPath);
@@ -279,14 +342,34 @@ export async function fetchMediaDataUrl(mediaId: string): Promise<string | null>
   if (!mediaId) return null;
   const cached = memoryMediaCache.get(mediaId);
   if (cached) return cached;
+  const stored = await cacheGet(mediaId);
+  if (stored?.dataUrl) {
+    memoryMediaCache.set(mediaId, stored.dataUrl);
+    return stored.dataUrl;
+  }
+  if (stored?.blob) {
+    const fromBlob = await blobToDataUrl(stored.blob);
+    memoryMediaCache.set(mediaId, fromBlob);
+    return fromBlob;
+  }
 
   const path = `media/${mediaId}`;
   try {
     const snap = await getDoc(doc(db, 'media', mediaId));
     if (!snap.exists()) return null;
-    const dataUrl = snap.data().dataUrl as string | undefined;
-    if (dataUrl && dataUrl !== 'chunked') {
+    const data = snap.data() as { dataUrl?: string; r2Key?: string; mimeType?: string };
+    if (data.r2Key) {
+      const blob = await downloadFromR2(data.r2Key, data.mimeType);
+      if (!blob) return null;
+      const fromR2 = await blobToDataUrl(blob);
+      memoryMediaCache.set(mediaId, fromR2);
+      void cachePut(mediaId, { dataUrl: fromR2 });
+      return fromR2;
+    }
+    const dataUrl = data.dataUrl;
+    if (dataUrl && dataUrl !== 'chunked' && dataUrl !== 'r2file') {
       memoryMediaCache.set(mediaId, dataUrl);
+      void cachePut(mediaId, { dataUrl });
       return dataUrl;
     }
     return null;
@@ -302,6 +385,20 @@ export async function fetchVoiceBlobUrl(
   if (!mediaId) return null;
   const cached = memoryVoiceBlobUrlCache.get(mediaId);
   if (cached) return cached;
+  const remember = (blob: Blob, mime: string) => {
+    const url = URL.createObjectURL(blob);
+    memoryVoiceBlobUrlCache.set(mediaId, url);
+    void cachePut(mediaId, { blob, mimeType: mime });
+    return url;
+  };
+  const stored = await cacheGet(mediaId);
+  if (stored?.blob) {
+    const mime = preferredMimeType || stored.mimeType || stored.blob.type;
+    const typed = mime && stored.blob.type !== mime ? new Blob([stored.blob], { type: mime }) : stored.blob;
+    const url = URL.createObjectURL(typed);
+    memoryVoiceBlobUrlCache.set(mediaId, url);
+    return url;
+  }
 
   const path = `media/${mediaId}`;
   try {
@@ -311,8 +408,14 @@ export async function fetchVoiceBlobUrl(
       mimeType?: string;
       dataUrl?: string;
       chunkCount?: number;
+      r2Key?: string;
     };
     const resolvedMime = preferredMimeType || docData.mimeType || 'audio/webm';
+
+    if (docData.r2Key) {
+      const blob = await downloadFromR2(docData.r2Key, resolvedMime);
+      return blob ? remember(blob, resolvedMime) : null;
+    }
 
     if (docData.chunkCount && docData.chunkCount > 0) {
       const chunksPath = `media/${mediaId}/voiceChunks`;
@@ -326,29 +429,20 @@ export async function fetchVoiceBlobUrl(
         .sort((a, b) => a.index - b.index);
 
       const parts = sortedDocs.map((chunk) => base64ToUint8Array(chunk.data));
-      const rebuiltBlob = new Blob(parts, { type: resolvedMime });
-      const blobUrl = URL.createObjectURL(rebuiltBlob);
-      memoryVoiceBlobUrlCache.set(mediaId, blobUrl);
-      return blobUrl;
+      return remember(new Blob(parts, { type: resolvedMime }), resolvedMime);
     }
 
     // Legacy single-document voice note fallback -> rebuild into Blob URL
-    if (docData.dataUrl && docData.dataUrl !== 'chunked') {
+    if (docData.dataUrl && docData.dataUrl !== 'chunked' && docData.dataUrl !== 'r2file') {
       const commaIdx = docData.dataUrl.indexOf(',');
       if (commaIdx !== -1) {
         const b64 = docData.dataUrl.slice(commaIdx + 1);
         const bytes = base64ToUint8Array(b64);
-        const blob = new Blob([bytes], { type: resolvedMime });
-        const blobUrl = URL.createObjectURL(blob);
-        memoryVoiceBlobUrlCache.set(mediaId, blobUrl);
-        return blobUrl;
+        return remember(new Blob([bytes], { type: resolvedMime }), resolvedMime);
       }
       const res = await fetch(docData.dataUrl);
       const rawBlob = await res.blob();
-      const typedBlob = new Blob([rawBlob], { type: resolvedMime });
-      const blobUrl = URL.createObjectURL(typedBlob);
-      memoryVoiceBlobUrlCache.set(mediaId, blobUrl);
-      return blobUrl;
+      return remember(new Blob([rawBlob], { type: resolvedMime }), resolvedMime);
     }
 
     return null;
@@ -389,6 +483,16 @@ export async function uploadChunkedBlobAsset(params: {
   const cleanMime = (params.mimeType || 'video/mp4').slice(0, 64);
   const parentPath = `media/${mediaId}`;
   try {
+    params.onProgress?.(0.05);
+    const r2 = await uploadToR2(params.blob, params.kind, cleanMime, params.signal);
+    aborted();
+    if (await writeR2MediaDoc({ mediaId, ownerUid: params.ownerUid, kind: params.kind, mimeType: cleanMime, r2 })) {
+      params.onProgress?.(1);
+      const typed = new Blob([params.blob], { type: cleanMime });
+      memoryVoiceBlobUrlCache.set(mediaId, URL.createObjectURL(typed));
+      void cachePut(mediaId, { blob: typed, mimeType: cleanMime });
+      return mediaId;
+    }
     await setDoc(doc(db, 'media', mediaId), {
       ownerUid: params.ownerUid,
       kind: params.kind,
@@ -419,10 +523,9 @@ export async function uploadChunkedBlobAsset(params: {
         aborted();
       }
     }
-    memoryVoiceBlobUrlCache.set(
-      mediaId,
-      URL.createObjectURL(new Blob([params.blob], { type: cleanMime }))
-    );
+    const typedBlob = new Blob([params.blob], { type: cleanMime });
+    memoryVoiceBlobUrlCache.set(mediaId, URL.createObjectURL(typedBlob));
+    void cachePut(mediaId, { blob: typedBlob, mimeType: cleanMime });
     return mediaId;
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
@@ -455,6 +558,7 @@ export async function deleteMediaAsset(mediaId: string): Promise<void> {
   await deleteDoc(doc(db, 'media', mediaId)).catch(() => {});
   memoryMediaCache.delete(mediaId);
   memoryVoiceBlobUrlCache.delete(mediaId);
+  void cacheDelete(mediaId);
 }
 
 export function readVideoDuration(file: Blob): Promise<number> {
