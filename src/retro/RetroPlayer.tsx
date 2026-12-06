@@ -1,10 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { X } from '@phosphor-icons/react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { List } from '@phosphor-icons/react';
 import { SheetPortal } from '../components/SheetPortal';
 import { EmulatorBridge } from './emulatorBridge';
+import { computeLayout, type Insets } from './padLayout';
+import { PadSettingsSheet } from './PadSettingsSheet';
+import { loadPadSettings, resetPadSettings, savePadSettings, type Offset, type PadGroup, type PadSettings } from './padSettings';
+import { PlayerMenu, type MenuAction } from './PlayerMenu';
 import { RetroCover } from './RetroCover';
 import type { RetroSave } from './romStore';
 import { SYSTEMS, type SystemId } from './systems';
+import { TouchPad } from './TouchPad';
+import { useGamepad } from './useGamepad';
 
 /** Where the game was opened from: its cover grows into the screen. */
 export interface LaunchFrom {
@@ -54,7 +60,7 @@ const LaunchIntro: React.FC<{ from: LaunchFrom; onDone: () => void }> = ({ from,
   return (
     <div
       aria-hidden
-      className="pointer-events-none fixed z-[2] overflow-hidden"
+      className="pointer-events-none fixed z-[6] overflow-hidden"
       style={{
         ...style,
         opacity: phase === 'fade' ? 0 : 1,
@@ -75,14 +81,81 @@ const LaunchIntro: React.FC<{ from: LaunchFrom; onDone: () => void }> = ({ from,
   );
 };
 
-/** Full-screen game: play.html in an iframe, isolated from the app. */
+/** Safe-area insets (notch, home bar), read from CSS env(). */
+function useInsets(): Insets {
+  const [ins, setIns] = useState<Insets>({ top: 0, right: 0, bottom: 0, left: 0 });
+  useEffect(() => {
+    const el = document.createElement('div');
+    el.style.cssText =
+      'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+    document.body.appendChild(el);
+    const read = () => {
+      const cs = getComputedStyle(el);
+      setIns({
+        top: parseFloat(cs.paddingTop) || 0,
+        right: parseFloat(cs.paddingRight) || 0,
+        bottom: parseFloat(cs.paddingBottom) || 0,
+        left: parseFloat(cs.paddingLeft) || 0,
+      });
+    };
+    read();
+    window.addEventListener('resize', read);
+    return () => {
+      window.removeEventListener('resize', read);
+      el.remove();
+    };
+  }, []);
+  return ins;
+}
+
+function useWindowSize() {
+  const [size, setSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  useEffect(() => {
+    const on = () => setSize({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', on);
+    window.addEventListener('orientationchange', on);
+    return () => {
+      window.removeEventListener('resize', on);
+      window.removeEventListener('orientationchange', on);
+    };
+  }, []);
+  return size;
+}
+
+const canVibrate = typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
+
+/** Full-screen game: play.html in an iframe, the pad and menu drawn by the app. */
 export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = ({ game, onExit }) => {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const bridgeRef = useRef<EmulatorBridge | null>(null);
   const [status, setStatus] = useState<'loading' | 'playing' | 'error'>('loading');
+  const [progress, setProgress] = useState('');
   const [intro, setIntro] = useState(!!game.launch);
+  const [menu, setMenu] = useState<'closed' | 'main' | 'pad'>('closed');
+  const [paused, setPaused] = useState(false);
+  const [ff, setFf] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [remapping, setRemapping] = useState<number | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const sys = SYSTEMS[game.system];
+  const [settings, setSettingsState] = useState<PadSettings>(() => loadPadSettings(game.system));
+  const { w, h } = useWindowSize();
+  const insets = useInsets();
 
+  const setSettings = useCallback(
+    (s: PadSettings) => {
+      setSettingsState(s);
+      savePadSettings(game.system, s);
+    },
+    [game.system]
+  );
+
+  const say = useCallback((t: string) => {
+    setToast(t);
+    window.setTimeout(() => setToast((cur) => (cur === t ? null : cur)), 1800);
+  }, []);
+
+  /* ---------- the emulator ---------- */
   useEffect(() => {
     const frame = frameRef.current;
     if (!frame) return;
@@ -90,6 +163,7 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
     const bridge = new EmulatorBridge(frame, {
       onStarted: () => setStatus('playing'),
       onError: () => setStatus('error'),
+      onProgress: (t) => setProgress(t),
     });
     bridgeRef.current = bridge;
     (async () => {
@@ -115,29 +189,268 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
     };
   }, [game, sys]);
 
+  /* ---------- input: the touch pad and a Bluetooth pad, merged ---------- */
+  const touchHeld = useRef(new Set<number>());
+  const padHeld = useRef(new Set<number>());
+  const sent = useRef(new Set<number>());
+  const flush = useCallback(
+    (fromTouch: boolean) => {
+      const b = bridgeRef.current;
+      const want = new Set<number>([...touchHeld.current, ...padHeld.current]);
+      let pressedNew = false;
+      want.forEach((i) => {
+        if (!sent.current.has(i)) {
+          b?.input(i, true);
+          pressedNew = true;
+        }
+      });
+      sent.current.forEach((i) => {
+        if (!want.has(i)) b?.input(i, false);
+      });
+      sent.current = want;
+      if (pressedNew && fromTouch && settings.haptics && canVibrate) navigator.vibrate(12);
+    },
+    [settings.haptics]
+  );
+  const onTouchSet = useCallback(
+    (held: Set<number>) => {
+      touchHeld.current = held;
+      flush(true);
+    },
+    [flush]
+  );
+  const onPadHeld = useCallback(
+    (held: Set<number>) => {
+      padHeld.current = held;
+      flush(false);
+    },
+    [flush]
+  );
+
+  const pad = useGamepad({
+    enabled: menu === 'closed' || remapping !== null,
+    padMap: settings.padMap,
+    onHeld: remapping !== null ? () => {} : onPadHeld,
+    onRawPress: (button) => {
+      if (remapping === null) return;
+      const map = { ...settings.padMap };
+      Object.keys(map).forEach((k) => {
+        if (map[Number(k)] === remapping) delete map[Number(k)];
+      });
+      map[button] = remapping;
+      setSettings({ ...settings, padMap: map });
+      setRemapping(null);
+    },
+  });
+  const showTouch = !pad.connected || editing;
+
+  const layout = useMemo(
+    () => computeLayout(w, h, insets, sys, settings.scale, settings.offsets[w > h ? 'landscape' : 'portrait'], showTouch),
+    [w, h, insets, sys, settings, showTouch]
+  );
+
+  const moveGroup = useCallback(
+    (group: PadGroup, delta: Offset) => {
+      const o = layout.orientation;
+      setSettingsState((cur) => {
+        const prev = cur.offsets[o][group] || { x: 0, y: 0 };
+        const next = { ...cur, offsets: { ...cur.offsets, [o]: { ...cur.offsets[o], [group]: { x: prev.x + delta.x, y: prev.y + delta.y } } } };
+        return next;
+      });
+    },
+    [layout.orientation]
+  );
+  // Placement is saved when a drag ends.
+  const onMoveGroup = useCallback(
+    (group: PadGroup, delta: Offset, done: boolean) => {
+      if (done) setSettingsState((cur) => (savePadSettings(game.system, cur), cur));
+      else moveGroup(group, delta);
+    },
+    [moveGroup, game.system]
+  );
+
+  /* ---------- pause / menu ---------- */
+  const running = menu === 'closed' && !paused && !editing;
+  useEffect(() => {
+    const b = bridgeRef.current;
+    if (!b || status !== 'playing') return;
+    if (running) b.resume();
+    else b.pause();
+  }, [running, status]);
+
+  const unlock = useCallback(() => bridgeRef.current?.unlockAudio(), []);
+
+  const exit = useCallback(() => {
+    onExit();
+  }, [onExit]);
+
+  const onMenu = (a: MenuAction) => {
+    const b = bridgeRef.current;
+    switch (a) {
+      case 'resume':
+        setPaused(false);
+        setMenu('closed');
+        unlock();
+        break;
+      case 'pause':
+        setPaused(true);
+        setMenu('closed');
+        break;
+      case 'ff':
+        b?.fastForward(!ff);
+        setFf(!ff);
+        break;
+      case 'reset':
+        b?.reset();
+        setMenu('closed');
+        setPaused(false);
+        unlock();
+        break;
+      case 'pad':
+        setMenu('pad');
+        break;
+      case 'exit':
+        exit();
+        break;
+      default:
+        break;
+    }
+  };
+
+  const s = layout.screen;
   return (
     <SheetPortal>
-      <div className="fixed inset-0 z-[80] bg-black" dir="ltr">
+      <div className="fixed inset-0 z-[80] overflow-hidden bg-black" dir="ltr" data-orientation={layout.orientation}>
         <iframe
           ref={frameRef}
           src="/play.html"
           title={game.title}
           allow="autoplay; fullscreen"
-          className="absolute inset-0 h-full w-full border-0"
+          className="absolute border-0"
+          style={{ left: s.x, top: s.y, width: s.w, height: s.h }}
+          data-testid="game-frame"
         />
+
+        {showTouch && (
+          <TouchPad
+            sys={sys}
+            layout={layout}
+            scale={settings.scale}
+            opacity={settings.opacity}
+            editing={editing}
+            onTouchSet={onTouchSet}
+            onFirstTouch={unlock}
+            onMoveGroup={onMoveGroup}
+          />
+        )}
+
         {status !== 'playing' && !intro && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-24 text-center text-sm font-bold text-[#E8DAC6]" dir="rtl">
-            {status === 'error' ? 'ما اشتغلت اللعبة، جرّب مرة ثانية.' : 'يشغّل اللعبة...'}
+          <div
+            className="pointer-events-none absolute z-[2] flex items-center justify-center px-6 text-center text-sm font-bold text-[#E8DAC6]"
+            style={{ left: s.x, top: s.y, width: s.w, height: s.h }}
+            dir="rtl"
+          >
+            {status === 'error' ? 'ما اشتغلت اللعبة 😕 تأكد من النت وجرّب مرة ثانية.' : `يشغّل اللعبة... ${/\d+%/.exec(progress)?.[0] || ''}`}
           </div>
         )}
-        <button
-          type="button"
-          aria-label="اطلع من اللعبة"
-          onClick={onExit}
-          className="absolute right-3 top-[calc(env(safe-area-inset-top)+10px)] flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white"
-        >
-          <X className="h-5 w-5" />
-        </button>
+
+        {paused && menu === 'closed' && !editing && (
+          <button
+            type="button"
+            onClick={() => {
+              setPaused(false);
+              unlock();
+            }}
+            className="absolute z-[3] flex items-center justify-center bg-black/50 text-lg font-extrabold text-white"
+            style={{ left: s.x, top: s.y, width: s.w, height: s.h }}
+            dir="rtl"
+          >
+            ⏸ موقفة — اضغط تكمّل
+          </button>
+        )}
+
+        {/* The small menu button. */}
+        {!editing && (
+          <button
+            type="button"
+            aria-label="قائمة اللعبة"
+            onClick={() => {
+              unlock();
+              setMenu('main');
+            }}
+            className="absolute z-[4] flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white ring-1 ring-white/20 backdrop-blur"
+            style={{ right: insets.right + 10, top: insets.top + 6 }}
+          >
+            <List className="h-5 w-5" />
+          </button>
+        )}
+        {ff && menu === 'closed' && (
+          <span className="absolute z-[4] rounded-full bg-[#D4AF37] px-2 py-0.5 text-[11px] font-black text-black" style={{ left: insets.left + 12, top: insets.top + 16 }}>
+            ×2
+          </span>
+        )}
+
+        {editing && (
+          <div
+            dir="rtl"
+            className="absolute inset-x-0 z-[4] mx-auto flex w-fit items-center gap-2 rounded-2xl bg-[#1E130C]/95 p-2 text-xs font-bold text-[#F3D98B] ring-1 ring-[#D4AF37]/40"
+            style={{ top: insets.top + 8 }}
+          >
+            <span className="px-1">اسحب الأزرار لمكانها</span>
+            <button
+              type="button"
+              onClick={() => setSettings({ ...settings, offsets: { ...settings.offsets, [layout.orientation]: {} } })}
+              className="rounded-xl bg-[#2B1D13] px-3 py-2 text-[#E8DAC6]"
+            >
+              رجّعها
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSettings(settings);
+                setEditing(false);
+                setMenu('pad');
+              }}
+              className="rounded-xl bg-[#D4AF37] px-3 py-2 text-[#1A110B]"
+            >
+              تم
+            </button>
+          </div>
+        )}
+
+        {menu !== 'closed' && (
+          <PlayerMenu title={game.title} ff={ff} canSave={false} onAction={onMenu}>
+            {menu === 'pad' && (
+              <div className="mt-4 border-t border-[#D4AF37]/20 pt-3">
+                <PadSettingsSheet
+                  sys={sys}
+                  settings={settings}
+                  onChange={setSettings}
+                  onArrange={() => {
+                    setMenu('closed');
+                    setEditing(true);
+                  }}
+                  onReset={() => setSettings(resetPadSettings())}
+                  onBack={() => {
+                    setRemapping(null);
+                    setMenu('main');
+                  }}
+                  padName={pad.name}
+                  remapping={remapping}
+                  onRemap={setRemapping}
+                  canVibrate={canVibrate}
+                />
+              </div>
+            )}
+          </PlayerMenu>
+        )}
+
+        {toast && (
+          <div dir="rtl" className="pointer-events-none absolute inset-x-0 bottom-[30%] z-[7] mx-auto w-fit rounded-full bg-black/80 px-4 py-2 text-sm font-bold text-white">
+            {toast}
+          </div>
+        )}
+
         {intro && game.launch && <LaunchIntro from={game.launch} onDone={() => setIntro(false)} />}
       </div>
     </SheetPortal>
