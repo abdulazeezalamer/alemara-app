@@ -1,4 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChampionsBoard } from '../games/ChampionsBoard';
+import { recordGameResult } from '../games/gameStats';
+
+const RetroLauncher = React.lazy(() => import('../retro/RetroLauncher'));
 import {
   ArrowCounterClockwise,
   ArrowRight,
@@ -19,7 +23,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 
-type ActiveGame = 'hub' | 'quiz' | 'xo' | 'memory';
+type ActiveGame = 'hub' | 'quiz' | 'xo' | 'memory' | 'retro';
 
 interface QuizQuestion {
   id: string;
@@ -112,8 +116,30 @@ function playTone(freq: number, durationSec = 0.08) {
   }
 }
 
+/** One group on the games tab (الورق / التحديات / الألعاب الفردية). */
+const GamesSection: React.FC<{ emoji: string; title: string; hint?: string; children?: React.ReactNode }> = ({
+  emoji,
+  title,
+  hint,
+  children,
+}) => (
+  <section className="space-y-2.5">
+    <h2 className="font-display text-base font-extrabold text-[#F3D98B]">
+      <span aria-hidden>{emoji}</span> {title}
+    </h2>
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {children}
+      {hint && (
+        <div className="rounded-3xl border border-dashed border-[#D4AF37]/25 bg-[#140C07]/60 p-5 text-center text-xs font-bold text-[#8E7963]">
+          {hint}
+        </div>
+      )}
+    </div>
+  </section>
+);
+
 /* ---------------- GAME 1: NAJDI PROVERBS & RIDDLES ---------------- */
-const NajdiQuizGame: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+const NajdiQuizGame: React.FC<{ onBack: () => void; uid?: string }> = ({ onBack, uid }) => {
   const [phase, setPhase] = useState<'MENU' | 'PLAYING' | 'ROUND_SUMMARY'>('MENU');
   const [idx, setIdx] = useState(0);
   const [score, setScore] = useState(0);
@@ -143,6 +169,7 @@ const NajdiQuizGame: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const handleNext = () => {
     if (idx + 1 >= NAJDI_QUESTIONS.length) {
       setPhase('ROUND_SUMMARY');
+      void recordGameResult(uid, 'quiz', { points: score, win: score >= 6 });
     } else {
       setIdx((i) => i + 1);
       setPicked(null);
@@ -329,7 +356,7 @@ function chooseBotMove(board: Array<'X' | 'O' | null>): number {
   return empty[Math.floor(Math.random() * empty.length)];
 }
 
-const XoGame: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+const XoGame: React.FC<{ onBack: () => void; uid?: string }> = ({ onBack, uid }) => {
   const [vsBot, setVsBot] = useState(true);
   const [board, setBoard] = useState<Array<'X' | 'O' | null>>(Array(9).fill(null));
   const [turn, setTurn] = useState<'X' | 'O'>('X');
@@ -337,6 +364,18 @@ const XoGame: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const [botThinking, setBotThinking] = useState(false);
 
   const { winner, line } = evaluateBoard(board);
+
+  // A finished round against the computer counts on «لوحة الأبطال» (win 3, draw 1).
+  const recordedRef = useRef(false);
+  useEffect(() => {
+    if (!winner) {
+      recordedRef.current = false;
+      return;
+    }
+    if (!vsBot || recordedRef.current) return;
+    recordedRef.current = true;
+    void recordGameResult(uid, 'xo', { points: winner === 'X' ? 3 : winner === 'draw' ? 1 : 0, win: winner === 'X' });
+  }, [winner, vsBot, uid]);
 
   useEffect(() => {
     if (!vsBot || turn !== 'O' || winner) return;
@@ -549,7 +588,7 @@ const MemorySymbolIcon: React.FC<{ symbol: MemorySymbolKey }> = ({ symbol }) => 
   }
 };
 
-const MemoryMatchGame: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+const MemoryMatchGame: React.FC<{ onBack: () => void; uid?: string }> = ({ onBack, uid }) => {
   const [cards, setCards] = useState<MemoryCard[]>(() => buildShuffledDeck());
   const [flippedIndices, setFlippedIndices] = useState<number[]>([]);
   const [moves, setMoves] = useState(0);
@@ -557,6 +596,18 @@ const MemoryMatchGame: React.FC<{ onBack: () => void }> = ({ onBack }) => {
 
   const matchedCount = cards.filter((c) => c.matched).length;
   const allMatched = matchedCount === cards.length;
+
+  // Finishing the board counts: fewer moves, more points (8 moves = 12, at least 1).
+  const recordedRef = useRef(false);
+  useEffect(() => {
+    if (!allMatched) {
+      recordedRef.current = false;
+      return;
+    }
+    if (recordedRef.current) return;
+    recordedRef.current = true;
+    void recordGameResult(uid, 'memory', { points: Math.max(1, 12 - Math.max(0, moves - 8)), win: true });
+  }, [allMatched, moves, uid]);
 
   const handleRestart = () => {
     setCards(buildShuffledDeck());
@@ -659,27 +710,47 @@ const MemoryMatchGame: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   );
 };
 
-export const GamesView: React.FC = () => {
+export const GamesView: React.FC<{
+  currentUid?: string;
+  isAdmin?: boolean;
+  /** Approved member (reads/writes «لوحة الأبطال» and the shared shelf). */
+  canPlay?: boolean;
+}> = ({ currentUid, isAdmin = false, canPlay = false }) => {
   const [activeGame, setActiveGame] = useState<ActiveGame>('hub');
+
+  if (activeGame === 'retro') {
+    return (
+      <React.Suspense
+        fallback={<div className="py-16 text-center text-sm text-[#B9A590]">يجهّز الألعاب...</div>}
+      >
+        <RetroLauncher
+          currentUid={currentUid}
+          isAdmin={isAdmin}
+          canPlay={canPlay}
+          onBack={() => setActiveGame('hub')}
+        />
+      </React.Suspense>
+    );
+  }
 
   if (activeGame === 'quiz') {
     return (
       <div className="pb-6 max-w-2xl mx-auto">
-        <NajdiQuizGame onBack={() => setActiveGame('hub')} />
+        <NajdiQuizGame uid={currentUid} onBack={() => setActiveGame('hub')} />
       </div>
     );
   }
   if (activeGame === 'xo') {
     return (
       <div className="pb-6 max-w-2xl mx-auto">
-        <XoGame onBack={() => setActiveGame('hub')} />
+        <XoGame uid={currentUid} onBack={() => setActiveGame('hub')} />
       </div>
     );
   }
   if (activeGame === 'memory') {
     return (
       <div className="pb-6 max-w-2xl mx-auto">
-        <MemoryMatchGame onBack={() => setActiveGame('hub')} />
+        <MemoryMatchGame uid={currentUid} onBack={() => setActiveGame('hub')} />
       </div>
     );
   }
@@ -698,7 +769,28 @@ export const GamesView: React.FC = () => {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <ChampionsBoard enabled={canPlay} />
+
+      <GamesSection emoji="🃏" title="الورق" hint="قريب: الهاند">
+        <button
+          type="button"
+          onClick={() => setActiveGame('memory')}
+          className="rounded-3xl border border-[#D4AF37]/30 bg-[#1E130C] p-5 text-right space-y-3 shadow-lg hover:border-[#D4AF37] transition-colors"
+        >
+          <Brain weight="duotone" className="h-9 w-9 text-[#D4AF37]" />
+          <h2 className="font-display text-base font-extrabold text-[#F7EFE4]">
+            ذاكرة الديوانية
+          </h2>
+          <p className="text-xs leading-relaxed text-[#B9A590]">
+            طابق رموز المجلس الذهبية بأقل عدد من الحركات.
+          </p>
+          <span className="inline-block text-xs font-extrabold text-[#D4AF37]">
+            العب الحين
+          </span>
+        </button>
+      </GamesSection>
+
+      <GamesSection emoji="⚔️" title="التحديات" hint="قريب: Plot4">
         <button
           type="button"
           onClick={() => setActiveGame('quiz')}
@@ -715,7 +807,6 @@ export const GamesView: React.FC = () => {
             العب الحين
           </span>
         </button>
-
         <button
           type="button"
           onClick={() => setActiveGame('xo')}
@@ -733,24 +824,24 @@ export const GamesView: React.FC = () => {
             <span>العب الحين</span>
           </span>
         </button>
+      </GamesSection>
 
+      <GamesSection emoji="🎮" title="الألعاب الفردية">
         <button
           type="button"
-          onClick={() => setActiveGame('memory')}
-          className="rounded-3xl border border-[#D4AF37]/30 bg-[#1E130C] p-5 text-right space-y-3 shadow-lg hover:border-[#D4AF37] transition-colors"
+          onClick={() => setActiveGame('retro')}
+          className="relative overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-gradient-to-l from-[#0B2A5B] via-[#1E130C] to-[#5B0B12] p-5 text-right space-y-3 shadow-lg hover:border-[#D4AF37] transition-colors md:col-span-2"
         >
-          <Brain weight="duotone" className="h-9 w-9 text-[#D4AF37]" />
+          <GameController weight="duotone" className="h-9 w-9 text-[#D4AF37]" />
           <h2 className="font-display text-base font-extrabold text-[#F7EFE4]">
-            ذاكرة الديوانية
+            ألعاب سيجا ونينتندو
           </h2>
-          <p className="text-xs leading-relaxed text-[#B9A590]">
-            طابق رموز المجلس الذهبية بأقل عدد من الحركات.
+          <p className="text-xs leading-relaxed text-[#E8DAC6]">
+            ميغا درايف، ماستر سيستم، قيم قير، NES، سوبر نينتندو، قيم بوي و GBA — ضيف ألعابك والعبها هنا مع أزرار وحفظ.
           </p>
-          <span className="inline-block text-xs font-extrabold text-[#D4AF37]">
-            العب الحين
-          </span>
+          <span className="inline-block text-xs font-extrabold text-[#D4AF37]">افتح الألعاب</span>
         </button>
-      </div>
+      </GamesSection>
     </div>
   );
 };

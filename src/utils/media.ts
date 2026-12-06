@@ -365,7 +365,7 @@ export async function fetchVoiceBlobUrl(
  */
 export async function uploadChunkedBlobAsset(params: {
   ownerUid: string;
-  kind: 'chat_video' | 'chat_image' | 'radio_audio' | 'sticker' | 'sticker_src';
+  kind: 'chat_video' | 'chat_image' | 'radio_audio' | 'sticker' | 'sticker_src' | 'game_rom';
   mimeType: string;
   blob: Blob;
   onProgress?: (fraction: number) => void;
@@ -377,7 +377,9 @@ export async function uploadChunkedBlobAsset(params: {
   // A radio clip may be up to 10 MB (24 chunks); the rules allow 20 for the rest.
   const maxChunks = params.kind === 'radio_audio' ? 24 : 20;
   if (totalChunks > maxChunks) {
-    throw new Error('المقطع كبير حيل حتى بعد الضغط، اختر مقطع أقصر.');
+    throw new Error(
+      params.kind === 'game_rom' ? 'اللعبة أكبر من 8 ميقا.' : 'المقطع كبير حيل حتى بعد الضغط، اختر مقطع أقصر.'
+    );
   }
   const aborted = () => {
     if (params.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
