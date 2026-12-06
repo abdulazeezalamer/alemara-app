@@ -1,4 +1,5 @@
 import { toGroupMessage } from './utils/systemMessages';
+import { SharedStickerHost } from './stickers/SharedStickerHost';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
@@ -871,6 +872,7 @@ function DiwaniyaAppShell() {
       )}
 
       <OfflineIndicator />
+      <SharedStickerHost uid={user?.uid ?? null} enabled={isApproved} isAdmin={isAdmin} />
     </div>
     </ViewportProvider>
     </MemberMenuProvider>

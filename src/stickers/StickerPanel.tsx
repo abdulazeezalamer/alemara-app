@@ -48,7 +48,9 @@ export const StickerPanel: React.FC<{
   onSend: (key: string) => void;
   onMake?: () => void;
   onEdit?: (s: Sticker) => void;
-}> = ({ uid, isAdmin, cloud, height, nameOf, legacyMine = [], onRemoveLegacy, onSend, onMake, onEdit }) => {
+  /** «رتّب ملصقاتي»: packs, upload, import. */
+  onManage?: () => void;
+}> = ({ uid, isAdmin, cloud, height, nameOf, legacyMine = [], onRemoveLegacy, onSend, onMake, onEdit, onManage }) => {
   const packs = useStickerPacks(uid, cloud);
   const prefs = useStickerPrefs(uid, cloud);
 
@@ -322,6 +324,16 @@ export const StickerPanel: React.FC<{
       {/* Grid */}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-[calc(env(safe-area-inset-bottom)+8px)] pt-1.5">
         {title && <p className="mb-1 px-1 text-[11.5px] font-extrabold text-[#B9A68A]">{title}</p>}
+        {tab === 'mine' && cloud && onManage && (
+          <button
+            type="button"
+            onClick={onManage}
+            className="mb-2 flex w-full items-center justify-between rounded-xl bg-[#2B1D13] px-3 py-2 text-[12.5px] font-extrabold text-[#F0CF7C]"
+          >
+            <span>رتّب ملصقاتي · ارفع · استورد</span>
+            {legacyMine.length > 0 && <span className="text-[11.5px] font-bold text-[#B9A68A]">انقل القديمة للسحابة</span>}
+          </button>
+        )}
         {items == null ? (
           <div className="grid grid-cols-4 gap-1.5">
             {Array.from({ length: 8 }, (_, i) => (

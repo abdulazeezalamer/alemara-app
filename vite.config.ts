@@ -26,6 +26,13 @@ export default defineConfig(() => {
           lang: 'ar',
           start_url: '/',
           scope: '/',
+          // Android: share a picture from any app → «سوّ ملصق» opens on it.
+          share_target: {
+            action: '/share-sticker',
+            method: 'POST',
+            enctype: 'multipart/form-data',
+            params: { files: [{ name: 'file', accept: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/*'] }] },
+          },
           icons: [
             {
               src: '/pwa-192x192.png',

@@ -97,6 +97,7 @@ import { rememberSavedNames, useMemberNames } from '../utils/memberNames';
 
 const LocationPickerSheet = React.lazy(() => import('./LocationPickerSheet'));
 const StickerMakerLazy = React.lazy(() => import('../stickers/maker/MakerEntry'));
+const StickerManagerLazy = React.lazy(() => import('../stickers/manage/ManagerEntry'));
 
 /** A location message to show on the in-app map. */
 export interface OpenLocationRequest {
@@ -1596,6 +1597,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   /** «سوّ ملصق»: the maker (loaded on demand), from scratch, from a chat photo/clip, or to re-edit. */
   const [maker, setMaker] = useState<{ file?: Blob | null; edit?: StickerDoc | null } | null>(null);
+  const [showStickerManager, setShowStickerManager] = useState(false);
   const makeStickerFrom = async (msg: ChatMessage) => {
     if (isGuest) {
       addToMyStickers(`${msg.type === 'video' ? 'video' : 'media'}:${msg.mediaId}`);
@@ -2690,6 +2692,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 onSend={(key) => void handleSendSticker(key)}
                 onMake={() => setMaker({})}
                 onEdit={(st) => setMaker({ edit: st })}
+                onManage={() => setShowStickerManager(true)}
               />
             )}
           </div>
@@ -2715,6 +2718,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onSaved={(r, send) => {
               if (send) void handleSendSticker(r.key);
             }}
+          />
+        </React.Suspense>
+      )}
+
+      {showStickerManager && (
+        <React.Suspense fallback={null}>
+          <StickerManagerLazy
+            uid={currentUid}
+            isAdmin={isAdmin}
+            nameOf={(uid) => nameOf(uid)}
+            legacy={myStickers}
+            onLegacyMoved={(key) => setMyStickers((prev) => prev.filter((k) => k !== key))}
+            onClose={() => setShowStickerManager(false)}
           />
         </React.Suspense>
       )}

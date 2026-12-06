@@ -79,3 +79,25 @@ self.addEventListener('notificationclick', function (event) {
     })
   );
 });
+
+/* Android «شارك» → الإمارة (manifest share_target): the shared picture is kept for a
+ * moment in Cache Storage and the app opens the sticker maker on it. */
+self.addEventListener('fetch', function (event) {
+  var url = new URL(event.request.url);
+  if (event.request.method !== 'POST' || url.origin !== self.location.origin || url.pathname !== '/share-sticker') return;
+  event.respondWith(
+    (async function () {
+      try {
+        var form = await event.request.formData();
+        var file = form.get('file');
+        if (file && typeof file !== 'string') {
+          var cache = await caches.open('alemara-share');
+          await cache.put('/shared-sticker-file', new Response(file, { headers: { 'content-type': file.type || 'image/png' } }));
+        }
+      } catch (e) {
+        /* open the app anyway */
+      }
+      return Response.redirect('/?share=sticker', 303);
+    })()
+  );
+});
