@@ -1,0 +1,97 @@
+name: Deploy Firestore rules
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - firestore.rules
+  workflow_dispatch:
+
+# One deploy at a time; a newer push waits for the running one.
+concurrency:
+  group: deploy-firestore-rules
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FIREBASE_PROJECT_ID: gen-lang-client-0542623972
+  FIRESTORE_DATABASE_ID: ai-studio-52e8c780-784c-46c7-9c8d-15b0471e994a
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/rules/package-lock.json
+
+      # The Firestore emulator is a Java program.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache the Firestore emulator
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ hashFiles('tests/rules/package-lock.json') }}
+
+      - name: Install test tools
+        working-directory: tests/rules
+        run: npm ci --no-audit --no-fund
+
+      # firestore.rules.test.ts (Dirty Dozen) + feature tests on the emulator.
+      # If anything fails, the job stops here and nothing is deployed.
+      - name: Test the rules on the emulator
+        id: test
+        working-directory: tests/rules
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/rules-test.log"
+          echo "### اختبارات القواعد: $(grep -E '^[0-9]+/[0-9]+ passed' "$RUNNER_TEMP/rules-test.log" | tail -1) ✅" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Explain a failed test run
+        if: failure() && steps.test.outcome == 'failure'
+        run: |
+          {
+            echo "### ما انتشرت القواعد ❌"
+            echo
+            echo "اختبارات القواعد فشلت على المحاكي، فما نشرنا شي. القواعد الحالية على Firebase ما تغيّرت."
+            echo
+            echo '```'
+            grep -E '^FAIL' "$RUNNER_TEMP/rules-test.log" 2>/dev/null || echo "(شوف سجل خطوة Test the rules on the emulator)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write service account credentials
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::error::السر FIREBASE_SERVICE_ACCOUNT مو موجود. أضفه من Settings ← Secrets and variables ← Actions."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
+
+      # Firebase Rules REST API (what `firebase deploy --only firestore:rules` calls),
+      # released to the named database. Needs the "Firebase Rules Admin" role;
+      # on a permission error the log says, in Arabic, what to add and where.
+      - name: Deploy rules
+        id: deploy
+        env:
+          RULES_FILE: firestore.rules
+        run: node .github/scripts/deploy-firestore-rules.mjs
+
+      - name: Remove credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/sa.json"

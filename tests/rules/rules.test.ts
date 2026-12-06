@@ -1,0 +1,223 @@
+/**
+ * Firestore rules suite, run on the emulator before every deploy
+ * (.github/workflows/deploy-firestore-rules.yml):
+ *   1. The "Dirty Dozen" attack cases listed in /firestore.rules.test.ts — each one
+ *      is executed for real (the attack must be denied) next to a positive control
+ *      (the honest version must be allowed, so a denial is never just bad test data).
+ *      A case listed there without a test here fails the run.
+ *   2. Feature tests: calls, المجلس, stories, push settings, call log.
+ *
+ * Local run (needs Java):  cd tests/rules && npm install && npm test
+ */
+import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  doc, setDoc, getDoc, updateDoc, deleteDoc, collection, query, where, getDocs, limit,
+  serverTimestamp, Timestamp, addDoc, arrayUnion, orderBy, setLogLevel,
+} from 'firebase/firestore';
+import { DIRTY_DOZEN_CASES } from '../../firestore.rules.test';
+
+// Expected denials would otherwise flood the log.
+setLogLevel('silent');
+
+const rulesPath = process.env.RULES_FILE || fileURLToPath(new URL('../../firestore.rules', import.meta.url));
+const [host, port] = (process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8085').split(':');
+
+const env = await initializeTestEnvironment({
+  projectId: 'demo-alemara',
+  firestore: { rules: readFileSync(rulesPath, 'utf8'), host, port: Number(port) },
+});
+const tok = { email_verified: true, email: 'x@y.z' };
+const A = env.authenticatedContext('alice', tok).firestore();
+const B = env.authenticatedContext('bob', tok).firestore();
+const P = env.authenticatedContext('pend', tok).firestore();
+const G = env.authenticatedContext('guest', tok).firestore();
+const NEW = env.authenticatedContext('newbie', tok).firestore();
+
+await env.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  const m = (uid: string, st: string) => ({ uid, displayName: uid, seatRole: 'member', seatSide: 'left', seatOrder: 2, avatarKey: 'svg:1', approvalStatus: st, presence: 'online', statusLocation: 'بالبيت', lastSeen: Timestamp.now(), joinedAt: Timestamp.now(), updatedAt: Timestamp.now() });
+  await setDoc(doc(db, 'members/alice'), m('alice', 'approved'));
+  await setDoc(doc(db, 'members/bob'), m('bob', 'approved'));
+  await setDoc(doc(db, 'members/pend'), m('pend', 'pending'));
+  await setDoc(doc(db, 'users/bob'), { uid: 'bob', locationMode: 'approx', updatedAt: Timestamp.now() });
+  await setDoc(doc(db, 'guestSessions/guest'), { uid: 'guest', inviteId: 'inv1', guestName: 'ضيف', seatNumber: 1, presence: 'online', lastSeen: Timestamp.now(), updatedAt: Timestamp.now() });
+  await setDoc(doc(db, 'memberPrivate/bob'), { uid: 'bob', email: 'bob@x.z', phone: '', updatedAt: Timestamp.now() });
+  const col = (by: string, status: string) => ({ title: 'جمعية', beneficiary: 'أبو فهد', targetAmountIqd: 100000, deadlineIso: '2027-01-01', note: '', status, createdByUid: by, createdByName: by, createdAt: Timestamp.now(), updatedAt: Timestamp.now() });
+  await setDoc(doc(db, 'collections/col1'), col('alice', 'open'));
+  await setDoc(doc(db, 'collections/col2'), col('alice', 'open'));
+  await setDoc(doc(db, 'collections/closedCol'), col('alice', 'closed'));
+  const contrib = { uid: 'alice', memberName: 'alice', avatarKey: 'svg:1', amountIqd: 5000, paid: false, updatedAt: Timestamp.now() };
+  await setDoc(doc(db, 'collections/col1/contributions/alice'), contrib);
+  await setDoc(doc(db, 'collections/closedCol/contributions/alice'), contrib);
+});
+
+let n = 0;
+let bad = 0;
+const t = async (name: string, p: Promise<unknown>) => {
+  n++;
+  try {
+    await p;
+    console.log('ok  ', name);
+  } catch (e) {
+    bad++;
+    console.log('FAIL', name, String((e as Error)?.message || e).slice(0, 200));
+  }
+};
+
+/* ---------------- 1. Dirty Dozen ---------------- */
+
+const member = (uid: string, approvalStatus: string) => ({
+  uid, displayName: uid, seatRole: 'member', seatSide: 'left', seatOrder: 5, avatarKey: 'svg:2',
+  approvalStatus, presence: 'online', statusLocation: 'بالبيت',
+  lastSeen: serverTimestamp(), joinedAt: serverTimestamp(), updatedAt: serverTimestamp(),
+});
+const groupMsg = (senderUid: string, text = 'هلا') => ({
+  senderUid, senderName: senderUid, senderAvatarKey: 'svg:1', isGuest: false, type: 'text', text,
+  mediaId: '', voiceDurationSec: 0, waveform: [], replyToId: '', replyToName: '', replyToPreview: '',
+  readBy: [senderUid], createdAt: serverTimestamp(),
+});
+const event = (createdAt: unknown) => ({
+  title: 'عزيمة', dateTimeIso: '2027-01-01T20:00', place: 'الديوانية', note: '',
+  createdByUid: 'alice', createdByName: 'alice', createdAt, updatedAt: serverTimestamp(),
+});
+const thread = (a: string, b: string, by: string) => ({
+  participants: [a, b], lastMessageText: 'هلا', lastSenderUid: by,
+  lastMessageAt: serverTimestamp(), updatedAt: serverTimestamp(),
+});
+
+const DIRTY: Record<number, () => Promise<void>> = {
+  1: async () => {
+    await t('#1 control: newcomer asks to join (pending)', assertSucceeds(setDoc(doc(NEW, 'members/newbie'), member('newbie', 'pending'))));
+    const SELF = env.authenticatedContext('selfie', tok).firestore();
+    await t('#1 attack: newcomer approves himself', assertFails(setDoc(doc(SELF, 'members/selfie'), member('selfie', 'approved'))));
+  },
+  2: async () => {
+    await t('#2 control: member updates own status', assertSucceeds(updateDoc(doc(A, 'members/alice'), { statusLocation: 'بالدوام', updatedAt: serverTimestamp() })));
+    await t('#2 attack: ghost field on own member doc', assertFails(updateDoc(doc(A, 'members/alice'), { isAdmin: true, updatedAt: serverTimestamp() })));
+  },
+  3: async () => {
+    const boot = (verified: boolean) =>
+      env.authenticatedContext('boot', { email: 'Stararabss@gmail.com', email_verified: verified }).firestore();
+    await t('#3 attack: unverified bootstrap email makes itself admin', assertFails(setDoc(doc(boot(false), 'admins/boot'), { uid: 'boot', createdAt: serverTimestamp() })));
+    await t('#3 control: verified bootstrap email', assertSucceeds(setDoc(doc(boot(true), 'admins/boot'), { uid: 'boot', createdAt: serverTimestamp() })));
+  },
+  4: async () => {
+    await t('#4 control: owner reads own private doc', assertSucceeds(getDoc(doc(B, 'memberPrivate/bob'))));
+    await t("#4 attack: member reads another's private doc", assertFails(getDoc(doc(A, 'memberPrivate/bob'))));
+  },
+  5: async () => {
+    await t('#5 control: member lists events', assertSucceeds(getDocs(query(collection(A, 'events'), limit(10)))));
+    await t('#5 attack: guest lists events', assertFails(getDocs(query(collection(G, 'events'), limit(10)))));
+  },
+  6: async () => {
+    await t('#6 control: member reads a جمعية', assertSucceeds(getDoc(doc(A, 'collections/col1'))));
+    await t('#6 attack: guest reads a جمعية', assertFails(getDoc(doc(G, 'collections/col1'))));
+  },
+  7: async () => {
+    await t('#7 control: member opens a private thread', assertSucceeds(setDoc(doc(A, 'privateThreads/alice_bob'), thread('alice', 'bob', 'alice'))));
+    await t('#7 attack: guest opens a private thread', assertFails(setDoc(doc(G, 'privateThreads/alice_guest'), thread('alice', 'guest', 'guest'))));
+  },
+  8: async () => {
+    await t('#8 control: member sends a group message', assertSucceeds(setDoc(doc(A, 'groupMessages/msg_ok'), groupMsg('alice'))));
+    await t('#8 attack: message sent in someone else\'s name', assertFails(setDoc(doc(A, 'groupMessages/msg1'), groupMsg('bob'))));
+  },
+  9: async () => {
+    await t('#9 control: event with server time', assertSucceeds(setDoc(doc(A, 'events/ev_ok'), event(serverTimestamp()))));
+    await t('#9 attack: event with forged createdAt', assertFails(setDoc(doc(A, 'events/ev1'), event(Timestamp.fromMillis(Date.now() - 86400000)))));
+  },
+  10: async () => {
+    const upd = { amountIqd: 9000, updatedAt: serverTimestamp() };
+    await t('#10 control: contribution change while open', assertSucceeds(updateDoc(doc(A, 'collections/col1/contributions/alice'), upd)));
+    await t('#10 attack: contribution change after close', assertFails(updateDoc(doc(A, 'collections/closedCol/contributions/alice'), upd)));
+  },
+  11: async () => {
+    const close = { status: 'closed', updatedAt: serverTimestamp() };
+    await t('#11 attack: non-creator closes the جمعية', assertFails(updateDoc(doc(B, 'collections/col2'), close)));
+    await t('#11 control: creator closes it', assertSucceeds(updateDoc(doc(A, 'collections/col2'), close)));
+  },
+  12: async () => {
+    await t('#12 attack: 200-char document id', assertFails(setDoc(doc(A, 'groupMessages/' + 'a'.repeat(200)), groupMsg('alice'))));
+    await t('#12 attack: id with illegal characters', assertFails(setDoc(doc(A, 'groupMessages/bad$id'), groupMsg('alice'))));
+    await t('#12 attack: 2001-char message', assertFails(setDoc(doc(A, 'groupMessages/msg_big'), groupMsg('alice', 'x'.repeat(2001)))));
+    await t('#12 control: 2000-char message', assertSucceeds(setDoc(doc(A, 'groupMessages/msg_max'), groupMsg('alice', 'x'.repeat(2000)))));
+  },
+};
+
+console.log('— Dirty Dozen —');
+for (const c of DIRTY_DOZEN_CASES) {
+  const run = DIRTY[c.id];
+  if (!run) {
+    n++;
+    bad++;
+    console.log(`FAIL #${c.id} ${c.name}: listed in firestore.rules.test.ts but has no test here`);
+    continue;
+  }
+  await run();
+}
+
+/* ---------------- 2. Features ---------------- */
+console.log('— Features —');
+
+const offer = { type: 'offer', sdp: 'v=0' };
+await t('alice creates call', assertSucceeds(setDoc(doc(A, 'calls/c1'), { callerUid: 'alice', callerName: 'a', callerAvatarKey: 'svg:1', calleeUid: 'bob', type: 'voice', status: 'ringing', offer, createdAt: serverTimestamp() })));
+await t('pending cannot call', assertFails(setDoc(doc(P, 'calls/c2'), { callerUid: 'pend', calleeUid: 'bob', type: 'voice', status: 'ringing', offer, createdAt: serverTimestamp() })));
+await t('cannot call pending', assertFails(setDoc(doc(A, 'calls/c3'), { callerUid: 'alice', calleeUid: 'pend', type: 'voice', status: 'ringing', offer, createdAt: serverTimestamp() })));
+await t('bob lists ringing', assertSucceeds(getDocs(query(collection(B, 'calls'), where('calleeUid', '==', 'bob'), where('status', '==', 'ringing'), limit(5)))));
+await t('bob cannot list all', assertFails(getDocs(query(collection(B, 'calls'), limit(5)))));
+await t('caller cand', assertSucceeds(addDoc(collection(A, 'calls/c1/callerCandidates'), { candidate: 'candidate:1', sdpMid: '0', sdpMLineIndex: 0, usernameFragment: null })));
+await t('bob cannot write caller cand', assertFails(addDoc(collection(B, 'calls/c1/callerCandidates'), { candidate: 'x' })));
+await t('bob reads caller cands', assertSucceeds(getDocs(collection(B, 'calls/c1/callerCandidates'))));
+await t('bob answers', assertSucceeds(updateDoc(doc(B, 'calls/c1'), { answer: { type: 'answer', sdp: 'v=0' }, status: 'accepted', acceptedAt: serverTimestamp() })));
+await t('alice cannot answer', assertFails(updateDoc(doc(A, 'calls/c1'), { answer: { type: 'answer', sdp: 'v=1' } })));
+await t('alice ends', assertSucceeds(updateDoc(doc(A, 'calls/c1'), { status: 'ended', endedAt: serverTimestamp(), endedBy: 'alice', durationSec: 12 })));
+await t('busy decline', assertSucceeds((async () => { await setDoc(doc(A, 'calls/c4'), { callerUid: 'alice', calleeUid: 'bob', type: 'video', status: 'ringing', offer, createdAt: serverTimestamp() }); await updateDoc(doc(B, 'calls/c4'), { status: 'declined', reason: 'busy', endedAt: serverTimestamp(), endedBy: 'bob' }); })()));
+await t('delete cands', assertSucceeds((async () => { const s = await getDocs(collection(A, 'calls/c1/callerCandidates')); for (const d of s.docs) await deleteDoc(d.ref); })()));
+
+// users prefs
+await t('pending saves token', assertSucceeds(setDoc(doc(P, 'users/pend'), { uid: 'pend', fcmTokens: arrayUnion('tok1'), updatedAt: serverTimestamp() }, { merge: true })));
+await t('bob token on loc doc', assertSucceeds(setDoc(doc(B, 'users/bob'), { uid: 'bob', fcmTokens: arrayUnion('t'), notifyPref: 'mentions', mutedUids: arrayUnion('alice'), updatedAt: serverTimestamp() }, { merge: true })));
+await t('bob location still ok', assertSucceeds(setDoc(doc(B, 'users/bob'), { uid: 'bob', locationMode: 'approx', location: { lat: 1, lng: 2, updatedAt: serverTimestamp(), mode: 'approx' }, updatedAt: serverTimestamp() }, { merge: true })));
+await t('bad pref', assertFails(setDoc(doc(B, 'users/bob'), { uid: 'bob', notifyPref: 'loud', updatedAt: serverTimestamp() }, { merge: true })));
+await t('not others', assertFails(setDoc(doc(A, 'users/bob'), { uid: 'bob', notifyPref: 'none', updatedAt: serverTimestamp() }, { merge: true })));
+await t('pending cannot set location', assertFails(setDoc(doc(P, 'users/pend'), { uid: 'pend', locationMode: 'approx', updatedAt: serverTimestamp() }, { merge: true })));
+
+// private call log
+await t('call log msg', assertSucceeds((async () => {
+  await setDoc(doc(A, 'privateThreads/alice_bob'), { participants: ['alice', 'bob'], lastMessageText: '📵 مكالمة فائتة', lastSenderUid: 'alice', lastMessageAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  await setDoc(doc(A, 'privateThreads/alice_bob/messages/m1'), { senderUid: 'alice', senderName: 'a', type: 'call', text: 'مكالمة فائتة', mediaId: '', voiceDurationSec: 0, waveform: [], replyToId: 'story_x', replyToName: 'ستوري', replyToPreview: 'hi', readBy: ['alice'], createdAt: serverTimestamp() });
+})()));
+
+// majlis
+const part = (uid: string) => ({ uid, name: uid, avatarKey: 'svg:1', session: 's_1', muted: false, joinedAt: serverTimestamp(), lastSeen: serverTimestamp() });
+await t('join majlis', assertSucceeds(setDoc(doc(A, 'rooms/majlis/participants/alice'), part('alice'))));
+await t('pending no majlis', assertFails(setDoc(doc(P, 'rooms/majlis/participants/pend'), part('pend'))));
+await t('list participants', assertSucceeds(getDocs(query(collection(B, 'rooms/majlis/participants'), limit(12)))));
+await t('heartbeat', assertSucceeds(updateDoc(doc(A, 'rooms/majlis/participants/alice'), { lastSeen: serverTimestamp() })));
+await t('mute', assertSucceeds(updateDoc(doc(A, 'rooms/majlis/participants/alice'), { muted: true, lastSeen: serverTimestamp() })));
+await t('pair create', assertSucceeds(setDoc(doc(B, 'rooms/majlis/pairs/s_2_alice'), { from: 'bob', to: 'alice', fromSession: 's_2', toSession: 's_1', offer, createdAt: serverTimestamp() })));
+await t('alice lists pairs to her', assertSucceeds(getDocs(query(collection(A, 'rooms/majlis/pairs'), where('to', '==', 'alice'), limit(20)))));
+await t('bob lists pairs from him', assertSucceeds(getDocs(query(collection(B, 'rooms/majlis/pairs'), where('from', '==', 'bob'), limit(20)))));
+await t('alice answers', assertSucceeds(updateDoc(doc(A, 'rooms/majlis/pairs/s_2_alice'), { answer: { type: 'answer', sdp: 'x' } })));
+await t('pair cand', assertSucceeds(addDoc(collection(A, 'rooms/majlis/pairs/s_2_alice/candidates'), { from: 'alice', candidate: { candidate: 'c' } })));
+await t('read pair cands', assertSucceeds(getDocs(collection(B, 'rooms/majlis/pairs/s_2_alice/candidates'))));
+await t('leave', assertSucceeds(deleteDoc(doc(A, 'rooms/majlis/participants/alice'))));
+
+// stories
+const exp = Timestamp.fromMillis(Date.now() + 24 * 3600 * 1000);
+await t('story create', assertSucceeds(setDoc(doc(A, 'stories/st1'), { uid: 'alice', type: 'text', mediaRef: '', mimeType: '', text: 'هلا', bg: 'x', caption: '', durationSec: 5, createdAt: serverTimestamp(), expiresAt: exp })));
+await t('story for other fails', assertFails(setDoc(doc(B, 'stories/st2'), { uid: 'alice', type: 'text', mediaRef: '', text: 'x', bg: '', caption: '', createdAt: serverTimestamp(), expiresAt: exp })));
+await t('stories query', assertSucceeds(getDocs(query(collection(B, 'stories'), where('expiresAt', '>', Timestamp.now()), orderBy('expiresAt', 'asc'), limit(100)))));
+await t('pending no stories', assertFails(getDocs(query(collection(P, 'stories'), limit(10)))));
+await t('view', assertSucceeds(setDoc(doc(B, 'stories/st1/views/bob'), { uid: 'bob', viewedAt: serverTimestamp() })));
+await t('bob cannot list views', assertFails(getDocs(query(collection(B, 'stories/st1/views'), limit(50)))));
+await t('owner lists views', assertSucceeds(getDocs(query(collection(A, 'stories/st1/views'), limit(60)))));
+await t('bob cannot delete', assertFails(deleteDoc(doc(B, 'stories/st1'))));
+await t('owner deletes view + story', assertSucceeds((async () => { await deleteDoc(doc(A, 'stories/st1/views/bob')); await deleteDoc(doc(A, 'stories/st1')); })()));
+await t('my stories query', assertSucceeds(getDocs(query(collection(A, 'stories'), where('uid', '==', 'alice'), limit(40)))));
+
+
+console.log(`\n${n - bad}/${n} passed`);
+await env.cleanup();
+process.exit(bad ? 1 : 0);
