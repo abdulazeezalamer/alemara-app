@@ -2,6 +2,7 @@ import React from 'react';
 import type { FamilyEvent, JamiaCollection, Member } from '../../types/diwaniya';
 import { DiwaniyaFloor } from './DiwaniyaFloor';
 import { DhikrLine } from './DhikrLine';
+import { WeatherWindow } from './WeatherWindow';
 
 export interface FloorObjectsProps {
   currentUid: string;
@@ -25,6 +26,11 @@ export interface FloorObjectsProps {
 export const FloorObjects: React.FC<FloorObjectsProps> = ({ roomShiftPx }) => (
   <DiwaniyaFloor
     remeasureKey={roomShiftPx}
-    render={(b) => <>{b.dhikr && <DhikrLine box={b.dhikr} />}</>}
+    render={(b, roomW) => (
+      <>
+        <WeatherWindow roomW={roomW} />
+        {b.dhikr && <DhikrLine box={b.dhikr} />}
+      </>
+    )}
   />
 );

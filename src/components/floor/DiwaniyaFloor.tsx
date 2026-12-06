@@ -109,6 +109,7 @@ function useFloorLayout(remeasureKey: unknown) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const probeRef = useRef<HTMLDivElement | null>(null);
   const [boxes, setBoxes] = useState<Partial<Record<FloorSlotKey, FloorBox>>>({});
+  const [roomW, setRoomW] = useState(0);
 
   const measure = useCallback(() => {
     const host = hostRef.current;
@@ -119,6 +120,7 @@ function useFloorLayout(remeasureKey: unknown) {
     const bandTop = (room.height * FLOOR_TOP_PCT) / 100;
     const bandBottom = Math.min(room.height, limit - room.top);
     const next = layoutFloor(room.width, room.height, bandTop, bandBottom);
+    setRoomW(Math.round(room.width));
     setBoxes((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
   }, []);
 
@@ -148,7 +150,7 @@ function useFloorLayout(remeasureKey: unknown) {
     };
   }, [measure]);
 
-  return { hostRef, probeRef, boxes };
+  return { hostRef, probeRef, boxes, roomW };
 }
 
 /** One object on the floor: positioned in % of the room, with a soft shadow under it. */
@@ -224,13 +226,13 @@ export const FloorSlot: React.FC<{
 export const DiwaniyaFloor: React.FC<{
   /** Changes when the room moves (e.g. the stories strip shift), to measure again. */
   remeasureKey?: unknown;
-  render: (boxes: Partial<Record<FloorSlotKey, FloorBox>>) => React.ReactNode;
+  render: (boxes: Partial<Record<FloorSlotKey, FloorBox>>, roomW: number) => React.ReactNode;
 }> = ({ remeasureKey, render }) => {
-  const { hostRef, probeRef, boxes } = useFloorLayout(remeasureKey);
+  const { hostRef, probeRef, boxes, roomW } = useFloorLayout(remeasureKey);
   return (
     <>
       <div ref={hostRef} className="pointer-events-none absolute inset-0 z-[5]">
-        {render(boxes)}
+        {roomW > 0 && render(boxes, roomW)}
       </div>
       {/* Where "above the tab bar" is, on this phone right now (portalled: the room box is
           transformed, which would make a fixed child relative to it). */}
