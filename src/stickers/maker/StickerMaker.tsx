@@ -21,6 +21,7 @@ import {
 import { saveEditedSticker, saveNewSticker, type PackChoice } from './saveSticker';
 import { preloadSegmenter, segmentImage } from './segment';
 import { encodeWebP, encodeWebPUnder } from './webp';
+import { useEditGestures } from './useEditGestures';
 
 const FONT = { fontFamily: "'Tajawal', 'Cairo', sans-serif" };
 const CHECKER: React.CSSProperties = {
@@ -161,14 +162,14 @@ export const StickerMaker: React.FC<StickerMakerProps> = ({ uid, isAdmin, packs,
 
   /* ---- Preview ---- */
   const preview = useRef<HTMLCanvasElement | null>(null);
-  const lassoLive = useRef<number[] | null>(null);
+  const lassoHolder = useRef<{ current: number[] | null }>({ current: null });
   const raf = useRef(0);
   const draw = useCallback(() => {
     cancelAnimationFrame(raf.current);
     raf.current = requestAnimationFrame(() => {
       const c = preview.current;
       if (!c || !src) return;
-      const live = lassoLive.current;
+      const live = lassoHolder.current.current;
       renderSticker(src, mask, live ? { ...s, crop: 'square', outline: false } : s, c);
       if (live && live.length >= 4) {
         const ctx = c.getContext('2d')!;
@@ -187,85 +188,15 @@ export const StickerMaker: React.FC<StickerMakerProps> = ({ uid, isAdmin, packs,
   useEffect(draw, [draw]);
 
   /* ---- Fingers on the preview: move, pinch (zoom + turn), draw the cut, move the text ---- */
-  const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const gesture = useRef<{ zoom: number; rot: number; panX: number; panY: number; dist: number; ang: number; cx: number; cy: number } | null>(null);
-  const toOut = (e: React.PointerEvent) => {
-    const r = preview.current!.getBoundingClientRect();
-    return { x: ((e.clientX - r.left) * OUT) / r.width, y: ((e.clientY - r.top) * OUT) / r.height };
-  };
-  const startGesture = () => {
-    const pts = [...pointers.current.values()];
-    const [a, b] = pts;
-    gesture.current = {
-      zoom: s.zoom,
-      rot: s.rot,
-      panX: s.panX,
-      panY: s.panY,
-      dist: b ? Math.hypot(b.x - a.x, b.y - a.y) : 0,
-      ang: b ? Math.atan2(b.y - a.y, b.x - a.x) : 0,
-      cx: b ? (a.x + b.x) / 2 : a.x,
-      cy: b ? (a.y + b.y) / 2 : a.y,
-    };
-  };
-  const onDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const p = toOut(e);
-    pointers.current.set(e.pointerId, p);
-    if (s.crop === 'free' && tab === 'crop' && pointers.current.size === 1) {
-      lassoLive.current = [p.x, p.y];
-      draw();
-      return;
-    }
-    lassoLive.current = null;
-    startGesture();
-  };
-  const onMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!pointers.current.has(e.pointerId)) return;
-    const p = toOut(e);
-    pointers.current.set(e.pointerId, p);
-    if (lassoLive.current) {
-      const l = lassoLive.current;
-      if (Math.hypot(p.x - l[l.length - 2], p.y - l[l.length - 1]) > 6) {
-        l.push(Math.round(p.x), Math.round(p.y));
-        draw();
-      }
-      return;
-    }
-    if (textMove && pointers.current.size === 1) {
-      set({ textY: Math.min(0.95, Math.max(0.05, p.y / OUT)) });
-      return;
-    }
-    const g = gesture.current;
-    if (!g) return;
-    const pts = [...pointers.current.values()];
-    if (pts.length >= 2) {
-      const [a, b] = pts;
-      const dist = Math.hypot(b.x - a.x, b.y - a.y);
-      const ang = Math.atan2(b.y - a.y, b.x - a.x);
-      const cx = (a.x + b.x) / 2;
-      const cy = (a.y + b.y) / 2;
-      set({
-        zoom: Math.min(6, Math.max(0.3, g.zoom * (dist / Math.max(1, g.dist)))),
-        rot: g.rot + ((ang - g.ang) * 180) / Math.PI,
-        panX: g.panX + (cx - g.cx),
-        panY: g.panY + (cy - g.cy),
-      });
-    } else {
-      set({ panX: g.panX + (p.x - g.cx), panY: g.panY + (p.y - g.cy) });
-    }
-  };
-  const onUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    pointers.current.delete(e.pointerId);
-    if (lassoLive.current) {
-      const l = lassoLive.current;
-      lassoLive.current = null;
-      if (l.length >= 12) set({ lasso: l, crop: 'free' });
-      else draw();
-      return;
-    }
-    if (pointers.current.size > 0) startGesture();
-    else gesture.current = null;
-  };
+  const { handlers: gestures, lassoLive: liveLasso } = useEditGestures({
+    s,
+    set,
+    canvas: preview,
+    lasso: s.crop === 'free' && tab === 'crop',
+    textMove,
+    redraw: () => draw(),
+  });
+  lassoHolder.current = liveLasso;
 
   /* ---- Done editing ---- */
   const finishStatic = async () => {
@@ -404,10 +335,7 @@ export const StickerMaker: React.FC<StickerMakerProps> = ({ uid, isAdmin, packs,
                     ref={preview}
                     width={OUT}
                     height={OUT}
-                    onPointerDown={onDown}
-                    onPointerMove={onMove}
-                    onPointerUp={onUp}
-                    onPointerCancel={onUp}
+                    {...gestures}
                     className="h-full w-full touch-none"
                     aria-label="معاينة الملصق"
                   />

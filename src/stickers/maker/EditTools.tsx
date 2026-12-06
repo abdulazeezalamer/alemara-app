@@ -53,7 +53,9 @@ export const EditTools: React.FC<{
   bgState: 'loading' | 'ready' | 'failed' | 'transparent';
   textMove: boolean;
   setTextMove: (v: boolean) => void;
-}> = ({ s, set, tab, setTab, bgState, textMove, setTextMove }) => {
+  /** Animated: square or round only. */
+  video?: boolean;
+}> = ({ s, set, tab, setTab, bgState, textMove, setTextMove, video }) => {
   const crop = (c: CropShape) => set({ crop: c, ...(c === 'free' ? { lasso: [] } : {}) });
   return (
     <div className="space-y-2.5">
@@ -88,9 +90,11 @@ export const EditTools: React.FC<{
             <Chip on={s.crop === 'circle'} onClick={() => crop('circle')}>
               <Circle weight="duotone" color={GOLD} className="h-4 w-4" /> دائري
             </Chip>
-            <Chip on={s.crop === 'free'} onClick={() => crop('free')}>
-              <Scissors weight="duotone" color={GOLD} className="h-4 w-4" /> بإصبعك
-            </Chip>
+            {!video && (
+              <Chip on={s.crop === 'free'} onClick={() => crop('free')}>
+                <Scissors weight="duotone" color={GOLD} className="h-4 w-4" /> بإصبعك
+              </Chip>
+            )}
           </div>
           {s.crop === 'free' && (
             <p className="text-[12px] text-[#B9A68A]">ارسم بإصبعك حول اللي تبيه بالصورة</p>
