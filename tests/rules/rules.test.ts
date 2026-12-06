@@ -572,6 +572,23 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('prefs: other doc denied', assertFails(setDoc(doc(A, 'users/alice/prefs/other'), { updatedAt: serverTimestamp() })));
 }
 
+// «لوحة الأبطال» (gameStats)
+{
+  const stat = (db: Firestore, id: string, d: Record<string, unknown>) => setDoc(doc(db, `gameStats/${id}`), { updatedAt: serverTimestamp(), ...d });
+  const inc = (db: Firestore, id: string, d: Record<string, unknown>) => updateDoc(doc(db, `gameStats/${id}`), { updatedAt: serverTimestamp(), ...d });
+  await t('stats: first round', assertSucceeds(stat(A, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 3, wins: 1, plays: 1 })));
+  await t('stats: next round', assertSucceeds(inc(A, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 6, wins: 2, plays: 2 })));
+  await t('stats: 21 points denied', assertFails(inc(A, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 27, wins: 2, plays: 3 })));
+  await t('stats: plays +2 denied', assertFails(inc(A, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 6, wins: 2, plays: 4 })));
+  await t('stats: points down denied', assertFails(inc(A, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 0, wins: 2, plays: 3 })));
+  await t("stats: bob writes alice's denied", assertFails(stat(B, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 1, wins: 0, plays: 1 })));
+  await t('stats: id must match denied', assertFails(stat(B, 'quiz_alice', { gameId: 'quiz', uid: 'bob', points: 1, wins: 0, plays: 1 })));
+  await t('stats: extra field denied', assertFails(stat(B, 'quiz_bob', { gameId: 'quiz', uid: 'bob', points: 1, wins: 0, plays: 1, cheat: true })));
+  await t('stats: pending denied', assertFails(stat(P, 'quiz_pend', { gameId: 'quiz', uid: 'pend', points: 1, wins: 0, plays: 1 })));
+  await t('stats: bob lists', assertSucceeds(getDocs(query(collection(B, 'gameStats'), limit(500)))));
+  await t('stats: pending lists denied', assertFails(getDocs(query(collection(P, 'gameStats'), limit(500)))));
+}
+
 console.log(`\n${n - bad}/${n} passed`);
 await env.cleanup();
 process.exit(bad ? 1 : 0);
