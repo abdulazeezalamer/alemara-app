@@ -18,6 +18,7 @@ export interface GameStat {
 
 /** Games shown on «لوحة الأبطال», in order (new games just add a line). */
 export const CHAMPION_GAMES: Array<{ id: string; title: string; emoji: string }> = [
+  { id: 'plot4', title: 'Plot4', emoji: '🟥' },
   { id: 'quiz', title: 'ألغاز وأمثال', emoji: '🧠' },
   { id: 'xo', title: 'إكس أو', emoji: '❌' },
   { id: 'memory', title: 'ذاكرة الديوانية', emoji: '🃏' },

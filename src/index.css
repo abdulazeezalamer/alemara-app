@@ -493,3 +493,16 @@ select {
 @media (prefers-reduced-motion: reduce) {
   .radio-marquee-track, .radio-screen.is-live, .radio-cone.is-calm, .radio-mini-live { animation: none; }
 }
+
+/* Plot4: a box falling into its place. */
+@keyframes plot4Drop {
+  0% { transform: translateY(calc(var(--plot4-fall, 6) * -100%)); }
+  80% { transform: translateY(4%); }
+  100% { transform: translateY(0); }
+}
+.plot4-drop {
+  animation: plot4Drop 0.38s cubic-bezier(0.3, 0, 0.6, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .plot4-drop { animation: none; }
+}

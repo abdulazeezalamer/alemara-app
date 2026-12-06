@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChampionsBoard } from '../games/ChampionsBoard';
 import { recordGameResult } from '../games/gameStats';
+import { Plot4 } from '../games/plot4/Plot4Game';
+import type { Member } from '../types/diwaniya';
 
 const RetroLauncher = React.lazy(() => import('../retro/RetroLauncher'));
 import {
@@ -23,7 +25,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 
-type ActiveGame = 'hub' | 'quiz' | 'xo' | 'memory' | 'retro';
+type ActiveGame = 'hub' | 'quiz' | 'xo' | 'memory' | 'retro' | 'plot4';
 
 interface QuizQuestion {
   id: string;
@@ -715,8 +717,28 @@ export const GamesView: React.FC<{
   isAdmin?: boolean;
   /** Approved member (reads/writes «لوحة الأبطال» and the shared shelf). */
   canPlay?: boolean;
-}> = ({ currentUid, isAdmin = false, canPlay = false }) => {
-  const [activeGame, setActiveGame] = useState<ActiveGame>('hub');
+  members?: Member[];
+  /** A Plot4 match to open (from a notification link), with a nonce so the same one reopens. */
+  openPlot4?: { id: string; nonce: number } | null;
+}> = ({ currentUid, isAdmin = false, canPlay = false, members = [], openPlot4 = null }) => {
+  const [activeGame, setActiveGame] = useState<ActiveGame>(openPlot4 ? 'plot4' : 'hub');
+  useEffect(() => {
+    if (openPlot4) setActiveGame('plot4');
+  }, [openPlot4]);
+
+  if (activeGame === 'plot4' && currentUid) {
+    return (
+      <div className="pb-6 max-w-2xl mx-auto">
+        <Plot4
+          key={openPlot4?.nonce ?? 0}
+          uid={currentUid}
+          members={members}
+          openGameId={openPlot4?.id ?? null}
+          onBack={() => setActiveGame('hub')}
+        />
+      </div>
+    );
+  }
 
   if (activeGame === 'retro') {
     return (
@@ -790,7 +812,26 @@ export const GamesView: React.FC<{
         </button>
       </GamesSection>
 
-      <GamesSection emoji="⚔️" title="التحديات" hint="قريب: Plot4">
+      <GamesSection emoji="⚔️" title="التحديات">
+        {canPlay && (
+          <button
+            type="button"
+            onClick={() => setActiveGame('plot4')}
+            className="relative overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-gradient-to-l from-[#5B0B12] via-[#1E130C] to-[#5B4300] p-5 text-right space-y-3 shadow-lg hover:border-[#D4AF37] transition-colors"
+          >
+            <span className="flex gap-1" aria-hidden>
+              <span className="h-7 w-7 rounded-md bg-gradient-to-br from-[#E2463A] to-[#A3171A] shadow-inner" />
+              <span className="h-7 w-7 rounded-md bg-gradient-to-br from-[#FFD54A] to-[#E09A0B] shadow-inner" />
+              <span className="h-7 w-7 rounded-md bg-gradient-to-br from-[#E2463A] to-[#A3171A] shadow-inner" />
+              <span className="h-7 w-7 rounded-md bg-gradient-to-br from-[#FFD54A] to-[#E09A0B] shadow-inner" />
+            </span>
+            <h2 className="font-display text-base font-extrabold text-[#F7EFE4]">Plot4</h2>
+            <p className="text-xs leading-relaxed text-[#E8DAC6]">
+              أربعة على خط بصناديق حمرا وصفرا، فيها قفل وسهم وقنبلة. تحدّى الربع أو الكمبيوتر.
+            </p>
+            <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setActiveGame('quiz')}

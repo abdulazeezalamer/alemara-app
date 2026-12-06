@@ -1123,6 +1123,49 @@ service cloud.firestore {
         d.updatedAt == request.time;
     }
 
+    // 11a. «Plot4»: one match between two members (players[0] is red and starts).
+    // Moves are checked on the phones (a family game); the rules keep the shape honest:
+    // only the two players touch it, nobody else reads it, and nothing but the board moves.
+    function isValidPlot4(d) {
+      return d.keys().hasOnly(['players', 'names', 'status', 'cols', 'moves', 'turn', 'seed', 'winner',
+          'reason', 'lastCol', 'turnAt', 'createdAt', 'updatedAt']) &&
+        d.keys().hasAll(['players', 'names', 'status', 'cols', 'moves', 'turn', 'seed', 'winner',
+          'reason', 'lastCol', 'turnAt', 'createdAt', 'updatedAt']) &&
+        d.players is list && d.players.size() == 2 && d.players[0] != d.players[1] &&
+        isValidId(d.players[0]) && isValidId(d.players[1]) &&
+        d.names is list && d.names.size() == 2 &&
+        isValidString(d.names[0], 0, 60) && isValidString(d.names[1], 0, 60) &&
+        d.status in ['invite', 'playing', 'done', 'declined'] &&
+        d.cols is list && d.cols.size() == 7 &&
+        d.moves is int && d.moves >= 0 && d.moves <= 400 &&
+        d.turn in ['r', 'y'] &&
+        d.seed is int &&
+        d.winner in ['', 'r', 'y', 'draw'] &&
+        d.reason in ['', 'four', 'timeout', 'left'] &&
+        d.lastCol is int && d.lastCol >= -1 && d.lastCol <= 6 &&
+        d.updatedAt == request.time;
+    }
+
+    match /plot4Games/{gameId} {
+      allow get: if isValidId(gameId) && isApprovedMember() && request.auth.uid in existing().players;
+      allow list: if isApprovedMember() && request.query.limit <= 20 && request.auth.uid in resource.data.players;
+      allow create: if isValidId(gameId) && isApprovedMember() && isValidPlot4(incoming()) &&
+        incoming().players[0] == request.auth.uid &&
+        incoming().status == 'invite' && incoming().moves == 0 && incoming().turn == 'r' &&
+        incoming().winner == '' && incoming().createdAt == request.time;
+      allow update: if isValidId(gameId) && isApprovedMember() && isValidPlot4(incoming()) &&
+        request.auth.uid in existing().players &&
+        incoming().players == existing().players &&
+        incoming().seed == existing().seed &&
+        incoming().createdAt == existing().createdAt &&
+        existing().status in ['invite', 'playing'] &&
+        (incoming().moves == existing().moves || incoming().moves == existing().moves + 1) &&
+        // Only the one challenged accepts or declines.
+        (existing().status != 'invite' || incoming().status == 'invite' ||
+          request.auth.uid == existing().players[1] || incoming().status == 'done');
+      allow delete: if isValidId(gameId) && (isAdmin() || (isApprovedMember() && request.auth.uid in existing().players));
+    }
+
     match /gameStats/{statId} {
       allow get: if isValidId(statId) && isApprovedMember();
       allow list: if isApprovedMember() && request.query.limit <= 500;

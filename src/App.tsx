@@ -94,6 +94,7 @@ function DiwaniyaAppShell() {
   const [user, setUser] = useState<User | null>(null);
   const [isAdminDoc, setIsAdminDoc] = useState(false);
   const [currentMember, setCurrentMember] = useState<Member | null>(null);
+  const [plot4Link, setPlot4Link] = useState<{ id: string; nonce: number } | null>(null);
   const [currentGuest, setCurrentGuest] = useState<GuestSession | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   // Reading members/{uid} failed (not "no doc"): show the error, never the sign-up screen.
@@ -513,6 +514,10 @@ function DiwaniyaAppShell() {
       setActiveTab('chat');
     } else if (tab === 'events' || tab === 'jamia' || tab === 'map') {
       setActiveTab(tab);
+    } else if (tab === 'games') {
+      const id = params.get('plot4');
+      if (id && /^[A-Za-z0-9_-]{1,80}$/.test(id)) setPlot4Link({ id, nonce: Date.now() });
+      setActiveTab('games');
     } else if (params.get('majlis')) {
       setActiveTab('room');
       setMajlisNonce((n) => n + 1);
@@ -848,7 +853,7 @@ function DiwaniyaAppShell() {
           )}
 
           {activeTab === 'games' && (
-            <GamesView currentUid={user.uid} isAdmin={isAdmin} canPlay={isApproved} />
+            <GamesView currentUid={user.uid} isAdmin={isAdmin} canPlay={isApproved} members={members} openPlot4={plot4Link} />
           )}
         </main>
       )}

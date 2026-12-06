@@ -17,6 +17,7 @@ export type PushType =
   | 'jamia'
   | 'approval'
   | 'story'
+  | 'game'
   | 'test';
 
 export type NotifyPref = 'all' | 'mentions' | 'important' | 'none';

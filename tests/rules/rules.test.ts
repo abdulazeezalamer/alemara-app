@@ -523,6 +523,20 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('chunk past chunkCount denied', assertFails(setDoc(doc(A, 'media/rm1/voiceChunks/3'), chunk(3))));
   await t('chunk inside chunkCount ok', assertSucceeds(setDoc(doc(A, 'media/rm1/voiceChunks/2'), chunk(2))));
 
+  // Plot4 matches: only the two players.
+  const p4 = (extra: Record<string, unknown> = {}) => ({
+    players: ['alice', 'bob'], names: ['أليس', 'بوب'], status: 'invite', cols: ['', '', '', '', '', '', ''],
+    moves: 0, turn: 'r', seed: 12345, winner: '', reason: '', lastCol: -1,
+    turnAt: serverTimestamp(), createdAt: serverTimestamp(), updatedAt: serverTimestamp(), ...extra,
+  });
+  await t('plot4: challenge', assertSucceeds(setDoc(doc(A, 'plot4Games/g1'), p4())));
+  await t('plot4: challenge for someone else denied', assertFails(setDoc(doc(B, 'plot4Games/g2'), p4())));
+  await t('plot4: the challenged accepts', assertSucceeds(updateDoc(doc(B, 'plot4Games/g1'), { status: 'playing', turnAt: serverTimestamp(), updatedAt: serverTimestamp() })));
+  await t('plot4: a move', assertSucceeds(updateDoc(doc(A, 'plot4Games/g1'), { cols: ['rn', '', '', '', '', '', ''], moves: 1, turn: 'y', lastCol: 0, turnAt: serverTimestamp(), updatedAt: serverTimestamp() })));
+  await t('plot4: two moves at once denied', assertFails(updateDoc(doc(B, 'plot4Games/g1'), { moves: 3, updatedAt: serverTimestamp() })));
+  await t('plot4: seed change denied', assertFails(updateDoc(doc(B, 'plot4Games/g1'), { seed: 1, updatedAt: serverTimestamp() })));
+  await t('plot4: players read it', assertSucceeds(getDoc(doc(B, 'plot4Games/g1'))));
+
   // Media kept in Cloudflare R2: the doc holds only the key and size.
   const r2Key = 'chat_image/0123456789abcdef-0123-4567-89ab-0123456789ab12345678';
   const r2Doc = (extra: Record<string, unknown> = {}) => ({ ownerUid: 'alice', kind: 'chat_image', mimeType: 'image/jpeg', dataUrl: 'r2file', r2Key, size: 120000, createdAt: serverTimestamp(), ...extra });

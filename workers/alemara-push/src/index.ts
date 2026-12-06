@@ -29,8 +29,8 @@ export interface Env {
   MEDIA?: R2Bucket;
 }
 
-type PushType = 'message' | 'mention' | 'call' | 'majlis' | 'event' | 'jamia' | 'approval' | 'story' | 'test' | 'adhan';
-const PUSH_TYPES: PushType[] = ['message', 'mention', 'call', 'majlis', 'event', 'jamia', 'approval', 'story', 'test'];
+type PushType = 'message' | 'mention' | 'call' | 'majlis' | 'event' | 'jamia' | 'approval' | 'story' | 'game' | 'test' | 'adhan';
+const PUSH_TYPES: PushType[] = ['message', 'mention', 'call', 'majlis', 'event', 'jamia', 'approval', 'story', 'game', 'test'];
 
 interface PushPayload {
   type: PushType;
@@ -490,7 +490,7 @@ function wants(pref: string, type: PushType): boolean {
     case 'none':
       return false;
     case 'mentions':
-      return type === 'mention' || type === 'call' || type === 'approval';
+      return type === 'mention' || type === 'call' || type === 'approval' || type === 'game';
     case 'important':
       return type === 'call' || type === 'event' || type === 'jamia' || type === 'approval';
     default:
