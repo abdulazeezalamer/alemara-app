@@ -1,14 +1,29 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { ArrowRight, Plus } from '@phosphor-icons/react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, MagnifyingGlass, Play, Plus, Star, X } from '@phosphor-icons/react';
 import { GameDetails, type DetailsGame } from './GameDetails';
 import { RetroCover } from './RetroCover';
-import { RetroPlayer, type PlayRequest } from './RetroPlayer';
-import { getGame, getRom, putGame, updateGame, type RetroGame } from './romStore';
+import { RetroPlayer, type LaunchFrom, type PlayRequest } from './RetroPlayer';
+import { getGame, getRom, putGame, updateGame, type RetroGame, type RetroSave } from './romStore';
 import { fetchSharedRom, sharedLocalId, useSharedGames, type SharedGame } from './sharedGames';
-import { isBrokenIOS } from './systems';
+import { ShelfRow, SystemBadge } from './Shelf';
+import { isBrokenIOS, SYSTEM_ORDER, SYSTEMS } from './systems';
 import { addFilesToShelf, useShelf } from './useShelf';
 
-/** The phone's record of a shared game (plays, saves), made the first time it's opened. */
+type SortMode = 'recent' | 'az' | 'most';
+const SORT_KEY = 'alemara.retro.sort';
+const SORT_LABEL: Record<SortMode, string> = { recent: 'آخر لعب', az: 'أ-ي', most: 'الأكثر لعب' };
+
+const collator = new Intl.Collator('ar', { sensitivity: 'base', numeric: true });
+
+function sortGames(list: RetroGame[], mode: SortMode): RetroGame[] {
+  const out = [...list];
+  if (mode === 'az') out.sort((a, b) => collator.compare(a.title, b.title));
+  else if (mode === 'most') out.sort((a, b) => b.plays - a.plays || (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0));
+  else out.sort((a, b) => (b.lastPlayedAt || b.addedAt) - (a.lastPlayedAt || a.addedAt));
+  return out;
+}
+
+/** The phone's record of a shared game (plays, saves), made the first time it's played. */
 async function sharedRecord(sg: SharedGame): Promise<RetroGame> {
   const id = sharedLocalId(sg.id);
   const cur = await getGame(id);
@@ -30,6 +45,61 @@ async function sharedRecord(sg: SharedGame): Promise<RetroGame> {
   return g;
 }
 
+const sharedAsGame = (sg: SharedGame, local?: RetroGame): RetroGame =>
+  local || {
+    id: sharedLocalId(sg.id),
+    system: sg.system,
+    title: sg.title,
+    fileName: sg.fileName,
+    crc: sg.crc,
+    size: sg.size,
+    officialName: sg.officialName,
+    year: sg.year,
+    addedAt: 0,
+    plays: 0,
+    sharedId: sg.id,
+  };
+
+/** «كمّل من حيث وقفت»: the last game, with the picture from its last save. */
+const ContinueCard: React.FC<{ game: RetroGame; save?: RetroSave; onPlay: (el: HTMLElement) => void }> = ({ game, save, onPlay }) => {
+  const [shot, setShot] = useState<string | null>(null);
+  useEffect(() => {
+    if (!save?.shot) {
+      setShot(null);
+      return;
+    }
+    const u = URL.createObjectURL(save.shot);
+    setShot(u);
+    return () => URL.revokeObjectURL(u);
+  }, [save]);
+  const sys = SYSTEMS[game.system];
+  return (
+    <button
+      type="button"
+      onClick={(e) => onPlay(e.currentTarget)}
+      className="relative flex w-full items-center gap-3 overflow-hidden rounded-3xl border border-[#D4AF37]/35 p-3 text-right shadow-xl active:scale-[0.99] transition-transform"
+      style={{ background: `linear-gradient(120deg, ${sys.color}55, #1E130C 55%)` }}
+    >
+      <div className="w-[44%] shrink-0 overflow-hidden rounded-xl bg-black ring-1 ring-white/10" style={{ aspectRatio: sys.screenAspect }}>
+        {shot ? (
+          <img src={shot} alt="" className="h-full w-full object-cover [image-rendering:pixelated]" />
+        ) : (
+          <RetroCover system={game.system} title={game.title} officialName={game.officialName} customCover={game.customCover} className="h-full w-full" style={{ aspectRatio: 'auto' }} />
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="text-[11px] font-bold text-[#D4AF37]">كمّل من حيث وقفت</p>
+        <p className="mt-0.5 truncate font-display text-base font-extrabold text-[#F7EFE4]">{game.title}</p>
+        <p className="text-[11px] text-[#B9A590]">{sys.name}</p>
+        <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#D4AF37] px-3 py-1.5 text-xs font-extrabold text-[#1A110B]">
+          <Play weight="fill" className="h-3.5 w-3.5" />
+          {save ? 'كمّل' : 'العب'}
+        </span>
+      </div>
+    </button>
+  );
+};
+
 /** «الألعاب الفردية»: the console launcher (loaded only when opened). */
 const RetroLauncher: React.FC<{
   currentUid?: string;
@@ -37,38 +107,57 @@ const RetroLauncher: React.FC<{
   canPlay?: boolean;
   onBack: () => void;
 }> = ({ canPlay = false, onBack }) => {
-  const { games } = useShelf();
+  const { games, saves, loaded } = useShelf();
   const shared = useSharedGames(canPlay);
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
-  const [openShared, setOpenShared] = useState<SharedGame | null>(null);
+  const [openSharedId, setOpenSharedId] = useState<string | null>(null);
   const [playing, setPlaying] = useState<PlayRequest | null>(null);
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<SortMode>(() => {
+    try {
+      const v = localStorage.getItem(SORT_KEY);
+      return v === 'az' || v === 'most' ? v : 'recent';
+    } catch {
+      return 'recent';
+    }
+  });
   const brokenIOS = isBrokenIOS();
 
-  const mine = useMemo(() => games.filter((g) => !g.sharedId).sort((a, b) => b.addedAt - a.addedAt), [games]);
-  const openGame: DetailsGame | null = useMemo(() => {
-    if (openShared) {
-      const local = games.find((g) => g.id === sharedLocalId(openShared.id));
-      return {
-        ...(local || {
-          id: sharedLocalId(openShared.id),
-          system: openShared.system,
-          title: openShared.title,
-          fileName: openShared.fileName,
-          crc: openShared.crc,
-          size: openShared.size,
-          officialName: openShared.officialName,
-          year: openShared.year,
-          addedAt: 0,
-          plays: 0,
-        }),
-        shared: true,
-      };
+  const setSortMode = (m: SortMode) => {
+    setSort(m);
+    try {
+      localStorage.setItem(SORT_KEY, m);
+    } catch {
+      /* ignore */
     }
-    return games.find((g) => g.id === openId) || null;
-  }, [games, openId, openShared]);
+  };
+
+  const byId = useMemo(() => new Map(games.map((g) => [g.id, g])), [games]);
+  const sharedGames = useMemo(() => shared.map((sg) => sharedAsGame(sg, byId.get(sharedLocalId(sg.id)))), [shared, byId]);
+  const q = search.trim().toLowerCase();
+  const match = (g: RetroGame) =>
+    !q || g.title.toLowerCase().includes(q) || (g.officialName || '').toLowerCase().includes(q) || SYSTEMS[g.system].name.includes(q);
+
+  const mine = useMemo(() => games.filter((g) => !g.sharedId), [games]);
+  const visible = useMemo(() => sortGames(mine.filter(match), sort), [mine, sort, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const favorites = visible.filter((g) => g.favorite);
+  const sharedVisible = sortGames(sharedGames.filter(match), sort);
+
+  // The last game played (his own or a shared one that's still there).
+  const last = useMemo(() => {
+    const played = games
+      .filter((g) => g.lastPlayedAt && (!g.sharedId || shared.some((s) => s.id === g.sharedId)))
+      .sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0));
+    return played[0] || null;
+  }, [games, shared]);
+
+  const openShared = shared.find((s) => s.id === openSharedId) || null;
+  const openGame: DetailsGame | null = openShared
+    ? { ...sharedAsGame(openShared, byId.get(sharedLocalId(openShared.id))), shared: true }
+    : (openId && byId.get(openId)) || null;
 
   const onPick = async (files: FileList | null) => {
     const list = Array.from(files || []);
@@ -80,30 +169,51 @@ const RetroLauncher: React.FC<{
     if (res.added.length === 1) setOpenId(res.added[0].id);
   };
 
-  const play = async (game: DetailsGame) => {
+  const open = (g: RetroGame) => {
+    if (g.sharedId) setOpenSharedId(g.sharedId);
+    else setOpenId(g.id);
+  };
+
+  const play = async (game: RetroGame, resume: boolean, from: DOMRect | null) => {
     setErrors([]);
     try {
       let rom: Blob | null;
       let record: RetroGame = game;
-      if (game.shared && openShared) {
+      const sg = game.sharedId ? shared.find((s) => s.id === game.sharedId) : null;
+      if (sg) {
         setBusy('ينزّل اللعبة...');
-        rom = await fetchSharedRom(openShared);
-        record = await sharedRecord(openShared);
+        rom = await fetchSharedRom(sg);
+        record = await sharedRecord(sg);
       } else {
         rom = await getRom(game.id);
       }
       setBusy(null);
       if (!rom) throw new Error('ملف اللعبة مو موجود على جوالك.');
+      const save = resume ? saves.get(record.id) : undefined;
       await updateGame(record.id, { plays: (record.plays || 0) + 1, lastPlayedAt: Date.now() });
-      setPlaying({ system: record.system, fileName: record.fileName, title: record.title, rom: await rom.arrayBuffer() });
+      const launch: LaunchFrom | null = from
+        ? { rect: from, system: record.system, title: record.title, officialName: record.officialName, customCover: record.customCover }
+        : null;
+      setPlaying({
+        gameId: record.id,
+        system: record.system,
+        fileName: record.fileName,
+        title: record.title,
+        rom: await rom.arrayBuffer(),
+        resumeFrom: save ?? null,
+        launch,
+      });
     } catch (e) {
       setBusy(null);
       setErrors([(e as Error).message || 'ما اشتغلت اللعبة.']);
     }
   };
 
+  const systemsWithGames = SYSTEM_ORDER.filter((id) => visible.some((g) => g.system === id));
+  const nothing = loaded && mine.length === 0 && shared.length === 0;
+
   return (
-    <div className="space-y-4 pb-6 max-w-3xl mx-auto">
+    <div className="space-y-5 pb-6 max-w-3xl mx-auto">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
@@ -128,12 +238,14 @@ const RetroLauncher: React.FC<{
         type="file"
         hidden
         multiple
+        data-testid="retro-add-input"
         // No "accept": iPhones grey out ROM extensions they don't know (checked after picking).
         onChange={(e) => {
           void onPick(e.target.files);
           e.target.value = '';
         }}
       />
+
       {brokenIOS && (
         <p className="rounded-2xl border border-amber-500/50 bg-amber-950/40 p-3 text-xs font-bold leading-relaxed text-amber-200">
           حدّث جوالك لـ iOS 18.4 أو أحدث عشان الألعاب تشتغل.
@@ -146,46 +258,107 @@ const RetroLauncher: React.FC<{
         </p>
       ))}
 
-      {shared.length > 0 && (
-        <section className="space-y-2">
-          <h2 className="font-display text-sm font-extrabold text-[#F3D98B]">🎁 ألعاب الربع المجانية</h2>
-          <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
-            {shared.map((g) => (
-              <button key={g.id} type="button" onClick={() => setOpenShared(g)} className="text-right">
-                <RetroCover system={g.system} title={g.title} officialName={g.officialName} className="rounded-lg" />
-                <p className="mt-1 truncate text-[11px] font-bold text-[#E8DAC6]">{g.title}</p>
-              </button>
-            ))}
-          </div>
-        </section>
+      {last && !q && (
+        <ContinueCard
+          game={last}
+          save={saves.get(last.id)}
+          onPlay={(el) => void play(last, !!saves.get(last.id), el.getBoundingClientRect())}
+        />
       )}
 
-      <section className="space-y-2">
-        <h2 className="font-display text-sm font-extrabold text-[#F3D98B]">🎮 ألعابي</h2>
-        {mine.length === 0 ? (
-          <p className="py-8 text-center text-xs text-[#8E7963]">
-            ما عندك ألعاب للحين. اضغط «أضف لعبة» واختر ملف اللعبة من جوالك — تنحفظ عندك بس.
-          </p>
-        ) : (
-          <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
-            {mine.map((g) => (
-              <button key={g.id} type="button" onClick={() => setOpenId(g.id)} className="text-right">
-                <RetroCover system={g.system} title={g.title} officialName={g.officialName} customCover={g.customCover} className="rounded-lg" />
-                <p className="mt-1 truncate text-[11px] font-bold text-[#E8DAC6]">{g.title}</p>
+      {(mine.length > 0 || shared.length > 0) && (
+        <div className="space-y-2">
+          <label className="flex items-center gap-2 rounded-2xl border border-[#D4AF37]/25 bg-[#1E130C] px-3">
+            <MagnifyingGlass className="h-4 w-4 shrink-0 text-[#B9A590]" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="دوّر على لعبة..."
+              className="min-h-[44px] w-full bg-transparent text-sm text-[#F7EFE4] outline-none placeholder:text-[#8E7963]"
+            />
+            {search && (
+              <button type="button" aria-label="امسح البحث" onClick={() => setSearch('')} className="p-1 text-[#B9A590]">
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </label>
+          <div className="flex items-center gap-1.5" role="radiogroup" aria-label="الترتيب">
+            <span className="text-[11px] text-[#8E7963]">رتّب:</span>
+            {(Object.keys(SORT_LABEL) as SortMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="radio"
+                aria-checked={sort === m}
+                onClick={() => setSortMode(m)}
+                className={`min-h-[32px] rounded-full px-3 text-[11px] font-bold ${
+                  sort === m ? 'bg-[#D4AF37] text-[#1A110B]' : 'bg-[#1E130C] text-[#B9A590]'
+                }`}
+              >
+                {SORT_LABEL[m]}
               </button>
             ))}
           </div>
-        )}
-      </section>
+        </div>
+      )}
+
+      {favorites.length > 0 && (
+        <ShelfRow
+          title={
+            <h2 className="inline-flex items-center gap-1 font-display text-sm font-extrabold text-[#F3D98B]">
+              <Star weight="fill" className="h-4 w-4" /> المفضلة
+            </h2>
+          }
+          games={favorites}
+          onOpen={open}
+        />
+      )}
+
+      {systemsWithGames.map((id) => (
+        <ShelfRow
+          key={id}
+          title={
+            <h2 className="flex items-center gap-2">
+              <SystemBadge system={id} />
+              <span className="font-display text-sm font-extrabold text-[#F7EFE4]">{SYSTEMS[id].name}</span>
+            </h2>
+          }
+          color={SYSTEMS[id].color}
+          games={visible.filter((g) => g.system === id)}
+          onOpen={open}
+        />
+      ))}
+
+      {sharedVisible.length > 0 && (
+        <ShelfRow
+          title={<h2 className="font-display text-sm font-extrabold text-[#F3D98B]">🎁 ألعاب الربع المجانية</h2>}
+          games={sharedVisible}
+          onOpen={open}
+        />
+      )}
+
+      {q && visible.length === 0 && sharedVisible.length === 0 && (
+        <p className="py-6 text-center text-xs text-[#8E7963]">ما لقيت لعبة بهالاسم.</p>
+      )}
+
+      {nothing && (
+        <div className="rounded-3xl border border-dashed border-[#D4AF37]/30 p-6 text-center">
+          <p className="font-display text-base font-extrabold text-[#F3D98B]">الرف فاضي</p>
+          <p className="mt-2 text-xs leading-relaxed text-[#B9A590]">
+            اضغط «أضف لعبة» واختر ملف اللعبة من جوالك (‎.md ‎.sms ‎.gg ‎.nes ‎.sfc ‎.gb ‎.gbc ‎.gba أو ‎.zip). تنحفظ على جوالك بس وما تنرفع لأي مكان.
+          </p>
+        </div>
+      )}
 
       {openGame && (
         <GameDetails
           game={openGame}
-          hasSave={false}
-          onPlay={() => void play(openGame)}
+          hasSave={saves.has(openGame.id)}
+          onPlay={(resume, from) => void play(openGame, resume, from)}
           onClose={() => {
             setOpenId(null);
-            setOpenShared(null);
+            setOpenSharedId(null);
           }}
         />
       )}
