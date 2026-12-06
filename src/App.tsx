@@ -44,6 +44,7 @@ import { LocationSharingProvider } from './utils/LocationSharing';
 import { unreadLabel, useChatUnread } from './utils/chatUnread';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthGate } from './components/AuthGate';
+import { QuotaClosed, isQuotaError } from './components/QuotaClosed';
 import { ChatView } from './components/ChatView';
 import { DiwaniyaRoom } from './components/DiwaniyaRoom';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -547,6 +548,18 @@ function DiwaniyaAppShell() {
           الإمارة
         </p>
       </div>
+    );
+  }
+
+  if (user && memberError && isQuotaError(memberError)) {
+    return (
+      <QuotaClosed
+        onRetry={() => {
+          setProfileLoaded(false);
+          setMemberError(null);
+          setMemberRetry((n) => n + 1);
+        }}
+      />
     );
   }
 
