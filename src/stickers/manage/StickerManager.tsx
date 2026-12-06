@@ -107,7 +107,10 @@ export const StickerManager: React.FC<{
     const images = list.filter(isStickerImageFile).slice(0, 60);
     const archive = list.find(isStickerArchive);
     if (archive) return void onArchive(archive);
-    if (!images.length) return setError('اختر صور PNG أو WebP أو GIF أو JPG');
+    const refused = list.filter((f) => !isStickerImageFile(f) && !isStickerArchive(f)).map((f) => f.name);
+    if (!images.length) return setError(refused.length ? `ما ينفع: ${refused.join('، ')} — الملصق لازم PNG أو WebP أو GIF أو JPG` : 'اختر صور PNG أو WebP أو GIF أو JPG');
+    if (refused.length) setError(`تركنا ${refused.join('، ')}: الملصق لازم PNG أو WebP أو GIF أو JPG`);
+    if (list.filter(isStickerImageFile).length > 60) setError('أول ٦٠ ملف بس بكل مرة');
     if (uploadTarget.current) void uploadInto(uploadTarget.current, images.map((f) => ({ name: f.name, blob: f })));
     else setPickFor(images);
   };
@@ -148,14 +151,16 @@ export const StickerManager: React.FC<{
     }
   };
 
-  /* ---- Packs order ---- */
-  const packIds = packs.map((p) => p.id);
+  /* ---- Packs order (his own; for the admin, the official ones) ---- */
+  const sortable = mode === 'admin' ? packs.filter((p) => p.type === 'official') : packs;
+  const others = mode === 'admin' ? packs.filter((p) => p.type !== 'official') : [];
+  const packIds = sortable.map((p) => p.id);
   const packDrag = useDragReorder(
     packIds,
-    (next) => void saveOrder('stickerPacks', next.filter((id) => writable(packs.find((p) => p.id === id)!)), new Map(packs.map((p) => [p.id, p.order]))).catch(() => setError('ما انحفظ الترتيب')),
+    (next) => void saveOrder('stickerPacks', next, new Map(sortable.map((p) => [p.id, p.order]))).catch(() => setError('ما انحفظ الترتيب')),
     mode === 'mine' || !!isAdmin
   );
-  const orderedPacks = packDrag.order.map((id) => packs.find((p) => p.id === id)!).filter(Boolean);
+  const orderedPacks = packDrag.order.map((id) => sortable.find((p) => p.id === id)!).filter(Boolean);
 
   return (
     <SheetPortal>
@@ -266,15 +271,35 @@ export const StickerManager: React.FC<{
                       <span className="block truncate text-[15px] font-bold text-[#F1E6D4]">{p.name}</span>
                       <span className="block text-[11.5px] text-[#8E7963]">
                         {p.type === 'official' ? 'رسمية' : p.visibility === 'shared' ? 'للربع كلهم' : 'لي بس'}
-                        {mode === 'admin' && p.type !== 'official' ? ` · ${nameOf(p.ownerUid)}` : ''}
                       </span>
                     </span>
                   </button>
                 ))}
                 {orderedPacks.length === 0 && (
-                  <p className="py-10 text-center text-[13px] text-[#8E7963]">ما فيه حزم للحين</p>
+                  <p className="py-10 text-center text-[13px] text-[#8E7963]">{mode === 'admin' ? 'ما فيه حزم رسمية للحين' : 'ما فيه حزم للحين'}</p>
                 )}
               </div>
+              {mode === 'admin' && others.length > 0 && (
+                <>
+                  <p className="mb-1.5 mt-5 text-[13px] font-extrabold text-[#B9A68A]">حزم الأعضاء المشتركة</p>
+                  <div className="space-y-1.5">
+                    {others.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setOpenId(p.id)}
+                        className="flex min-h-[54px] w-full items-center gap-3 rounded-2xl bg-[#2B1D13]/70 px-3 text-right"
+                      >
+                        <PackIcon iconRef={p.iconRef} name={p.name} size={28} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[14.5px] font-bold text-[#F1E6D4]">{p.name}</span>
+                          <span className="block text-[11.5px] text-[#8E7963]">{nameOf(p.ownerUid)}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </>
           )}
 
@@ -303,6 +328,7 @@ export const StickerManager: React.FC<{
               packs={all}
               uid={uid}
               isAdmin={isAdmin}
+              officialOnly={mode === 'admin'}
               onPick={async (c: PackChoice) => {
                 const files = pickFor;
                 setPickFor(null);

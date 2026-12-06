@@ -12,14 +12,16 @@ export const PackPicker: React.FC<{
   uid: string;
   isAdmin?: boolean;
   busy?: boolean;
+  /** The admin panel: only official packs. */
+  officialOnly?: boolean;
   onPick: (c: PackChoice) => void;
-}> = ({ packs, uid, isAdmin, busy, onPick }) => {
-  const mine = packs.filter((p) => (p.type === 'official' ? isAdmin : p.ownerUid === uid));
+}> = ({ packs, uid, isAdmin, busy, officialOnly, onPick }) => {
+  const mine = packs.filter((p) => (p.type === 'official' ? isAdmin : !officialOnly && p.ownerUid === uid));
   const [creating, setCreating] = useState(mine.length === 0);
-  const [name, setName] = useState(mine.length === 0 ? 'ملصقاتي' : '');
+  const [name, setName] = useState(mine.length === 0 && !officialOnly ? 'ملصقاتي' : '');
   const [icon, setIcon] = useState('😂');
   const [shared, setShared] = useState(true);
-  const [official, setOfficial] = useState(false);
+  const [official, setOfficial] = useState(!!officialOnly);
   return (
     <div className="space-y-2">
       {!creating && (
@@ -93,7 +95,7 @@ export const PackPicker: React.FC<{
               ))}
             </div>
           )}
-          {isAdmin && (
+          {isAdmin && !officialOnly && (
             <label className="flex items-center gap-2 text-[13px] font-bold text-[#B9A68A]">
               <input type="checkbox" checked={official} onChange={(e) => setOfficial(e.target.checked)} />
               حزمة رسمية (للكل)

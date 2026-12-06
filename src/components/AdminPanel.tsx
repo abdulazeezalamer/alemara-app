@@ -33,6 +33,8 @@ import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 import { NameEditSheet, SavedToast } from './NameEditSheet';
 import { AnnouncementEditor, useAnnouncement } from './floor/announcement';
 
+const StickerAdmin = React.lazy(() => import('../stickers/manage/ManagerEntry'));
+
 interface AdminPanelProps {
   currentUid: string;
   members: Member[];
@@ -53,6 +55,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [editing, setEditing] = useState<Member | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const announcement = useAnnouncement(true);
+  const [showStickers, setShowStickers] = useState(false);
   useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 2200);
@@ -299,6 +302,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <h3 className="font-display text-sm font-bold text-[#F7EFE4]">🕌 الأذان</h3>
           <AdhanGroupMessageToggle />
         </section>
+
+        {/* الملصقات: official packs, and members' shared ones */}
+        <section className="space-y-3 border-t border-[#D4AF37]/15 pt-4">
+          <h3 className="font-display text-sm font-bold text-[#F7EFE4]">🎨 الملصقات</h3>
+          <p className="text-xs text-[#B9A590]">
+            سوّ حزم رسمية للكل وارفع لها ملفات، رتّبها، واحذف أي ملصق أو حزمة مشتركة من الأعضاء.
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowStickers(true)}
+            className="w-full rounded-2xl border border-[#D4AF37]/30 bg-[#2B1D13] py-3 text-sm font-extrabold text-[#F3D98B] active:bg-[#352418]"
+          >
+            إدارة الملصقات
+          </button>
+        </section>
+        {showStickers && (
+          <React.Suspense fallback={null}>
+            <StickerAdmin
+              uid={currentUid}
+              isAdmin
+              mode="admin"
+              nameOf={(uid) => members.find((m) => m.uid === uid)?.displayName || 'عضو'}
+              onClose={() => setShowStickers(false)}
+            />
+          </React.Suspense>
+        )}
 
         {/* 3. Approved Members & Linking to 9 Diwaniya Characters */}
         <section className="space-y-3 border-t border-[#D4AF37]/15 pt-4">
