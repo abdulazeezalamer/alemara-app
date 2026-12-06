@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   doc, setDoc, getDoc, updateDoc, deleteDoc, collection, query, where, getDocs, limit,
-  serverTimestamp, Timestamp, addDoc, arrayUnion, orderBy, setLogLevel,
+  serverTimestamp, Timestamp, addDoc, deleteField, arrayUnion, orderBy, setLogLevel,
 } from 'firebase/firestore';
 import { DIRTY_DOZEN_CASES } from '../../firestore.rules.test';
 
@@ -217,6 +217,18 @@ await t('bob cannot delete', assertFails(deleteDoc(doc(B, 'stories/st1'))));
 await t('owner deletes view + story', assertSucceeds((async () => { await deleteDoc(doc(A, 'stories/st1/views/bob')); await deleteDoc(doc(A, 'stories/st1')); })()));
 await t('my stories query', assertSucceeds(getDocs(query(collection(A, 'stories'), where('uid', '==', 'alice'), limit(40)))));
 
+// location messages
+const locMsg = (extra: Record<string, unknown>) => ({ ...groupMsg('alice', 'موقع'), type: 'location', ...extra });
+await t('group location msg', assertSucceeds(setDoc(doc(A, 'groupMessages/loc_ok'), locMsg({ lat: 33.31, lng: 44.36, placeName: 'الكرادة، بغداد' }))));
+await t('old-style location (no coords)', assertSucceeds(setDoc(doc(A, 'groupMessages/loc_old'), locMsg({}))));
+await t('lat 91 denied', assertFails(setDoc(doc(A, 'groupMessages/loc_b1'), locMsg({ lat: 91, lng: 44 }))));
+await t('lng -181 denied', assertFails(setDoc(doc(A, 'groupMessages/loc_b2'), locMsg({ lat: 1, lng: -181 }))));
+await t('string lat denied', assertFails(setDoc(doc(A, 'groupMessages/loc_b3'), locMsg({ lat: '33', lng: 44 }))));
+await t('121-char placeName denied', assertFails(setDoc(doc(A, 'groupMessages/loc_b4'), locMsg({ lat: 1, lng: 2, placeName: 'x'.repeat(121) }))));
+const pLoc = { senderUid: 'alice', senderName: 'a', type: 'location', text: 'موقع', mediaId: '', voiceDurationSec: 0, waveform: [], replyToId: '', replyToName: '', replyToPreview: '', readBy: ['alice'], createdAt: serverTimestamp() };
+await t('private location msg', assertSucceeds(setDoc(doc(A, 'privateThreads/alice_bob/messages/loc1'), { ...pLoc, lat: -33.9, lng: 151.2, placeName: 'سيدني' })));
+await t('private lat -91 denied', assertFails(setDoc(doc(A, 'privateThreads/alice_bob/messages/loc2'), { ...pLoc, lat: -91, lng: 1 })));
+await t('delete-for-all clears location', assertSucceeds(updateDoc(doc(A, 'groupMessages/loc_ok'), { deleted: true, text: '', mediaId: '', waveform: [], replyToId: '', replyToName: '', replyToPreview: '', lat: deleteField(), lng: deleteField(), placeName: deleteField() })));
 
 console.log(`\n${n - bad}/${n} passed`);
 await env.cleanup();

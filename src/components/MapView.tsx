@@ -5,6 +5,7 @@ import 'leaflet/dist/leaflet.css';
 import { MapContainer, TileLayer, useMap } from 'react-leaflet';
 import { doc, getDoc } from 'firebase/firestore';
 import {
+  ArrowRight,
   ChatCircleText,
   Clock,
   Crosshair,
@@ -36,6 +37,32 @@ import {
 import { StatusPhosphorIcon } from './DiwaniyaIcons';
 import { FaceCircle } from './FaceCircle';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
+import { NativeMapsButton } from './LocationMessage';
+
+/** A location message opened from the chat: a special pin with the sender's face. */
+export interface MapPinRequest {
+  lat: number;
+  lng: number;
+  placeName?: string;
+  senderUid: string;
+  senderName: string;
+  senderAvatarKey?: string;
+  nonce: number;
+}
+
+const MessagePinMarker: React.FC<{ pin: MapPinRequest }> = ({ pin }) => (
+  <div className="pointer-events-auto relative" style={{ transform: 'translate(-50%, -100%)' }}>
+    <div className="relative flex flex-col items-center">
+      <div className="rounded-full bg-gradient-to-b from-[#F0CF7C] to-[#C99A3A] p-[3px] shadow-[0_6px_16px_rgba(0,0,0,0.6)]">
+        <FaceCircle uid={pin.senderUid} avatarKey={pin.senderAvatarKey || ''} name={pin.senderName} size={44} borderClass="border-0" />
+      </div>
+      <svg aria-hidden viewBox="0 0 20 12" className="-mt-[2px] h-3 w-5">
+        <path d="M0 0 L10 12 L20 0 Z" fill="#C99A3A" />
+      </svg>
+      <span className="absolute -bottom-1 h-2 w-2 rounded-full bg-black/45" />
+    </div>
+  </div>
+);
 
 type Filter = 'all' | 'near' | 'online';
 
@@ -482,7 +509,12 @@ const MapView: React.FC<{
   /** "وينه على الخريطة": fly to this member and open his card. */
   focusRequest?: { uid: string; nonce: number } | null;
   onStartPrivateChat: (m: Member) => void;
-}> = ({ currentUid, members, focusRequest, onStartPrivateChat }) => {
+  /** A location message to show (from the chat). */
+  pinRequest?: MapPinRequest | null;
+  /** "رجوع للمحادثة" after opening a location message. */
+  onBackToChat?: () => void;
+  onClearPin?: () => void;
+}> = ({ currentUid, members, focusRequest, onStartPrivateChat, pinRequest = null, onBackToChat, onClearPin }) => {
   const loc = useLocationSharing();
   const [map, setMap] = useState<L.Map | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
@@ -562,6 +594,18 @@ const MapView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [map, focusRequest, people]);
 
+  const pinnedRef = useRef(0);
+  useEffect(() => {
+    if (!map || !pinRequest || pinnedRef.current === pinRequest.nonce) return;
+    pinnedRef.current = pinRequest.nonce;
+    userMovedRef.current = true;
+    setSelected(null);
+    setMajlis(null);
+    map.flyTo([pinRequest.lat, pinRequest.lng], 16, { duration: 0.8 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, pinRequest]);
+  const pinName = useAreaName(pinRequest && !pinRequest.placeName ? pinRequest.lat : undefined, pinRequest && !pinRequest.placeName ? pinRequest.lng : undefined);
+
   // Fit everyone in view on open (and as people load in, until the member moves the map
   // himself), and again whenever the filter changes.
   const userMovedRef = useRef(false);
@@ -582,6 +626,11 @@ const MapView: React.FC<{
     if (!map || visible.length === 0) return;
     const key = `${filter}#${visibleKey}`;
     if (fittedRef.current === key) return;
+    if (pinRequest) {
+      // Showing a location message: don't pull the map away from it.
+      fittedRef.current = key;
+      return;
+    }
     const first = fittedRef.current === null;
     const filterChanged = !first && !fittedRef.current!.startsWith(`${filter}#`);
     if (!first && !filterChanged && userMovedRef.current) return;
@@ -721,6 +770,17 @@ const MapView: React.FC<{
             </ReactMarker>
           )
         )}
+        {pinRequest && (
+          <ReactMarker
+            key={`pin:${pinRequest.nonce}`}
+            lat={pinRequest.lat}
+            lng={pinRequest.lng}
+            zIndexOffset={2000}
+            onClick={() => map?.flyTo([pinRequest.lat, pinRequest.lng], Math.max(map.getZoom(), 16), { duration: 0.5 })}
+          >
+            <MessagePinMarker pin={pinRequest} />
+          </ReactMarker>
+        )}
       </MapContainer>
 
       {/* Top: filters + "وين أنا" */}
@@ -774,7 +834,7 @@ const MapView: React.FC<{
       </div>
 
       {/* Empty state */}
-      {visible.length === 0 && (
+      {visible.length === 0 && !pinRequest && (
         <div className="pointer-events-none absolute inset-x-0 top-1/2 z-[1000] flex -translate-y-1/2 justify-center px-8">
           <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#1E130C]/92 px-5 py-4 text-center shadow-xl backdrop-blur-md">
             <MapPin weight="duotone" color={GOLD} className="mx-auto h-8 w-8" />
@@ -791,7 +851,39 @@ const MapView: React.FC<{
 
       {/* Bottom: my location state */}
       <div className="pointer-events-none absolute inset-x-3 bottom-6 z-[1000] space-y-2">
-        {hint && (
+        {pinRequest && (
+          <div className="chat-pop-in pointer-events-auto rounded-2xl border border-[#D4AF37]/35 bg-[#1E130C]/95 p-3 shadow-[0_8px_24px_rgba(0,0,0,0.6)] backdrop-blur-md">
+            <div className="flex items-center gap-2">
+              <FaceCircle uid={pinRequest.senderUid} avatarKey={pinRequest.senderAvatarKey || ''} name={pinRequest.senderName} size={34} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13.5px] font-extrabold text-[#F3D98B]">موقع من {pinRequest.senderName}</p>
+                <p className="truncate text-[12px] font-bold text-[#B9A590]">{pinRequest.placeName || pinName || 'نجيب اسم المنطقة…'}</p>
+              </div>
+              <button
+                type="button"
+                onClick={onClearPin}
+                aria-label="شيل الدبوس"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#B9A68A]"
+              >
+                <X weight="bold" className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-2.5 flex gap-2">
+              {onBackToChat && (
+                <button
+                  type="button"
+                  onClick={onBackToChat}
+                  className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-full bg-gradient-to-b from-[#F0CF7C] to-[#C99A3A] text-[13px] font-extrabold text-[#1A110B] active:scale-95"
+                >
+                  <ArrowRight weight="bold" className="h-4 w-4" />
+                  رجوع للمحادثة
+                </button>
+              )}
+              <NativeMapsButton lat={pinRequest.lat} lng={pinRequest.lng} label={pinRequest.placeName || pinName} className="h-10 flex-1" />
+            </div>
+          </div>
+        )}
+        {hint && !pinRequest && (
           <div className="pointer-events-auto rounded-2xl border border-[#D4AF37]/30 bg-[#1E130C]/95 px-3.5 py-3 text-[12.5px] leading-relaxed text-[#E9DCC6] shadow-[0_8px_24px_rgba(0,0,0,0.6)] backdrop-blur-md">
             {hint}
           </div>

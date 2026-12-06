@@ -81,6 +81,22 @@ import { StarredEntry, lightHaptic, saveMediaToDevice, useLocalList } from '../u
 import { MediaViewer, MediaViewerItem } from './MediaViewer';
 import { MessageAction, MessageActionsOverlay } from './MessageActionsOverlay';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
+import { LocationBubble, isValidLatLng, nativeMapsUrl } from './LocationMessage';
+import type { PickedLocation } from './LocationPickerSheet';
+
+const LocationPickerSheet = React.lazy(() => import('./LocationPickerSheet'));
+
+/** A location message to show on the in-app map. */
+export interface OpenLocationRequest {
+  lat: number;
+  lng: number;
+  placeName?: string;
+  senderUid: string;
+  senderName: string;
+  senderAvatarKey?: string;
+  /** The private chat it came from (null = the group). */
+  peer: Member | null;
+}
 import { StatusPhosphorIcon, StickerPhosphorIcon } from './DiwaniyaIcons';
 
 interface ChatViewProps {
@@ -101,6 +117,8 @@ interface ChatViewProps {
   mentionDraft?: { text: string; nonce: number } | null;
   /** A conversation (not the list) is on screen: App drops its page padding. */
   onThreadOpenChange?: (open: boolean) => void;
+  /** Tapping a location message: fly to it on the map tab (members only). */
+  onOpenLocation?: (req: OpenLocationRequest) => void;
 }
 
 /** Last "open the group" request handled, so a remount doesn't replay an old one. */
@@ -432,6 +450,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onMarkRead,
   mentionDraft = null,
   onThreadOpenChange,
+  onOpenLocation,
 }) => {
   const calls = useCalls();
   const viewport = useViewport();
@@ -776,6 +795,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     videoDurationSec?: number;
     fileName?: string;
     waveform: number[];
+    location?: PickedLocation;
   }) => {
     if (!activeThreadId) return;
     setSending(true);
@@ -807,6 +827,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if (payload.fileName) {
       extraFields.fileName = payload.fileName.slice(0, 120);
+    }
+    if (payload.location && isValidLatLng(payload.location.lat, payload.location.lng)) {
+      extraFields.lat = payload.location.lat;
+      extraFields.lng = payload.location.lng;
+      if (payload.location.placeName) extraFields.placeName = payload.location.placeName.slice(0, 120);
     }
 
     try {
@@ -923,15 +948,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   };
 
-  const handleSendLocationPin = async () => {
-    if (sending) return;
+  const [showLocationPicker, setShowLocationPicker] = useState(false);
+
+  const handleSendLocation = async (loc: PickedLocation) => {
     await sendMessagePayload({
       type: 'location',
       text: 'موقع',
       mediaId: '',
       voiceDurationSec: 0,
       waveform: [],
+      location: loc,
     });
+  };
+
+  const openLocationMessage = (msg: ChatMessage) => {
+    if (!isValidLatLng(msg.lat, msg.lng)) return;
+    if (onOpenLocation && !isGuest) {
+      onOpenLocation({
+        lat: msg.lat,
+        lng: msg.lng!,
+        placeName: msg.placeName,
+        senderUid: msg.senderUid,
+        senderName: msg.senderName,
+        senderAvatarKey: msg.senderAvatarKey,
+        peer: mode === 'private' ? activePeer : null,
+      });
+    } else {
+      window.open(nativeMapsUrl(msg.lat, msg.lng!, msg.placeName), '_blank', 'noopener');
+    }
   };
 
   const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1440,6 +1484,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         replyToName: '',
         replyToPreview: '',
         ...(msg.fileName ? { fileName: '' } : {}),
+        ...(msg.type === 'location' ? { lat: deleteField(), lng: deleteField(), placeName: deleteField() } : {}),
       });
       if (pin?.messageId === msg.id) unpinMessage();
       showToast('انحذفت عند الكل');
@@ -1484,6 +1529,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (msg.voiceMimeType) base.voiceMimeType = msg.voiceMimeType;
     if (typeof msg.videoDurationSec === 'number') base.videoDurationSec = msg.videoDurationSec;
     if (msg.fileName) base.fileName = msg.fileName;
+    if (isValidLatLng(msg.lat, msg.lng)) {
+      base.lat = msg.lat;
+      base.lng = msg.lng;
+      if (msg.placeName) base.placeName = msg.placeName.slice(0, 120);
+    }
     try {
       if (target === 'group') {
         await setDoc(doc(db, 'groupMessages', createSafeId('gm')), {
@@ -1942,10 +1992,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 );
               } else if (msg.type === 'location') {
                 content = (
-                  <div className="inline-flex items-center gap-1.5 text-[15px] font-bold text-[#F1E6D4]">
-                    <MapPin weight="duotone" color={GOLD} className="h-5 w-5 shrink-0" />
-                    <span>موقع</span>
-                  </div>
+                  <LocationBubble
+                    lat={msg.lat}
+                    lng={msg.lng}
+                    placeName={msg.placeName}
+                    onOpen={() => openLocationMessage(msg)}
+                  />
                 );
               } else if (msg.type === 'file') {
                 content = (
@@ -2288,7 +2340,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   { label: 'صورة', icon: ImageIcon, onClick: () => imageInputRef.current?.click() },
                   { label: 'مقطع', icon: FilmStrip, onClick: () => videoInputRef.current?.click() },
                   { label: 'ملف', icon: FileText, onClick: () => fileInputRef.current?.click() },
-                  { label: 'موقع', icon: MapPin, onClick: handleSendLocationPin },
+                  {
+                    label: 'موقع',
+                    icon: MapPin,
+                    onClick: () => {
+                      setShowAttachMenu(false);
+                      setShowLocationPicker(true);
+                    },
+                  },
                 ].map(({ label, icon: Icon, onClick }) => (
                   <button
                     key={label}
@@ -2423,6 +2482,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </form>
           </div>
         </>
+      )}
+
+      {showLocationPicker && (
+        <React.Suspense fallback={null}>
+          <LocationPickerSheet onSend={handleSendLocation} onClose={() => setShowLocationPicker(false)} />
+        </React.Suspense>
       )}
 
       {/* Long-press menu */}

@@ -72,6 +72,7 @@ type NavTab = 'room' | 'chat' | 'map' | 'events' | 'jamia' | 'games';
 
 // Leaflet only loads when the map is opened.
 const MapView = React.lazy(() => import('./components/MapView'));
+import type { MapPinRequest } from './components/MapView';
 
 const DEFAULT_SETTINGS: DiwaniyaSettings = {
   roomTitle: 'ديوانية الإمارة',
@@ -107,6 +108,11 @@ function DiwaniyaAppShell() {
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [mentionDraft, setMentionDraft] = useState<{ text: string; nonce: number } | null>(null);
   const [mapFocus, setMapFocus] = useState<{ uid: string; nonce: number } | null>(null);
+  /** A location message opened from the chat, and the chat to go back to. */
+  const [mapPin, setMapPin] = useState<(MapPinRequest & { peer: Member | null }) | null>(null);
+  useEffect(() => {
+    if (activeTab !== 'map') setMapPin(null);
+  }, [activeTab]);
   const [majlisNonce, setMajlisNonce] = useState(0);
   const [storyRequest, setStoryRequest] = useState<{ uid: string; nonce: number } | null>(null);
   const [pendingLink, setPendingLink] = useState<string | null>(() =>
@@ -670,6 +676,19 @@ function DiwaniyaAppShell() {
             members={members}
             focusRequest={mapFocus}
             onStartPrivateChat={openPrivateChat}
+            pinRequest={mapPin}
+            onClearPin={() => setMapPin(null)}
+            onBackToChat={() => {
+              const peer = mapPin?.peer ?? null;
+              setMapPin(null);
+              if (peer) {
+                setPrivateChatTarget(peer);
+              } else {
+                setPrivateChatTarget(null);
+                setForceGroupNonce((n) => n + 1);
+              }
+              setActiveTab('chat');
+            }}
           />
         </React.Suspense>
       ) : (
@@ -696,6 +715,14 @@ function DiwaniyaAppShell() {
               onMarkRead={chatUnread.markRead}
               mentionDraft={mentionDraft}
               onThreadOpenChange={setChatThreadOpen}
+              onOpenLocation={
+                isApproved
+                  ? (req) => {
+                      setMapPin({ ...req, nonce: Date.now() });
+                      setActiveTab('map');
+                    }
+                  : undefined
+              }
             />
           )}
 

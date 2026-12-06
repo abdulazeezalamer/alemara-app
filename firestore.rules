@@ -173,6 +173,13 @@ service cloud.firestore {
       return arr is list && arr.size() <= maxSize && (arr.size() == 0 || arr[0] is string);
     }
 
+    // Location messages: a point and an optional area name (all optional; old ones have none).
+    function isValidMessageLocation(data) {
+      return (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
+        (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+        (!('placeName' in data) || isValidString(data.placeName, 0, 120));
+    }
+
     function isValidGroupMessage(data) {
       return data.keys().hasAll([
         'senderUid', 'senderName', 'senderAvatarKey', 'isGuest',
@@ -182,7 +189,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'senderUid', 'senderName', 'senderAvatarKey', 'isGuest',
         'type', 'text', 'mediaId', 'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform',
-        'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'reactions', 'readAt',
+        'lat', 'lng', 'placeName', 'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'reactions', 'readAt',
         'editedAt', 'deleted', 'forwarded', 'createdAt'
       ]) &&
       isValidId(data.senderUid) &&
@@ -196,6 +203,7 @@ service cloud.firestore {
       (!('voiceMimeType' in data) || isValidString(data.voiceMimeType, 0, 64)) &&
       (!('videoDurationSec' in data) || (data.videoDurationSec is number && data.videoDurationSec >= 0 && data.videoDurationSec <= 600)) &&
       (!('fileName' in data) || isValidString(data.fileName, 0, 120)) &&
+      isValidMessageLocation(data) &&
       isValidWaveform(data.waveform) &&
       isValidString(data.replyToId, 0, 128) &&
       isValidString(data.replyToName, 0, 60) &&
@@ -232,7 +240,8 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'senderUid', 'senderName', 'type', 'text', 'mediaId',
-        'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform', 'replyToId', 'replyToName',
+        'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'fileName', 'waveform', 'lat', 'lng', 'placeName',
+        'replyToId', 'replyToName',
         'replyToPreview', 'readBy', 'reactions', 'readAt', 'editedAt', 'deleted', 'forwarded', 'createdAt'
       ]) &&
       isValidId(data.senderUid) &&
@@ -244,6 +253,7 @@ service cloud.firestore {
       (!('voiceMimeType' in data) || isValidString(data.voiceMimeType, 0, 64)) &&
       (!('videoDurationSec' in data) || (data.videoDurationSec is number && data.videoDurationSec >= 0 && data.videoDurationSec <= 600)) &&
       (!('fileName' in data) || isValidString(data.fileName, 0, 120)) &&
+      isValidMessageLocation(data) &&
       isValidWaveform(data.waveform) &&
       isValidString(data.replyToId, 0, 128) &&
       isValidString(data.replyToName, 0, 60) &&
@@ -304,7 +314,7 @@ service cloud.firestore {
         newData.diff(oldData).affectedKeys().hasOnly([
           'deleted', 'text', 'mediaId', 'fileName', 'waveform', 'voiceDurationSec',
           'videoDurationSec', 'voiceMimeType', 'replyToId', 'replyToName', 'replyToPreview',
-          'reactions', 'editedAt'
+          'reactions', 'editedAt', 'lat', 'lng', 'placeName'
         ]) &&
         newData.deleted == true &&
         newData.text == '' &&

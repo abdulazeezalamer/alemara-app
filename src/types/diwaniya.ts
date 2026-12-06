@@ -326,6 +326,10 @@ export interface ChatMessage {
   voiceMimeType?: string;
   videoDurationSec?: number;
   fileName?: string;
+  /** Location messages: the point and (optional) area name. */
+  lat?: number;
+  lng?: number;
+  placeName?: string;
   waveform: number[];
   replyToId: string;
   replyToName: string;
