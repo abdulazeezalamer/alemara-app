@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useLayoutEffect } from 'react';
 import { SpeakerSimpleSlash } from '@phosphor-icons/react';
 import { SheetPortal } from '../components/SheetPortal';
 import { useRadio } from './RadioProvider';
@@ -10,6 +10,12 @@ import { RadioMarquee } from './RadioMarquee';
  */
 export const RadioMiniBar: React.FC<{ onOpenRoom?: () => void }> = ({ onOpenRoom }) => {
   const radio = useRadio();
+  // Room for the bar: the chat list, the buttons above the tab bar and page bottoms move up.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--radio-bar-h', '52px');
+    return () => root.style.setProperty('--radio-bar-h', '0px');
+  }, []);
   if (!radio?.now) return null;
   const { now, player } = radio;
   const live = player.audible;

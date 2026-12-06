@@ -496,7 +496,7 @@ export function setRadioTrack(t: RadioTrack | null) {
     setRadio({ loading: false, failedId: null, audible: false });
   }
   updateRadioTick();
-  if (t) syncRadio();
+  syncRadio();
 }
 
 /**

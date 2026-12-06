@@ -247,7 +247,7 @@ export const RadioProvider: React.FC<{
       }
     }
     // "[الاسم] شغّل: [المقطع]" — in the Diwaniya only, for a clip that just started.
-    if (!first && now && now.queueId !== prev?.queueId && inRoom && serverNow() - now.startedAtMs < 20_000) {
+    if (!first && now && now.queueId !== prev?.queueId && now.addedBy !== currentUid && inRoom && serverNow() - now.startedAtMs < 20_000) {
       toast(`📻 ${names.getFirstName(now.addedBy, 'واحد')} شغّل: ${now.title}`);
     }
   }, [now, ready]); // eslint-disable-line react-hooks/exhaustive-deps

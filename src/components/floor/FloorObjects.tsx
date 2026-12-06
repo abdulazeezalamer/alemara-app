@@ -8,6 +8,7 @@ import { AdhanNotifySettings } from './AdhanSettings';
 import { EventInvite } from './EventInvite';
 import { NoticeBoard } from './NoticeBoard';
 import { JamiaChest } from './JamiaChest';
+import { RadioObject } from './RadioObject';
 
 export interface FloorObjectsProps {
   currentUid: string;
@@ -57,6 +58,7 @@ export const FloorObjects: React.FC<FloorObjectsProps> = ({
           <JamiaChest box={b.jamia} collections={collections} members={members} currentUid={currentUid} onOpen={onNavigateJamia} />
         )}
         {!isGuest && b.notice && <NoticeBoard box={b.notice} currentUid={currentUid} isAdmin={isAdmin} />}
+        {!isGuest && b.radio && <RadioObject box={b.radio} />}
         {!isGuest && b.event && (
           <EventInvite box={b.event} events={events} onOpenEvent={onOpenEvent} onCreateEvent={onCreateEvent} />
         )}

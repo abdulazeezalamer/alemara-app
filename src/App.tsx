@@ -737,6 +737,7 @@ function DiwaniyaAppShell() {
               ? 'w-full flex-1'
               : 'mx-auto w-full max-w-5xl flex-1 px-3 sm:px-6 pt-safe pt-3 pb-24'
           }
+          style={activeTab === 'chat' && chatThreadOpen ? undefined : { paddingBottom: 'calc(6rem + var(--radio-bar-h))' }}
         >
           {activeTab === 'chat' && (
             <ChatView

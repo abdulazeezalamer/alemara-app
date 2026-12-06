@@ -291,16 +291,19 @@ select {
   --app-nav-h: calc(3.5rem + max(0.5rem, env(safe-area-inset-bottom)) + 1px);
   /* The tab bar's own height, without the safe-area padding (App measures it; 0 while hidden). */
   --bottom-nav-h: calc(3.5rem + 1px);
+  /* The radio's small bar above the tab bar, while it is shown (outside the Diwaniya). */
+  --radio-bar-h: 0px;
 }
 
 /* Anything fixed at the bottom of a screen sits 10px above the tab bar, never under it. */
 .above-bottom-nav {
-  bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 10px);
+  bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 10px + var(--radio-bar-h));
 }
 
 .chat-shell-h {
   height: calc(
-    100dvh - max(0.5rem, env(safe-area-inset-top)) - 3.5rem - max(0.5rem, env(safe-area-inset-bottom)) - 0.5rem
+    100dvh - max(0.5rem, env(safe-area-inset-top)) - 3.5rem - max(0.5rem, env(safe-area-inset-bottom)) - 0.5rem -
+      var(--radio-bar-h)
   );
 }
 
@@ -441,7 +444,8 @@ select {
   transition: filter 0.6s ease, box-shadow 0.6s ease;
 }
 .radio-screen.is-quiet {
-  filter: brightness(0.62) saturate(0.75);
+  background: radial-gradient(120% 140% at 50% 50%, #d99a45 0%, #a8661f 55%, #6b3c10 100%);
+  filter: brightness(0.78);
 }
 .radio-screen.is-live {
   box-shadow:
