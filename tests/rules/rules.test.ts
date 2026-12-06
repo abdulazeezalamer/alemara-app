@@ -14,8 +14,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   doc, setDoc, getDoc, updateDoc, deleteDoc, collection, query, where, getDocs, limit,
-  serverTimestamp, Timestamp, addDoc, deleteField, arrayUnion, orderBy, setLogLevel,
+  serverTimestamp, Timestamp, addDoc, deleteField, arrayUnion, orderBy, setLogLevel, writeBatch,
 } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 import { DIRTY_DOZEN_CASES } from '../../firestore.rules.test';
 
 // Expected denials would otherwise flood the log.
@@ -57,6 +58,11 @@ await env.withSecurityRulesDisabled(async (c) => {
   const contrib = { uid: 'alice', memberName: 'alice', avatarKey: 'svg:1', amountIqd: 5000, paid: false, updatedAt: Timestamp.now() };
   await setDoc(doc(db, 'collections/col1/contributions/alice'), contrib);
   await setDoc(doc(db, 'collections/closedCol/contributions/alice'), contrib);
+  // Radio: two clips of alice's and one of bob's, a chat voice note of alice's.
+  const rm = (owner: string, kind = 'radio_audio') => ({ ownerUid: owner, kind, mimeType: 'audio/mp4', dataUrl: 'chunked', chunkCount: 3, createdAt: Timestamp.now() });
+  for (const id of ['rm1', 'rm2', 'rm4', 'rm5', 'rm6']) await setDoc(doc(db, `media/${id}`), rm('alice'));
+  await setDoc(doc(db, 'media/rm3'), rm('bob'));
+  await setDoc(doc(db, 'media/vn1'), rm('alice', 'chat_voice'));
 });
 
 let n = 0;
@@ -92,6 +98,39 @@ const thread = (a: string, b: string, by: string) => ({
   participants: [a, b], lastMessageText: 'هلا', lastSenderUid: by,
   lastMessageAt: serverTimestamp(), updatedAt: serverTimestamp(),
 });
+
+
+/* Radio helpers: a fresh radio/now (playing, or ended a while ago) and q_alice queued. */
+const radioItem = (by: string, mediaId: string, extra: Record<string, unknown> = {}) => ({
+  mediaId, title: 'قصيدة', addedBy: by, createdAt: serverTimestamp(), durationSec: 120, ...extra,
+});
+async function seedRadio(o: { playing: boolean; queue?: Array<[string, string, number]> }) {
+  await env.withSecurityRulesDisabled(async (c) => {
+    const db = c.firestore();
+    const old = await getDocs(collection(db, 'radioQueue'));
+    for (const d of old.docs) await deleteDoc(d.ref);
+    const now = Date.now();
+    await setDoc(doc(db, 'radio/now'), {
+      mediaId: 'rm1', title: 'الأول', addedBy: 'alice', queueId: 'q_prev', durationSec: 300,
+      startedAt: Timestamp.fromMillis(o.playing ? now - 10_000 : now - 1_000_000),
+    });
+    const queue = o.queue ?? [['q_alice', 'rm2', 1]];
+    for (const [id, mediaId, ageSec] of queue) {
+      await setDoc(doc(db, `radioQueue/${id}`), {
+        mediaId, title: 'قصيدة', addedBy: mediaId === 'rm3' ? 'bob' : 'alice', durationSec: 120,
+        createdAt: Timestamp.fromMillis(now - 1_200_000 + ageSec * 1000),
+      });
+    }
+  });
+}
+/** What any phone does when the clip ends: queue head → radio/now, in one write. */
+function promote(db: Firestore, qid: string, startedAt: unknown = serverTimestamp(), alsoDelete: string[] = [], mediaId = 'rm2', addedBy = 'alice') {
+  const b = writeBatch(db);
+  b.set(doc(db, 'radio/now'), { mediaId, title: 'قصيدة', addedBy, startedAt, durationSec: 120, queueId: qid });
+  b.delete(doc(db, `radioQueue/${qid}`));
+  for (const id of alsoDelete) b.delete(doc(db, `radioQueue/${id}`));
+  return b.commit();
+}
 
 const DIRTY: Record<number, () => Promise<void>> = {
   1: async () => {
@@ -227,6 +266,34 @@ const DIRTY: Record<number, () => Promise<void>> = {
     await t('#19 attack: member turns it on', assertFails(updateDoc(doc(A, 'diwaniyaSettings/main'), { adhanGroupMessage: true, updatedAt: serverTimestamp() })));
     await t('#19 attack: not a bool', assertFails(updateDoc(doc(BOSS, 'diwaniyaSettings/main'), { adhanGroupMessage: 'off', updatedAt: serverTimestamp() })));
   },
+  20: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    await seedRadio({ playing: true });
+    await t('#20 control: member reads radio/now', assertSucceeds(getDoc(doc(B, 'radio/now'))));
+    await t('#20 attack: member stops a playing clip', assertFails(deleteDoc(doc(B, 'radio/now'))));
+    await t('#20 control: admin stops it (وقّف)', assertSucceeds(deleteDoc(doc(BOSS, 'radio/now'))));
+  },
+  21: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    await seedRadio({ playing: true });
+    await t('#21 attack: member skips a playing clip', assertFails(promote(B, 'q_alice')));
+    await t('#21 control: admin skips (تخطّى)', assertSucceeds(promote(BOSS, 'q_alice')));
+    await seedRadio({ playing: false });
+    await t('#21 control: member moves an ended clip on', assertSucceeds(promote(B, 'q_alice')));
+  },
+  22: async () => {
+    await t('#22 control: member queues a clip', assertSucceeds(setDoc(doc(A, 'radioQueue/q_ok22'), radioItem('alice', 'rm2'))));
+    await t('#22 attack: 61-char title', assertFails(setDoc(doc(A, 'radioQueue/q_big'), radioItem('alice', 'rm2', { title: 'x'.repeat(61) }))));
+    await t('#22 attack: 601 seconds', assertFails(setDoc(doc(A, 'radioQueue/q_big'), radioItem('alice', 'rm2', { durationSec: 601 }))));
+  },
+  23: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    await seedRadio({ playing: true });
+    await t("#23 attack: bob deletes alice's queued clip", assertFails(deleteDoc(doc(B, 'radioQueue/q_alice'))));
+    await t('#23 control: alice deletes her own', assertSucceeds(deleteDoc(doc(A, 'radioQueue/q_alice'))));
+    await seedRadio({ playing: true });
+    await t("#23 control: admin deletes alice's", assertSucceeds(deleteDoc(doc(BOSS, 'radioQueue/q_alice'))));
+  },
 };
 
 console.log('— Dirty Dozen —');
@@ -331,6 +398,78 @@ await t('member clears own fullName', assertSucceeds(updateDoc(doc(C, 'members/c
 await t('member cannot rename another', assertFails(updateDoc(doc(C, 'members/bob'), { displayName: 'هههه', updatedAt: serverTimestamp() })));
 await t('member cannot set another fullName', assertFails(updateDoc(doc(C, 'members/bob'), { fullName: 'x', updatedAt: serverTimestamp() })));
 await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend'), { displayName: 'pend2', updatedAt: serverTimestamp() })));
+
+// radio «شغال الآن»
+{
+  const BOSS = env.authenticatedContext('boss', tok).firestore();
+  await seedRadio({ playing: true });
+  await t('pending cannot read radio/now', assertFails(getDoc(doc(P, 'radio/now'))));
+  await t('guest cannot read radio/now', assertFails(getDoc(doc(G, 'radio/now'))));
+  await t('member lists the queue', assertSucceeds(getDocs(query(collection(B, 'radioQueue'), orderBy('createdAt', 'asc'), limit(11)))));
+  await t('guest cannot list the queue', assertFails(getDocs(query(collection(G, 'radioQueue'), limit(11)))));
+  await t('queue list over 20 denied', assertFails(getDocs(query(collection(B, 'radioQueue'), limit(50)))));
+  await t('queue: 0 seconds denied', assertFails(setDoc(doc(A, 'radioQueue/qx1'), radioItem('alice', 'rm2', { durationSec: 0 }))));
+  await t('queue: 1.5 seconds denied', assertFails(setDoc(doc(A, 'radioQueue/qx2'), radioItem('alice', 'rm2', { durationSec: 1.5 }))));
+  await t('queue: empty title denied', assertFails(setDoc(doc(A, 'radioQueue/qx3'), radioItem('alice', 'rm2', { title: '' }))));
+  await t('queue: 60-char title ok', assertSucceeds(setDoc(doc(A, 'radioQueue/qx4'), radioItem('alice', 'rm2', { title: 'x'.repeat(60) }))));
+  await t('queue: for someone else denied', assertFails(setDoc(doc(A, 'radioQueue/qx5'), radioItem('bob', 'rm2'))));
+  await t("queue: someone else's media denied", assertFails(setDoc(doc(A, 'radioQueue/qx6'), radioItem('alice', 'rm3'))));
+  await t('queue: a chat voice note denied', assertFails(setDoc(doc(A, 'radioQueue/qx7'), radioItem('alice', 'vn1'))));
+  await t('queue: forged createdAt denied', assertFails(setDoc(doc(A, 'radioQueue/qx8'), radioItem('alice', 'rm2', { createdAt: Timestamp.fromMillis(1) }))));
+  await t('queue: extra field denied', assertFails(setDoc(doc(A, 'radioQueue/qx9'), radioItem('alice', 'rm2', { volume: 11 }))));
+  await t('queue: pending denied', assertFails(setDoc(doc(P, 'radioQueue/qx10'), radioItem('pend', 'rm2'))));
+  await t('queue: no edits', assertFails(updateDoc(doc(A, 'radioQueue/qx4'), { title: 'غير' })));
+
+  // Moving on when the clip ends.
+  await seedRadio({ playing: false });
+  await t('ended: promote without removing the queue doc denied', assertFails(setDoc(doc(B, 'radio/now'), { mediaId: 'rm2', title: 'قصيدة', addedBy: 'alice', startedAt: serverTimestamp(), durationSec: 120, queueId: 'q_alice' })));
+  await t('ended: promote with another title denied', assertFails((async () => { const b = writeBatch(B); b.set(doc(B, 'radio/now'), { mediaId: 'rm2', title: 'غير', addedBy: 'alice', startedAt: serverTimestamp(), durationSec: 120, queueId: 'q_alice' }); b.delete(doc(B, 'radioQueue/q_alice')); await b.commit(); })()));
+  await t('ended: promote with a longer duration denied', assertFails((async () => { const b = writeBatch(B); b.set(doc(B, 'radio/now'), { mediaId: 'rm2', title: 'قصيدة', addedBy: 'alice', startedAt: serverTimestamp(), durationSec: 600, queueId: 'q_alice' }); b.delete(doc(B, 'radioQueue/q_alice')); await b.commit(); })()));
+  await t('ended: start in the future denied', assertFails(promote(B, 'q_alice', Timestamp.fromMillis(Date.now() + 60_000))));
+  await t('ended: start before the last clip ended denied', assertFails(promote(B, 'q_alice', Timestamp.fromMillis(Date.now() - 1_100_000))));
+  await t('ended: pending cannot move it', assertFails(promote(P, 'q_alice')));
+  await t('ended: the queue moves on once', assertSucceeds(promote(B, 'q_alice')));
+  await t('…and the second phone is refused (now playing)', assertFails(promote(C, 'q_alice')));
+
+  // Catching up after nobody had the app open: q_a passed, q_b should be playing.
+  await seedRadio({ playing: false, queue: [['q_a', 'rm4', 1], ['q_b', 'rm5', 2]] });
+  await t('catch-up: q_b from when it should have started, q_a dropped', assertSucceeds(promote(C, 'q_b', Timestamp.fromMillis(Date.now() - 1_000_000 + 300_000 + 120_000), ['q_a'], 'rm5')));
+  await seedRadio({ playing: false, queue: [['q_a', 'rm4', 1], ['q_b', 'rm5', 2]] });
+  await t('catch-up: dropping a later clip than the one moved up denied', assertFails(promote(C, 'q_a', serverTimestamp(), ['q_b'], 'rm4')));
+
+  // Emptied when nothing is left.
+  await seedRadio({ playing: false, queue: [] });
+  await t('ended + empty queue: member empties radio/now', assertSucceeds(deleteDoc(doc(B, 'radio/now'))));
+  await env.withSecurityRulesDisabled(async (c) => {
+    await setDoc(doc(c.firestore(), 'radioQueue/q_alice'), { mediaId: 'rm2', title: 'قصيدة', addedBy: 'alice', durationSec: 120, createdAt: Timestamp.now() });
+  });
+  await t('nothing on: the first clip starts straight away', assertSucceeds(promote(B, 'q_alice')));
+  await t('nothing on: no back-dated start', assertFails((async () => {
+    await env.withSecurityRulesDisabled(async (c) => {
+      await deleteDoc(doc(c.firestore(), 'radio/now'));
+      await setDoc(doc(c.firestore(), 'radioQueue/q_x'), { mediaId: 'rm2', title: 'قصيدة', addedBy: 'alice', durationSec: 120, createdAt: Timestamp.now() });
+    });
+    await promote(B, 'q_x', Timestamp.fromMillis(Date.now() - 30_000));
+  })()));
+  await t('admin stops: now + queue in one go', assertSucceeds((async () => { const b = writeBatch(BOSS); b.delete(doc(BOSS, 'radioQueue/q_x')); await b.commit(); })()));
+
+  // Clock.
+  await t('radioClock: own server time', assertSucceeds(setDoc(doc(B, 'radioClock/bob'), { t: serverTimestamp() })));
+  await t('radioClock: read it back', assertSucceeds(getDoc(doc(B, 'radioClock/bob'))));
+  await t("radioClock: someone else's denied", assertFails(setDoc(doc(B, 'radioClock/alice'), { t: serverTimestamp() })));
+  await t('radioClock: forged time denied', assertFails(setDoc(doc(B, 'radioClock/bob'), { t: Timestamp.fromMillis(1) })));
+
+  // Radio media: up to 24 chunks (10 MB); everything else keeps 20.
+  const mediaDoc = (kind: string, chunkCount: number) => ({ ownerUid: 'alice', kind, mimeType: 'audio/aac', dataUrl: 'chunked', chunkCount, createdAt: serverTimestamp() });
+  await t('radio media with 24 chunks', assertSucceeds(setDoc(doc(A, 'media/rmbig'), mediaDoc('radio_audio', 24))));
+  await t('radio media with 25 chunks denied', assertFails(setDoc(doc(A, 'media/rmbig2'), mediaDoc('radio_audio', 25))));
+  await t('voice note with 24 chunks denied', assertFails(setDoc(doc(A, 'media/vnbig'), mediaDoc('chat_voice', 24))));
+  const chunk = (index: number) => ({ ownerUid: 'alice', index, data: 'AAAA', createdAt: serverTimestamp() });
+  await t('radio chunk #23', assertSucceeds(setDoc(doc(A, 'media/rmbig/voiceChunks/23'), chunk(23))));
+  await t('radio chunk #24 denied', assertFails(setDoc(doc(A, 'media/rmbig/voiceChunks/24'), chunk(24))));
+  await t('chunk past chunkCount denied', assertFails(setDoc(doc(A, 'media/rm1/voiceChunks/3'), chunk(3))));
+  await t('chunk inside chunkCount ok', assertSucceeds(setDoc(doc(A, 'media/rm1/voiceChunks/2'), chunk(2))));
+}
 
 console.log(`\n${n - bad}/${n} passed`);
 await env.cleanup();

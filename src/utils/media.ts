@@ -365,16 +365,24 @@ export async function fetchVoiceBlobUrl(
  */
 export async function uploadChunkedBlobAsset(params: {
   ownerUid: string;
-  kind: 'chat_video' | 'chat_image';
+  kind: 'chat_video' | 'chat_image' | 'radio_audio';
   mimeType: string;
   blob: Blob;
   onProgress?: (fraction: number) => void;
+  /** Stops between batches; what was written so far is deleted. */
+  signal?: AbortSignal;
 }): Promise<string> {
   const chunkRawSize = VALIDATION_LIMITS.VOICE_CHUNK_RAW_BYTES;
   const totalChunks = Math.max(1, Math.ceil(params.blob.size / chunkRawSize));
-  if (totalChunks > 20) {
+  // A radio clip may be up to 10 MB (24 chunks); the rules allow 20 for the rest.
+  const maxChunks = params.kind === 'radio_audio' ? 24 : 20;
+  if (totalChunks > maxChunks) {
     throw new Error('المقطع كبير حيل حتى بعد الضغط، اختر مقطع أقصر.');
   }
+  const aborted = () => {
+    if (params.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
+  };
+  aborted();
   const mediaId = createSafeId('mx');
   const cleanMime = (params.mimeType || 'video/mp4').slice(0, 64);
   const parentPath = `media/${mediaId}`;
@@ -401,8 +409,13 @@ export async function uploadChunkedBlobAsset(params: {
           createdAt: serverTimestamp(),
         });
       }
+      aborted();
       await batch.commit();
       params.onProgress?.(Math.min(1, (first + PER_BATCH) / totalChunks));
+      if (params.signal?.aborted) {
+        await deleteMediaAsset(mediaId).catch(() => {});
+        aborted();
+      }
     }
     memoryVoiceBlobUrlCache.set(
       mediaId,
@@ -410,6 +423,10 @@ export async function uploadChunkedBlobAsset(params: {
     );
     return mediaId;
   } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      await deleteMediaAsset(mediaId).catch(() => {});
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, parentPath);
   }
 }
