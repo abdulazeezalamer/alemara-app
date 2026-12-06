@@ -289,6 +289,13 @@ select {
 /* Height of the fixed bottom nav (h-14 + pb-safe + 1px border); the chat screen ends above it. */
 :root {
   --app-nav-h: calc(3.5rem + max(0.5rem, env(safe-area-inset-bottom)) + 1px);
+  /* The tab bar's own height, without the safe-area padding (App measures it; 0 while hidden). */
+  --bottom-nav-h: calc(3.5rem + 1px);
+}
+
+/* Anything fixed at the bottom of a screen sits 10px above the tab bar, never under it. */
+.above-bottom-nav {
+  bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 10px);
 }
 
 .chat-shell-h {

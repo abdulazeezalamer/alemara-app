@@ -390,19 +390,6 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
     return count;
   }, [memberByCharacterId, activeGuest]);
 
-  const latestGroupMessage = useMemo(() => {
-    if (groupMessages.length === 0) return null;
-    let best = groupMessages[0];
-    let bestMs = best.createdAt ? best.createdAt.toMillis() : 0;
-    for (const msg of groupMessages) {
-      const ms = msg.createdAt ? msg.createdAt.toMillis() : Date.now();
-      if (ms >= bestMs) {
-        best = msg;
-        bestMs = ms;
-      }
-    }
-    return best;
-  }, [groupMessages]);
 
   // Build map of each sender's latest group message
   const latestMessageByUid = useMemo(() => {
@@ -1190,7 +1177,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
       {/* ACTIVITY FEED CARDS ON THE FLOOR (above bottom navigation) */}
       <div
         dir="rtl"
-        className="fixed bottom-[4.65rem] left-0 right-0 z-20 px-3 pointer-events-none"
+        className="above-bottom-nav fixed left-0 right-0 z-20 px-3 pointer-events-none"
       >
         <div className="mx-auto max-w-md space-y-1.5">
           {!isGuest &&
@@ -1224,48 +1211,6 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             </button>
           )}
 
-          {latestGroupMessage ? (
-            <button
-              type="button"
-              onClick={onOpenGroupChat}
-              className="pointer-events-auto w-full min-h-[46px] flex items-center justify-between gap-3 rounded-2xl border border-[#D4AF37]/25 bg-[#140C07]/72 px-3.5 py-2 text-right backdrop-blur-md shadow-lg hover:bg-[#1E130C]/85 transition-colors"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <ChatsCircle weight="duotone" className="h-5 w-5 text-[#D4AF37] shrink-0" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#F3D98B]">
-                    <span className="truncate">{nameOf(latestGroupMessage.senderUid, latestGroupMessage.senderName)}</span>
-                    <span className="text-[#8E7963]">·</span>
-                    <span className="text-[#B9A590] font-medium shrink-0">
-                      {formatRelativeArabic(latestGroupMessage.createdAt)}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-xs flex items-center gap-1 truncate">
-                    {renderFloorFeedPreview(latestGroupMessage)}
-                  </div>
-                </div>
-              </div>
-              <span className="text-[11px] font-bold text-[#D4AF37] whitespace-nowrap shrink-0">
-                السوالف
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenGroupChat}
-              className="pointer-events-auto w-full min-h-[46px] flex items-center justify-between gap-3 rounded-2xl border border-[#D4AF37]/25 bg-[#140C07]/72 px-3.5 py-2 text-right backdrop-blur-md shadow-lg hover:bg-[#1E130C]/85 transition-colors"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <ChatsCircle weight="duotone" className="h-5 w-5 text-[#D4AF37] shrink-0" />
-                <p className="text-xs font-semibold text-[#F7EFE4] truncate">
-                  مجلس السوالف مفتوح — ابدأ السلام مع الربع
-                </p>
-              </div>
-              <span className="text-[11px] font-bold text-[#D4AF37] whitespace-nowrap shrink-0">
-                دخول
-              </span>
-            </button>
-          )}
         </div>
       </div>
 

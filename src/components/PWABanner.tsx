@@ -116,7 +116,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed bottom-20 left-4 right-4 sm:left-auto sm:right-6 z-50 flex items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-[#2C180E]/95 px-4 py-2.5 text-xs font-medium text-amber-200 shadow-lg backdrop-blur-md"
+      className="above-bottom-nav fixed left-4 right-4 sm:left-auto sm:right-6 z-50 flex items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-[#2C180E]/95 px-4 py-2.5 text-xs font-medium text-amber-200 shadow-lg backdrop-blur-md"
     >
       <WifiSlash weight="duotone" className="h-4 w-4 text-[#D4AF37] shrink-0" />
       <span>أنت حالياً بدون إنترنت — تنعرض البيانات المحفوظة</span>

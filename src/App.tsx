@@ -123,6 +123,28 @@ function DiwaniyaAppShell() {
   );
   const [appToast, setAppToast] = useState<string | null>(null);
   const toastTimerRef = useRef(0);
+  // The tab bar's real height (without its safe-area padding) → --bottom-nav-h, so
+  // anything fixed at the bottom of a screen sits above it on every phone (0 while hidden).
+  const navObserverRef = useRef<ResizeObserver | null>(null);
+  const navRef = useCallback((nav: HTMLElement | null) => {
+    navObserverRef.current?.disconnect();
+    navObserverRef.current = null;
+    const root = document.documentElement;
+    if (!nav) {
+      root.style.setProperty('--bottom-nav-h', '0px');
+      return;
+    }
+    const apply = () => {
+      const pad = parseFloat(getComputedStyle(nav).paddingBottom) || 0;
+      const h = nav.offsetHeight > 0 ? Math.max(0, nav.offsetHeight - pad) : 0;
+      root.style.setProperty('--bottom-nav-h', `${h}px`);
+    };
+    apply();
+    if (typeof ResizeObserver !== 'undefined') {
+      navObserverRef.current = new ResizeObserver(apply);
+      navObserverRef.current.observe(nav);
+    }
+  }, []);
   const toast = useCallback((text: string) => {
     window.clearTimeout(toastTimerRef.current);
     setAppToast(text);
@@ -753,6 +775,7 @@ function DiwaniyaAppShell() {
 
       {/* Fixed Bottom Navigation Bar (6 Tabs) */}
       <nav
+        ref={navRef}
         aria-label="التنقل الرئيسي"
         className={`app-bottom-nav fixed bottom-0 left-0 right-0 z-40 border-t border-[#D4AF37]/25 bg-[#140C07]/88 backdrop-blur-md pb-safe ${
           viewport.keyboardOpen ? 'hidden' : ''
