@@ -52,6 +52,8 @@ export default defineConfig(() => {
           importScripts: ['/push-sw.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
+          // The sticker maker's background-removal engine loads only when someone makes a sticker.
+          globIgnores: ['**/vision_wasm_internal-*.js', '**/vision_bundle-*.js'],
           runtimeCaching: [
             {
               // Map tiles (الخريطة): keep recently seen areas for a week.

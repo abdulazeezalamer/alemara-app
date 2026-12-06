@@ -232,6 +232,9 @@ export async function getStickerInfo(stickerId: string): Promise<{ sticker: Stic
 
 /* ---------------- Writing ---------------- */
 
+/** New items go last: seconds since 2023 (the rules keep order under 1e9). */
+export const nextStickerOrder = () => Math.round((Date.now() - 1_700_000_000_000) / 1000);
+
 export async function createPack(p: {
   uid: string;
   name: string;
@@ -246,7 +249,7 @@ export async function createPack(p: {
     type: p.type,
     ownerUid: p.uid,
     visibility: p.type === 'personal' ? 'private' : 'shared',
-    order: p.order ?? Date.now() / 1000,
+    order: p.order ?? nextStickerOrder(),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -296,7 +299,7 @@ export async function addSticker(p: {
     createdBy: p.uid,
     ownerUid: p.pack.ownerUid,
     shared: p.pack.visibility === 'shared',
-    order: p.order ?? Date.now() / 1000,
+    order: p.order ?? nextStickerOrder(),
     editSourceRef: p.editSourceRef || '',
     editSettings: (p.editSettings || '').slice(0, 4000),
     createdAt: serverTimestamp(),
@@ -316,7 +319,7 @@ export async function updateSticker(
   );
 }
 
-export async function moveSticker(s: Sticker, to: StickerPack, order = Date.now() / 1000) {
+export async function moveSticker(s: Sticker, to: StickerPack, order = nextStickerOrder()) {
   await setDoc(
     doc(db, 'stickers', s.id),
     { packId: to.id, ownerUid: to.ownerUid, shared: to.visibility === 'shared', order, updatedAt: serverTimestamp() },

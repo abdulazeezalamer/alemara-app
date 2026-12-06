@@ -73,6 +73,7 @@ import {
   prepareChatImage,
   createSafeId,
   fetchMediaDataUrl,
+  fetchChunkedBlobUrl,
   fetchVoiceBlobUrl,
   uploadChunkedVoiceAsset,
   uploadMediaAsset,
@@ -95,6 +96,7 @@ import { activeMentionQuery, mentionRank, mentionedUids, nameMatches, splitMenti
 import { rememberSavedNames, useMemberNames } from '../utils/memberNames';
 
 const LocationPickerSheet = React.lazy(() => import('./LocationPickerSheet'));
+const StickerMakerLazy = React.lazy(() => import('../stickers/maker/MakerEntry'));
 
 /** A location message to show on the in-app map. */
 export interface OpenLocationRequest {
@@ -112,7 +114,7 @@ import { StickerView } from '../stickers/StickerView';
 import { STICKER_CHAT_PX, parseStickerKey } from '../stickers/stickerKeys';
 import { StickerPanel } from '../stickers/StickerPanel';
 import { StickerPreview } from '../stickers/StickerPreview';
-import { pushRecentSticker, toggleFavoriteSticker, useStickerPrefs } from '../stickers/stickerStore';
+import { pushRecentSticker, toggleFavoriteSticker, useStickerPrefs, type Sticker as StickerDoc } from '../stickers/stickerStore';
 
 interface ChatViewProps {
   currentUid: string;
@@ -1592,6 +1594,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
     showToast('انضاف لملصقاتك');
   };
 
+  /** «سوّ ملصق»: the maker (loaded on demand), from scratch, from a chat photo/clip, or to re-edit. */
+  const [maker, setMaker] = useState<{ file?: Blob | null; edit?: StickerDoc | null } | null>(null);
+  const makeStickerFrom = async (msg: ChatMessage) => {
+    if (isGuest) {
+      addToMyStickers(`${msg.type === 'video' ? 'video' : 'media'}:${msg.mediaId}`);
+      return;
+    }
+    try {
+      const url = msg.type === 'video' ? await fetchChunkedBlobUrl(msg.mediaId) : await fetchMediaDataUrl(msg.mediaId);
+      const blob = url ? await fetch(url).then((r) => r.blob()) : null;
+      if (!blob) throw new Error('no media');
+      setMaker({ file: msg.type === 'video' && !blob.type.startsWith('video/') ? new Blob([blob], { type: 'video/mp4' }) : blob });
+    } catch {
+      setErrorNote('ما قدرنا نفتح الصورة، جرّب مرة ثانية.');
+    }
+  };
+
   const forwardTo = async (msg: ChatMessage, target: 'group' | Member) => {
     setForwardMsg(null);
     const base: Record<string, unknown> = {
@@ -1692,12 +1711,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     if (msg.type === 'image' && msg.mediaId) {
       list.push(act('save', 'حفظ الصورة', DownloadSimple, () => saveMessageMedia(msg)));
-      list.push(act('sticker', 'سوّه ملصق', Sticker, () => addToMyStickers(`media:${msg.mediaId}`)));
+      list.push(act('sticker', 'سوّه ملصق', Sticker, () => void makeStickerFrom(msg)));
     }
     if (msg.type === 'video' && msg.mediaId) {
       list.push(act('save', 'حفظ الفيديو', DownloadSimple, () => saveMessageMedia(msg)));
       list.push(
-        act('sticker', 'سوّه ملصق متحرك', Sparkle, () => addToMyStickers(`video:${msg.mediaId}`))
+        act('sticker', 'سوّه ملصق متحرك', Sparkle, () => void makeStickerFrom(msg))
       );
     }
     if (msg.type === 'sticker' && isMediaSticker(msg.text) && !myStickers.includes(msg.text)) {
@@ -2669,10 +2688,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 legacyMine={myStickers}
                 onRemoveLegacy={(key) => setMyStickers((prev) => prev.filter((k) => k !== key))}
                 onSend={(key) => void handleSendSticker(key)}
+                onMake={() => setMaker({})}
+                onEdit={(st) => setMaker({ edit: st })}
               />
             )}
           </div>
         </>
+      )}
+
+      {maker && (
+        <React.Suspense
+          fallback={
+            <SheetPortal>
+              <div className="fixed inset-0 z-[80] flex items-center justify-center bg-[#120A05] text-[14px] font-bold text-[#B9A68A]">
+                نفتح صانع الملصقات…
+              </div>
+            </SheetPortal>
+          }
+        >
+          <StickerMakerLazy
+            uid={currentUid}
+            isAdmin={isAdmin}
+            initialFile={maker.file}
+            edit={maker.edit}
+            onClose={() => setMaker(null)}
+            onSaved={(r, send) => {
+              if (send) void handleSendSticker(r.key);
+            }}
+          />
+        </React.Suspense>
       )}
 
       {stickerPreview && (
