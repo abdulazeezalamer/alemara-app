@@ -31,6 +31,14 @@ export function mentionRank(name: string, query: string): number {
 }
 
 /**
+ * Can an "@" at this point start a mention? At the start, or after a space, an invisible
+ * direction mark (iPhone RTL keyboards and pasted text add them), an opening bracket or
+ * punctuation — never inside a word or an email ("a@b").
+ */
+export const mentionBoundaryBefore = (ch: string | undefined) =>
+  ch === undefined || /[\s\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF(\[{«"'“‘،,.:;!?؟\-–—/]/.test(ch);
+
+/**
  * The "@…" the caret is in: "@" at the start of the text or after a space, with no
  * line break between it and the caret. Returns where it starts and the text after "@".
  */
@@ -38,7 +46,7 @@ export function activeMentionQuery(text: string, caret: number): { start: number
   const before = text.slice(0, caret);
   const at = before.lastIndexOf('@');
   if (at < 0) return null;
-  if (at > 0 && !/\s/.test(before[at - 1])) return null;
+  if (at > 0 && !mentionBoundaryBefore(before[at - 1])) return null;
   const query = before.slice(at + 1);
   if (query.length > 40 || /[\n@]/.test(query)) return null;
   // A finished word followed by two spaces means the member moved on.
@@ -73,7 +81,7 @@ export function splitMentions<T extends { uid: string; displayName: string }>(
   let buf = '';
   let i = 0;
   while (i < text.length) {
-    if (text[i] === '@' && (i === 0 || /\s/.test(text[i - 1]))) {
+    if (text[i] === '@' && mentionBoundaryBefore(i === 0 ? undefined : text[i - 1])) {
       const hit = named.find((p) => text.startsWith(p.displayName, i + 1));
       if (hit) {
         if (buf) parts.push({ text: buf });

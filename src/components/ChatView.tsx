@@ -2147,7 +2147,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 memberMenu.open(who);
                               }}
                               onPointerDown={(e) => e.stopPropagation()}
-                              className="inline font-extrabold text-[#F0CF7C] active:opacity-70"
+                              className={`inline rounded-[5px] font-extrabold active:opacity-70 ${
+                                isOwn
+                                  ? 'bg-black/25 px-[3px] text-[#FFD979] [text-shadow:0_1px_0_rgba(0,0,0,0.35)]'
+                                  : 'text-[#F0CF7C]'
+                              }`}
                             >
                               {`@${nameOf(who.uid, part.text.slice(1))}`}
                             </button>
