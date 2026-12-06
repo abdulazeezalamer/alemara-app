@@ -589,6 +589,33 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('stats: pending lists denied', assertFails(getDocs(query(collection(P, 'gameStats'), limit(500)))));
 }
 
+// «ألعاب الربع المجانية» (sharedGames + game_rom media)
+{
+  const BOSS = env.authenticatedContext('boss', tok).firestore();
+  const rom = (owner: string, chunkCount = 19) => ({ ownerUid: owner, kind: 'game_rom', mimeType: 'application/octet-stream', dataUrl: 'chunked', chunkCount, createdAt: serverTimestamp() });
+  const sg = (mediaId: string, extra: Record<string, unknown> = {}) => ({ title: 'لعبة', system: 'nes', fileName: 'x.nes', crc: '0A1B2C3D', size: 40976, mediaId, addedBy: 'boss', createdAt: serverTimestamp(), ...extra });
+  await t('game rom: admin uploads', assertSucceeds(setDoc(doc(BOSS, 'media/grom1'), rom('boss'))));
+  await t('game rom: chunk', assertSucceeds(setDoc(doc(BOSS, 'media/grom1/voiceChunks/0'), { ownerUid: 'boss', index: 0, data: 'AAAA', createdAt: serverTimestamp() })));
+  await t('game rom: 20 chunks denied', assertFails(setDoc(doc(BOSS, 'media/grom2'), rom('boss', 20))));
+  await t('game rom: member denied', assertFails(setDoc(doc(A, 'media/grom3'), rom('alice'))));
+  await t('game rom: member reads', assertSucceeds(getDoc(doc(A, 'media/grom1'))));
+  await t('game rom: member reads chunks', assertSucceeds(getDocs(query(collection(A, 'media/grom1/voiceChunks'), limit(25)))));
+  await t('game rom: guest denied', assertFails(getDoc(doc(G, 'media/grom1'))));
+  await t('game rom: guest chunks denied', assertFails(getDocs(query(collection(G, 'media/grom1/voiceChunks'), limit(25)))));
+  await t('media: guest still reads other media', assertSucceeds(getDoc(doc(G, 'media/vn1'))));
+  await t('shared game: admin adds', assertSucceeds(setDoc(doc(BOSS, 'sharedGames/sg1'), sg('grom1', { officialName: 'Game (World)', year: '1991' }))));
+  await t('shared game: member adds denied', assertFails(setDoc(doc(A, 'sharedGames/sg2'), sg('grom1', { addedBy: 'alice' }))));
+  await t('shared game: not a game rom denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg3'), sg('vn1'))));
+  await t('shared game: 9 MB denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg4'), sg('grom1', { size: 9 * 1024 * 1024 }))));
+  await t('shared game: bad console denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg5'), sg('grom1', { system: 'psx' }))));
+  await t('shared game: member lists', assertSucceeds(getDocs(query(collection(A, 'sharedGames'), limit(100)))));
+  await t('shared game: pending lists denied', assertFails(getDocs(query(collection(P, 'sharedGames'), limit(100)))));
+  await t('shared game: guest lists denied', assertFails(getDocs(query(collection(G, 'sharedGames'), limit(100)))));
+  await t('shared game: member edits denied', assertFails(updateDoc(doc(A, 'sharedGames/sg1'), { title: 'x' })));
+  await t('shared game: member deletes denied', assertFails(deleteDoc(doc(A, 'sharedGames/sg1'))));
+  await t('shared game: admin deletes', assertSucceeds(deleteDoc(doc(BOSS, 'sharedGames/sg1'))));
+}
+
 console.log(`\n${n - bad}/${n} passed`);
 await env.cleanup();
 process.exit(bad ? 1 : 0);

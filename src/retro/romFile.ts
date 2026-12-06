@@ -4,7 +4,7 @@ export interface RomFile {
   system: SystemId;
   /** The ROM's own name (inside the zip, when zipped). */
   fileName: string;
-  bytes: Uint8Array;
+  bytes: Uint8Array<ArrayBuffer>;
 }
 
 /** Biggest ROM we take (GBA carts top out at 32 MB). */
@@ -33,7 +33,7 @@ export async function readRomFile(file: Blob & { name: string }): Promise<RomFil
     const best = names.find((n) => extOf(n) !== 'bin') || names[0];
     if (!best) throw new Error('ما لقيت داخل الـ zip لعبة أعرفها.');
     const base = best.split('/').pop() || best;
-    return { system: systemForExt(extOf(best))!, fileName: base, bytes: entries[best] };
+    return { system: systemForExt(extOf(best))!, fileName: base, bytes: entries[best] as Uint8Array<ArrayBuffer> };
   }
   const system = systemForExt(ext);
   if (!system) throw new Error(`ما أعرف ملفات ‎.${ext || '؟'}‎ — جرّب ألعاب سيجا أو نينتندو.`);
