@@ -430,10 +430,12 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'createdAt']) &&
         data.keys().hasOnly(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'chunkCount', 'createdAt']) &&
         isValidId(data.ownerUid) &&
-        data.kind in ['avatar', 'portrait', 'chat_image', 'chat_voice', 'chat_video', 'chat_file'] &&
+        data.kind in ['avatar', 'portrait', 'chat_image', 'chat_voice', 'chat_video', 'chat_file', 'radio_audio'] &&
         isValidString(data.mimeType, 3, 64) &&
         isValidString(data.dataUrl, 6, 450000) &&
-        (!('chunkCount' in data) || (data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 20)) &&
+        // A radio clip (≤ 10 MB) may take 24 chunks; everything else keeps 20.
+        (!('chunkCount' in data) || (data.chunkCount is number && data.chunkCount >= 1 &&
+          data.chunkCount <= (data.kind == 'radio_audio' ? 24 : 20))) &&
         data.createdAt is timestamp;
     }
 
@@ -441,7 +443,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerUid', 'index', 'data', 'createdAt']) &&
         data.keys().hasOnly(['ownerUid', 'index', 'data', 'createdAt']) &&
         isValidId(data.ownerUid) &&
-        data.index is number && data.index >= 0 && data.index <= 20 &&
+        data.index is number && data.index >= 0 && data.index <= 23 &&
         isValidString(data.data, 1, 680000) &&
         data.createdAt is timestamp;
     }
@@ -618,6 +620,92 @@ service cloud.firestore {
       allow list: if false;
       allow create, update: if docId == 'announcement' && isAdmin() && isValidAnnouncement(incoming());
       allow delete: if docId == 'announcement' && isAdmin();
+    }
+
+    // 3c. الراديو «شغال الآن»: radio/now is what plays (everyone computes the position from
+    // startedAt), radioQueue what comes next. Approved members only, never guests.
+    function radioQueuePath(qid) {
+      return /databases/$(database)/documents/radioQueue/$(qid);
+    }
+    function radioNowPath() {
+      return /databases/$(database)/documents/radio/now;
+    }
+    function isValidRadioQueueItem(data) {
+      return data.keys().hasAll(['mediaId', 'title', 'addedBy', 'createdAt', 'durationSec']) &&
+        data.keys().hasOnly(['mediaId', 'title', 'addedBy', 'createdAt', 'durationSec']) &&
+        isValidId(data.mediaId) &&
+        isValidString(data.title, 1, 60) &&
+        data.addedBy == request.auth.uid &&
+        data.createdAt == request.time &&
+        data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 600 &&
+        exists(/databases/$(database)/documents/media/$(data.mediaId)) &&
+        get(/databases/$(database)/documents/media/$(data.mediaId)).data.ownerUid == request.auth.uid &&
+        get(/databases/$(database)/documents/media/$(data.mediaId)).data.kind == 'radio_audio';
+    }
+    function radioEndsAt(d) {
+      return d.startedAt + duration.value(d.durationSec, 's');
+    }
+    // The clip on radio/now always comes off the head of the queue: same fields as the
+    // queue doc, which is deleted in the same write.
+    function isPromotedFromQueue(d) {
+      return d.keys().hasAll(['mediaId', 'title', 'addedBy', 'startedAt', 'durationSec', 'queueId']) &&
+        d.keys().hasOnly(['mediaId', 'title', 'addedBy', 'startedAt', 'durationSec', 'queueId']) &&
+        isValidId(d.queueId) &&
+        d.startedAt is timestamp &&
+        exists(radioQueuePath(d.queueId)) &&
+        !existsAfter(radioQueuePath(d.queueId)) &&
+        get(radioQueuePath(d.queueId)).data.mediaId == d.mediaId &&
+        get(radioQueuePath(d.queueId)).data.title == d.title &&
+        get(radioQueuePath(d.queueId)).data.addedBy == d.addedBy &&
+        get(radioQueuePath(d.queueId)).data.durationSec == d.durationSec;
+    }
+    // When it starts: now; or, catching up after nobody had the app open, the moment it
+    // should have started (never before the previous clip ended, never in the future).
+    function isValidRadioStart(d, hasPrev) {
+      return d.startedAt == request.time || (
+        hasPrev &&
+        d.startedAt <= request.time &&
+        d.startedAt >= radioEndsAt(existing())
+      );
+    }
+    match /radio/{docId} {
+      allow get: if docId == 'now' && isApprovedMember();
+      allow list: if false;
+      // Any member moves the queue on once the clip has ended; the admin any time (تخطّى).
+      allow create: if docId == 'now' && isApprovedMember() &&
+        isPromotedFromQueue(incoming()) && incoming().startedAt == request.time;
+      allow update: if docId == 'now' && isApprovedMember() &&
+        isPromotedFromQueue(incoming()) && (
+          (radioEndsAt(existing()) < request.time && isValidRadioStart(incoming(), true)) ||
+          (isAdmin() && incoming().startedAt == request.time)
+        );
+      // Emptied when it ended with nothing queued; the admin stops it any time (وقّف).
+      allow delete: if docId == 'now' && isApprovedMember() &&
+        (isAdmin() || radioEndsAt(existing()) < request.time);
+    }
+    match /radioQueue/{qid} {
+      allow get: if isValidId(qid) && isApprovedMember();
+      allow list: if isApprovedMember() && request.query.limit <= 20;
+      allow create: if isValidId(qid) && isApprovedMember() && isValidRadioQueueItem(incoming());
+      allow update: if false;
+      allow delete: if isValidId(qid) && isApprovedMember() && (
+        existing().addedBy == request.auth.uid ||
+        isAdmin() ||
+        // Moved up to radio/now in this same write…
+        (existsAfter(radioNowPath()) && getAfter(radioNowPath()).data.queueId == qid) ||
+        // …or passed over while nobody listened: a later clip is the one moved up.
+        (existsAfter(radioNowPath()) &&
+          exists(radioQueuePath(getAfter(radioNowPath()).data.queueId)) &&
+          get(radioQueuePath(getAfter(radioNowPath()).data.queueId)).data.createdAt > existing().createdAt)
+      );
+    }
+    // Server time, once per session: a member writes request.time and reads it back, to
+    // know how far his phone's clock is off (the radio plays at the same moment everywhere).
+    match /radioClock/{uid} {
+      allow get: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid;
+      allow create, update: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid &&
+        incoming().keys().hasOnly(['t']) && incoming().t == request.time;
+      allow delete: if false;
     }
 
     // 3b. مواقيت الصلاة · الموصل: written only by the Worker (service account, rules
@@ -910,7 +998,8 @@ service cloud.firestore {
           incoming().ownerUid == request.auth.uid &&
           incoming().createdAt == request.time &&
           exists(/databases/$(database)/documents/media/$(mediaId)) &&
-          get(/databases/$(database)/documents/media/$(mediaId)).data.ownerUid == request.auth.uid;
+          get(/databases/$(database)/documents/media/$(mediaId)).data.ownerUid == request.auth.uid &&
+          incoming().index < get(/databases/$(database)/documents/media/$(mediaId)).data.get('chunkCount', 21);
         allow update: if false;
         allow delete: if isValidId(mediaId) && isValidId(chunkId) &&
           (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
