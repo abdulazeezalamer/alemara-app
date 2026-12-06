@@ -572,66 +572,6 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('prefs: other doc denied', assertFails(setDoc(doc(A, 'users/alice/prefs/other'), { updatedAt: serverTimestamp() })));
 }
 
-// «لوحة الأبطال» (gameStats)
-{
-  const stat = (db: Firestore, id: string, d: Record<string, unknown>) => setDoc(doc(db, `gameStats/${id}`), { updatedAt: serverTimestamp(), ...d });
-  const inc = (db: Firestore, id: string, d: Record<string, unknown>) => updateDoc(doc(db, `gameStats/${id}`), { updatedAt: serverTimestamp(), ...d });
-  await t('stats: first round', assertSucceeds(stat(A, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 3, wins: 1, plays: 1 })));
-  await t('stats: next round', assertSucceeds(inc(A, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 6, wins: 2, plays: 2 })));
-  await t('stats: 21 points denied', assertFails(inc(A, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 27, wins: 2, plays: 3 })));
-  await t('stats: plays +2 denied', assertFails(inc(A, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 6, wins: 2, plays: 4 })));
-  await t('stats: points down denied', assertFails(inc(A, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 0, wins: 2, plays: 3 })));
-  await t("stats: bob writes alice's denied", assertFails(stat(B, 'xo_alice', { gameId: 'xo', uid: 'alice', points: 1, wins: 0, plays: 1 })));
-  await t('stats: id must match denied', assertFails(stat(B, 'quiz_alice', { gameId: 'quiz', uid: 'bob', points: 1, wins: 0, plays: 1 })));
-  await t('stats: extra field denied', assertFails(stat(B, 'quiz_bob', { gameId: 'quiz', uid: 'bob', points: 1, wins: 0, plays: 1, cheat: true })));
-  await t('stats: pending denied', assertFails(stat(P, 'quiz_pend', { gameId: 'quiz', uid: 'pend', points: 1, wins: 0, plays: 1 })));
-  await t('stats: bob lists', assertSucceeds(getDocs(query(collection(B, 'gameStats'), limit(500)))));
-  await t('stats: pending lists denied', assertFails(getDocs(query(collection(P, 'gameStats'), limit(500)))));
-}
-
-// «ألعاب الربع المجانية» (sharedGames + game_rom media)
-{
-  const BOSS = env.authenticatedContext('boss', tok).firestore();
-  const rom = (owner: string, chunkCount = 19) => ({ ownerUid: owner, kind: 'game_rom', mimeType: 'application/octet-stream', dataUrl: 'chunked', chunkCount, createdAt: serverTimestamp() });
-  const sg = (mediaId: string, extra: Record<string, unknown> = {}) => ({ title: 'لعبة', system: 'nes', fileName: 'x.nes', crc: '0A1B2C3D', size: 40976, mediaId, addedBy: 'boss', createdAt: serverTimestamp(), ...extra });
-  await t('game rom: admin uploads', assertSucceeds(setDoc(doc(BOSS, 'media/grom1'), rom('boss'))));
-  await t('game rom: chunk', assertSucceeds(setDoc(doc(BOSS, 'media/grom1/voiceChunks/0'), { ownerUid: 'boss', index: 0, data: 'AAAA', createdAt: serverTimestamp() })));
-  await t('game rom: 20 chunks denied', assertFails(setDoc(doc(BOSS, 'media/grom2'), rom('boss', 20))));
-  await t('game rom: member denied', assertFails(setDoc(doc(A, 'media/grom3'), rom('alice'))));
-  await t('game rom: member reads', assertSucceeds(getDoc(doc(A, 'media/grom1'))));
-  await t('game rom: member reads chunks', assertSucceeds(getDocs(query(collection(A, 'media/grom1/voiceChunks'), limit(25)))));
-  await t('game rom: guest denied', assertFails(getDoc(doc(G, 'media/grom1'))));
-  await t('game rom: guest chunks denied', assertFails(getDocs(query(collection(G, 'media/grom1/voiceChunks'), limit(25)))));
-  await t('media: guest still reads other media', assertSucceeds(getDoc(doc(G, 'media/vn1'))));
-  await t('shared game: admin adds', assertSucceeds(setDoc(doc(BOSS, 'sharedGames/sg1'), sg('grom1', { officialName: 'Game (World)', year: '1991' }))));
-  await t('shared game: member adds denied', assertFails(setDoc(doc(A, 'sharedGames/sg2'), sg('grom1', { addedBy: 'alice' }))));
-  await t('shared game: not a game rom denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg3'), sg('vn1'))));
-  await t('shared game: 9 MB denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg4'), sg('grom1', { size: 9 * 1024 * 1024 }))));
-  await t('shared game: bad console denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg5'), sg('grom1', { system: 'psx' }))));
-  await t('shared game: member lists', assertSucceeds(getDocs(query(collection(A, 'sharedGames'), limit(100)))));
-  await t('shared game: pending lists denied', assertFails(getDocs(query(collection(P, 'sharedGames'), limit(100)))));
-  await t('shared game: guest lists denied', assertFails(getDocs(query(collection(G, 'sharedGames'), limit(100)))));
-  await t('shared game: member edits denied', assertFails(updateDoc(doc(A, 'sharedGames/sg1'), { title: 'x' })));
-  await t('shared game: member deletes denied', assertFails(deleteDoc(doc(A, 'sharedGames/sg1'))));
-  await t('shared game: admin deletes', assertSucceeds(deleteDoc(doc(BOSS, 'sharedGames/sg1'))));
-}
-
-// game save backups (users/{uid}/gameSaves)
-{
-  const gs = (extra: Record<string, unknown> = {}) => ({ key: '0A1B2C3D', system: 'snes', title: 'لعبة', slot: '1', state: 'H4sI', at: serverTimestamp(), ...extra });
-  await t('game save: own', assertSucceeds(setDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_1'), gs())));
-  await t('game save: with sram', assertSucceeds(setDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_auto'), gs({ slot: 'auto', sram: 'H4sI' }))));
-  await t('game save: read own', assertSucceeds(getDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_1'))));
-  await t('game save: list own', assertSucceeds(getDocs(query(collection(A, 'users/alice/gameSaves'), where('key', '==', '0A1B2C3D'), limit(4)))));
-  await t("game save: bob reads alice's denied", assertFails(getDoc(doc(B, 'users/alice/gameSaves/0A1B2C3D_1'))));
-  await t("game save: bob lists alice's denied", assertFails(getDocs(query(collection(B, 'users/alice/gameSaves'), limit(4)))));
-  await t("game save: bob writes alice's denied", assertFails(setDoc(doc(B, 'users/alice/gameSaves/0A1B2C3D_2'), gs({ slot: '2' }))));
-  await t('game save: too big denied', assertFails(setDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_2'), gs({ slot: '2', state: 'x'.repeat(700001) }))));
-  await t('game save: id must match denied', assertFails(setDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_3'), gs({ slot: '2' }))));
-  await t('game save: slot 4 denied', assertFails(setDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_4'), gs({ slot: '4' }))));
-  await t('game save: delete own', assertSucceeds(deleteDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_1'))));
-}
-
 console.log(`\n${n - bad}/${n} passed`);
 await env.cleanup();
 process.exit(bad ? 1 : 0);

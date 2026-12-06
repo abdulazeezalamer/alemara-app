@@ -74,7 +74,6 @@ function getAudio(): HTMLAudioElement {
   el.setAttribute('playsinline', '');
   el.addEventListener('play', () => {
     if (el.src === SILENT_WAV) return;
-    gameInterrupt?.();
     pausePageMedia();
     set({ playing: true });
     syncRadio();
@@ -220,8 +219,6 @@ export function stopVoice() {
 
 /** Stops the voice note and any page media with sound (e.g. a call is starting). */
 export function stopAllMedia() {
-  // A game (الألعاب الفردية) pauses and goes quiet too.
-  gameInterrupt?.();
   requestSeq += 1;
   if (audio) {
     audio.pause();
@@ -524,30 +521,6 @@ export function setRadioOn(on: boolean) {
   setRadio({ on });
   updateRadioTick();
   syncRadio();
-}
-
-/* ======================= A game (الألعاب الفردية) ======================= */
-
-let gameInterrupt: (() => void) | null = null;
-
-/**
- * A game is on screen with sound: the voice note and any page media stop, and the
- * radio goes quiet until the game is closed (then it comes back if it was on).
- * `onInterrupt` is called when something else takes over (a call, the majlis, a
- * voice note): the game should pause and go quiet.
- */
-export function setGameAudio(active: boolean, onInterrupt?: () => void) {
-  if (active) {
-    gameInterrupt = onInterrupt ?? null;
-    requestSeq += 1;
-    if (audio && !audio.paused) audio.pause();
-    set({ id: null, playing: false, loading: false, time: 0 });
-    pausePageMedia();
-    setRadioHold('game', true);
-  } else {
-    gameInterrupt = null;
-    setRadioHold('game', false);
-  }
 }
 
 /** A call or the majlis keeps the radio quiet while it lasts. */

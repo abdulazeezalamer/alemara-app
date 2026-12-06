@@ -34,7 +34,6 @@ import { NameEditSheet, SavedToast } from './NameEditSheet';
 import { AnnouncementEditor, useAnnouncement } from './floor/announcement';
 
 const StickerAdmin = React.lazy(() => import('../stickers/manage/ManagerEntry'));
-const AdminGames = React.lazy(() => import('../retro/AdminGames'));
 
 interface AdminPanelProps {
   currentUid: string;
@@ -57,7 +56,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [toast, setToast] = useState<string | null>(null);
   const announcement = useAnnouncement(true);
   const [showStickers, setShowStickers] = useState(false);
-  const [showGames, setShowGames] = useState(false);
   useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 2200);
@@ -330,24 +328,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             />
           </React.Suspense>
         )}
-
-        {/* ألعاب الربع المجانية: games for everyone (free / homebrew only) */}
-        <section className="space-y-3 border-t border-[#D4AF37]/15 pt-4">
-          <h3 className="font-display text-sm font-bold text-[#F7EFE4]">🎮 ألعاب الربع المجانية</h3>
-          {showGames ? (
-            <React.Suspense fallback={<p className="text-xs text-[#B9A590]">...</p>}>
-              <AdminGames uid={currentUid} />
-            </React.Suspense>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setShowGames(true)}
-              className="w-full rounded-2xl border border-[#D4AF37]/30 bg-[#2B1D13] py-3 text-sm font-extrabold text-[#F3D98B] active:bg-[#352418]"
-            >
-              إدارة ألعاب الربع
-            </button>
-          )}
-        </section>
 
         {/* 3. Approved Members & Linking to 9 Diwaniya Characters */}
         <section className="space-y-3 border-t border-[#D4AF37]/15 pt-4">

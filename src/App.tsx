@@ -787,9 +787,7 @@ function DiwaniyaAppShell() {
             />
           )}
 
-          {activeTab === 'games' && (
-            <GamesView currentUid={user.uid} isAdmin={isAdmin} canPlay={isApproved} />
-          )}
+          {activeTab === 'games' && <GamesView />}
         </main>
       )}
 

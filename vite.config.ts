@@ -60,10 +60,7 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
           // The sticker maker's background-removal engine loads only when someone makes a sticker.
-          // play.html (الألعاب الفردية) pulls EmulatorJS and its cores from their CDN when a
-          // game is opened; none of it (nor the page, nor any game) goes in the precache.
-          globIgnores: ['**/vision_wasm_internal-*.js', '**/vision_bundle-*.js', '**/play.html'],
-          navigateFallbackDenylist: [/^\/play\.html/],
+          globIgnores: ['**/vision_wasm_internal-*.js', '**/vision_bundle-*.js'],
           runtimeCaching: [
             {
               // Map tiles (الخريطة): keep recently seen areas for a week.

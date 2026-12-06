@@ -430,7 +430,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'createdAt']) &&
         data.keys().hasOnly(['ownerUid', 'kind', 'mimeType', 'dataUrl', 'chunkCount', 'createdAt']) &&
         isValidId(data.ownerUid) &&
-        data.kind in ['avatar', 'portrait', 'chat_image', 'chat_voice', 'chat_video', 'chat_file', 'radio_audio', 'sticker', 'sticker_src', 'game_rom'] &&
+        data.kind in ['avatar', 'portrait', 'chat_image', 'chat_voice', 'chat_video', 'chat_file', 'radio_audio', 'sticker', 'sticker_src'] &&
         isValidString(data.mimeType, 3, 64) &&
         isValidString(data.dataUrl, 6, 450000) &&
         // A radio clip (≤ 10 MB) may take 24 chunks; everything else keeps 20.
@@ -439,9 +439,6 @@ service cloud.firestore {
         // A sticker is a WebP of at most 500 KB: chunked, 2 chunks at most.
         (data.kind != 'sticker' ||
           (data.mimeType == 'image/webp' && data.dataUrl == 'chunked' && 'chunkCount' in data && data.chunkCount <= 2)) &&
-        // A shared game (ألعاب الربع المجانية) is at most 8 MB: chunked, 19 chunks at most.
-        (data.kind != 'game_rom' ||
-          (data.dataUrl == 'chunked' && 'chunkCount' in data && data.chunkCount <= 19)) &&
         data.createdAt is timestamp;
     }
 
@@ -665,28 +662,6 @@ service cloud.firestore {
         (existing().createdBy == request.auth.uid || existing().ownerUid == request.auth.uid || isAdmin());
     }
     // Each member's recent stickers, favourites and tab order (only his own).
-    // «الألعاب الفردية»: an optional copy of a member's small game saves (< 512 KB packed),
-    // so they come back on a new phone. Only he reads or writes his own.
-    function isValidGameSave(d) {
-      return d.keys().hasAll(['key', 'system', 'title', 'slot', 'state', 'at']) &&
-        d.keys().hasOnly(['key', 'system', 'title', 'slot', 'state', 'sram', 'at']) &&
-        isValidId(d.key) &&
-        d.system in ['md', 'sms', 'gg', 'nes', 'snes', 'gb', 'gbc', 'gba'] &&
-        isValidString(d.title, 1, 80) &&
-        d.slot in ['auto', '1', '2', '3'] &&
-        isValidString(d.state, 1, 700000) &&
-        (!('sram' in d) || isValidString(d.sram, 1, 180000)) &&
-        d.at == request.time;
-    }
-
-    match /users/{uid}/gameSaves/{saveId} {
-      allow get: if isValidId(uid) && isValidId(saveId) && isApprovedMember() && request.auth.uid == uid;
-      allow list: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid && request.query.limit <= 20;
-      allow create, update: if isValidId(uid) && isValidId(saveId) && isApprovedMember() && request.auth.uid == uid &&
-        isValidGameSave(incoming()) && saveId == incoming().key + '_' + incoming().slot;
-      allow delete: if isValidId(uid) && isValidId(saveId) && isVerifiedUser() && request.auth.uid == uid;
-    }
-
     match /users/{uid}/prefs/{prefId} {
       allow get: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid && prefId == 'stickers';
       allow list: if false;
@@ -1100,77 +1075,12 @@ service cloud.firestore {
       }
     }
 
-    // 11b. «لوحة الأبطال»: one line per (game, member). A member writes only his own
-    // line, one finished round at a time (plays +1, at most 20 points, wins +0/+1);
-    // every approved member reads them all.
-    function isValidGameStat(d, statId) {
-      return d.keys().hasAll(['gameId', 'uid', 'points', 'wins', 'plays', 'updatedAt']) &&
-        d.keys().hasOnly(['gameId', 'uid', 'points', 'wins', 'plays', 'updatedAt']) &&
-        d.gameId is string && d.gameId.matches('^[a-z0-9]{1,24}$') &&
-        d.uid == request.auth.uid &&
-        statId == d.gameId + '_' + d.uid &&
-        d.points is number && d.points >= 0 &&
-        d.wins is number && d.wins >= 0 &&
-        d.plays is number && d.plays >= 1 && d.wins <= d.plays &&
-        d.updatedAt == request.time;
-    }
-
-    match /gameStats/{statId} {
-      allow get: if isValidId(statId) && isApprovedMember();
-      allow list: if isApprovedMember() && request.query.limit <= 500;
-      allow create: if isValidId(statId) && isApprovedMember() &&
-        isValidGameStat(incoming(), statId) &&
-        incoming().plays == 1 && incoming().points <= 20 && incoming().wins <= 1;
-      allow update: if isValidId(statId) && isApprovedMember() &&
-        isValidGameStat(incoming(), statId) &&
-        existing().uid == request.auth.uid &&
-        incoming().plays == existing().plays + 1 &&
-        incoming().points >= existing().points && incoming().points <= existing().points + 20 &&
-        incoming().wins >= existing().wins && incoming().wins <= existing().wins + 1;
-      allow delete: if isValidId(statId) && isAdmin();
-    }
-
-    // 11c. «ألعاب الربع المجانية»: games the admin shares (free / homebrew). The file is
-    // a game_rom media doc of his; only the admin writes, approved members read.
-    function isGameRom(mediaId) {
-      return exists(/databases/$(database)/documents/media/$(mediaId)) &&
-        get(/databases/$(database)/documents/media/$(mediaId)).data.kind == 'game_rom';
-    }
-
-    function isValidSharedGame(d) {
-      return d.keys().hasAll(['title', 'system', 'fileName', 'crc', 'size', 'mediaId', 'addedBy', 'createdAt']) &&
-        d.keys().hasOnly(['title', 'system', 'fileName', 'crc', 'size', 'mediaId', 'officialName', 'year', 'addedBy', 'createdAt']) &&
-        isValidString(d.title, 1, 80) &&
-        d.system in ['md', 'sms', 'gg', 'nes', 'snes', 'gb', 'gbc', 'gba'] &&
-        isValidString(d.fileName, 1, 120) &&
-        d.crc is string && d.crc.matches('^[0-9A-F]{8}$') &&
-        d.size is number && d.size > 0 && d.size <= 8388608 &&
-        isValidId(d.mediaId) &&
-        (!('officialName' in d) || isValidString(d.officialName, 1, 200)) &&
-        (!('year' in d) || (d.year is string && d.year.matches('^[0-9]{4}$'))) &&
-        d.addedBy == request.auth.uid &&
-        isGameRom(d.mediaId) &&
-        get(/databases/$(database)/documents/media/$(d.mediaId)).data.ownerUid == request.auth.uid;
-    }
-
-    match /sharedGames/{gameId} {
-      allow get: if isValidId(gameId) && isApprovedMember();
-      allow list: if isApprovedMember() && request.query.limit <= 100;
-      allow create: if isValidId(gameId) && isAdmin() && isValidSharedGame(incoming()) &&
-        incoming().createdAt == request.time;
-      allow update: if false;
-      allow delete: if isValidId(gameId) && isAdmin();
-    }
-
     // 12. Media Assets & Voice Chunks
     match /media/{mediaId} {
-      // Shared games are for approved members only (not guests).
-      allow get: if isValidId(mediaId) && isVerifiedUser() &&
-        (isApprovedMember() || (isActiveGuest() && (resource == null || existing().kind != 'game_rom')));
+      allow get: if isValidId(mediaId) && isVerifiedUser() && (isApprovedMember() || isActiveGuest());
       allow list: if false;
       allow create: if isValidId(mediaId) && isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
         isValidMediaAsset(incoming()) &&
-        (incoming().kind != 'game_rom' || isAdmin()) &&
         incoming().ownerUid == request.auth.uid &&
         incoming().createdAt == request.time;
       allow update: if false;
@@ -1178,9 +1088,9 @@ service cloud.firestore {
 
       match /voiceChunks/{chunkId} {
         allow get: if isValidId(mediaId) && isValidId(chunkId) &&
-          isVerifiedUser() && (isApprovedMember() || (isActiveGuest() && !isGameRom(mediaId)));
+          isVerifiedUser() && (isApprovedMember() || isActiveGuest());
         allow list: if isValidId(mediaId) &&
-          isVerifiedUser() && (isApprovedMember() || (isActiveGuest() && !isGameRom(mediaId))) &&
+          isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
           request.query.limit <= 25;
         allow create: if isValidId(mediaId) && isValidId(chunkId) &&
           isVerifiedUser() && (isApprovedMember() || isActiveGuest()) &&
