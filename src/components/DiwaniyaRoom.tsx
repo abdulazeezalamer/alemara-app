@@ -68,6 +68,7 @@ import { useStories } from '../stories/StoriesProvider';
 import { useMemberMenu } from './MemberActionSheet';
 import { NotificationSettings } from './NotificationSettings';
 import { NameEditSheet, SavedToast } from './NameEditSheet';
+import { useMemberNames } from '../utils/memberNames';
 import { toArabicDigits } from '../utils/memberLocations';
 
 const ROOM_ASPECT_RATIO = 1080 / 2341;
@@ -271,6 +272,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   onSignOut,
   assetsReady = true,
 }) => {
+  const names = useMemberNames();
   const [selectedSeat, setSelectedSeat] = useState<SelectedSeatInfo | null>(null);
   const calls = useCalls();
   const stories = useStories();
@@ -815,13 +817,13 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           </span>
         );
       default:
-        return <span className="truncate text-[#E8DAC6]">{msg.text}</span>;
+        return <span className="truncate text-[#E8DAC6]">{names.liveMentions(msg.text, msg.mentions)}</span>;
     }
   };
 
   const myDisplayName = currentMember?.displayName || currentGuest?.guestName || 'ضيف';
   /** A message's sender as currently named (the admin may have renamed him). */
-  const nameOf = (uid: string, stored: string) => members.find((m) => m.uid === uid)?.displayName || stored;
+  const nameOf = (uid: string, stored: string) => names.getFirstName(uid, stored);
 
   return (
     <div

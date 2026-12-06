@@ -146,6 +146,25 @@ const DIRTY: Record<number, () => Promise<void>> = {
     await t('#12 attack: 2001-char message', assertFails(setDoc(doc(A, 'groupMessages/msg_big'), groupMsg('alice', 'x'.repeat(2001)))));
     await t('#12 control: 2000-char message', assertSucceeds(setDoc(doc(A, 'groupMessages/msg_max'), groupMsg('alice', 'x'.repeat(2000)))));
   },
+  13: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    const C = env.authenticatedContext('carl', tok).firestore();
+    const rename = (displayName: string, fullName?: string) => ({ displayName, ...(fullName ? { fullName } : {}), updatedAt: serverTimestamp() });
+    await t('#13 control: admin renames a member', assertSucceeds(updateDoc(doc(BOSS, 'members/carl'), rename('أبو فهد', 'كارل عبدالله'))));
+    await t('#13 control: admin renames himself', assertSucceeds(updateDoc(doc(BOSS, 'members/boss'), rename('العزيز', 'عبدالعزيز الأمير'))));
+    await t('#13 control: member renames himself', assertSucceeds(updateDoc(doc(C, 'members/carl'), rename('كارل'))));
+    await t('#13 attack: member renames another', assertFails(updateDoc(doc(C, 'members/boss'), rename('هههه'))));
+    await t("#13 attack: member sets another's full name", assertFails(updateDoc(doc(A, 'members/carl'), { fullName: 'x', updatedAt: serverTimestamp() })));
+    await t('#13 attack: guest renames a member', assertFails(updateDoc(doc(G, 'members/carl'), rename('ضيف'))));
+  },
+  14: async () => {
+    const BOSS = env.authenticatedContext('boss', tok).firestore();
+    const C = env.authenticatedContext('carl', tok).firestore();
+    await t('#14 control: 60-char name, 80-char full name', assertSucceeds(updateDoc(doc(BOSS, 'members/carl'), { displayName: 'x'.repeat(60), fullName: 'y'.repeat(80), updatedAt: serverTimestamp() })));
+    await t('#14 attack: admin sets a 61-char name', assertFails(updateDoc(doc(BOSS, 'members/carl'), { displayName: 'x'.repeat(61), updatedAt: serverTimestamp() })));
+    await t('#14 attack: admin sets an empty name', assertFails(updateDoc(doc(BOSS, 'members/carl'), { displayName: '', updatedAt: serverTimestamp() })));
+    await t('#14 attack: member sets an 81-char full name', assertFails(updateDoc(doc(C, 'members/carl'), { fullName: 'y'.repeat(81), updatedAt: serverTimestamp() })));
+  },
 };
 
 console.log('— Dirty Dozen —');

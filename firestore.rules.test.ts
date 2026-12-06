@@ -108,4 +108,20 @@ export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
     expected: 'PERMISSION_DENIED',
     rationale: 'isValidId enforces <= 128 chars and regex; text <= 2000 chars.',
   },
+  {
+    id: 13,
+    name: 'Member Renames Another Member',
+    targetPath: '/members/otherUid',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    rationale: 'Only isAdmin() may change displayName/fullName of another member; a member edits only his own (from حسابي).',
+  },
+  {
+    id: 14,
+    name: 'Oversized Name',
+    targetPath: '/members/memberUid',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    rationale: 'displayName is 1–60 chars and fullName at most 80, even for the admin.',
+  },
 ];

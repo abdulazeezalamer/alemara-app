@@ -13,7 +13,6 @@ import {
 import {
   Check,
   Crown,
-  PencilSimple,
   ShieldCheck,
   Trash,
   UserCheck,
@@ -62,9 +61,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       onClick={() => setEditing(m)}
       aria-label={`عدّل اسم ${m.displayName}`}
       title="عدّل الاسم"
-      className="min-h-[40px] inline-flex items-center gap-1 rounded-xl border border-[#D4AF37]/30 bg-[#1E130C] px-2.5 text-xs font-bold text-[#F3D98B] active:scale-95"
+      className="min-h-[36px] inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#D4AF37]/40 bg-[#2B1D13] px-2.5 text-[12px] font-bold text-[#F3D98B] active:scale-95"
     >
-      <PencilSimple weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+      <span aria-hidden>✏️</span>
       <span>عدّل الاسم</span>
     </button>
   );
@@ -309,13 +308,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         name={m.displayName}
                         sizeClass="h-12 w-12"
                       />
-                      <div>
-                        <p className="text-sm font-bold text-[#F7EFE4] flex items-center gap-1.5">
-                          <span>{m.displayName}</span>
-                          {m.seatRole === 'sadr_admin' && (
-                            <Crown weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37]" />
-                          )}
-                        </p>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-bold text-[#F7EFE4] flex items-center gap-1.5">
+                            <span>{m.displayName}</span>
+                            {m.uid === currentUid && <span className="text-[11px] font-medium text-[#B9A590]">(أنت)</span>}
+                            {m.seatRole === 'sadr_admin' && (
+                              <Crown weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37]" />
+                            )}
+                          </p>
+                          {editButton(m)}
+                        </div>
                         {m.fullName && <p className="text-[11.5px] text-[#E8DAC6]">{m.fullName}</p>}
                         <p className="text-[11px] text-[#B9A590]">
                           {linkedChar
@@ -326,7 +329,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2">
-                    {editButton(m)}
                     {m.uid !== currentUid && (
                       <button
                         type="button"

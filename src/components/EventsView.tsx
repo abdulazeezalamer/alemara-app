@@ -32,6 +32,7 @@ import { pushUrls, sendPush } from '../utils/push';
 import { createSafeId } from '../utils/media';
 import { CharacterAvatar } from './CharacterAvatar';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
+import { useMemberNames } from '../utils/memberNames';
 
 interface EventsViewProps {
   currentUid: string;
@@ -48,6 +49,7 @@ const EventCard: React.FC<{
   currentMember: Member;
   isAdmin: boolean;
 }> = ({ ev, currentUid, currentMember, isAdmin }) => {
+  const names = useMemberNames();
   const [rsvps, setRsvps] = useState<EventRsvp[]>([]);
   const [savingRsvp, setSavingRsvp] = useState(false);
 
@@ -116,7 +118,7 @@ const EventCard: React.FC<{
             {ev.title}
           </h3>
           <p className="mt-1 text-xs text-[#B9A590]">
-            بدعوة من {ev.createdByName}
+            بدعوة من {names.getFirstName(ev.createdByUid, ev.createdByName)}
           </p>
         </div>
         {canManage && (
@@ -187,11 +189,11 @@ const EventCard: React.FC<{
                   <CharacterAvatar
                     uid={r.uid}
                     avatarKey={r.avatarKey}
-                    name={r.memberName}
+                    name={names.getFirstName(r.uid, r.memberName)}
                     sizeClass="h-6 w-6 rounded-lg"
                   />
                   <span className="text-[11px] font-medium text-[#F7EFE4]">
-                    {r.memberName}
+                    {names.getFirstName(r.uid, r.memberName)}
                   </span>
                 </div>
               ))}

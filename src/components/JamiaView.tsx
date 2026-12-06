@@ -29,6 +29,7 @@ import { pushUrls, sendPush } from '../utils/push';
 import { createSafeId } from '../utils/media';
 import { CharacterAvatar } from './CharacterAvatar';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
+import { useMemberNames } from '../utils/memberNames';
 
 interface JamiaViewProps {
   currentUid: string;
@@ -45,6 +46,7 @@ const JamiaCard: React.FC<{
   isAdmin: boolean;
   approvedMembers: Member[];
 }> = ({ col, currentUid, currentMember, isAdmin, approvedMembers }) => {
+  const names = useMemberNames();
   const [contributions, setContributions] = useState<JamiaContribution[]>([]);
   const [myAmount, setMyAmount] = useState<string>('');
   const [saving, setSaving] = useState(false);
@@ -220,10 +222,10 @@ const JamiaCard: React.FC<{
                   <CharacterAvatar
                     uid={c.uid}
                     avatarKey={c.avatarKey}
-                    name={c.memberName}
+                    name={names.getFirstName(c.uid, c.memberName)}
                     sizeClass="h-6 w-6 rounded-lg"
                   />
-                  <span className="truncate text-[#F7EFE4]">{c.memberName}</span>
+                  <span className="truncate text-[#F7EFE4]">{names.getFirstName(c.uid, c.memberName)}</span>
                 </div>
                 <span className="font-bold text-[#D4AF37] tabular-nums whitespace-nowrap">
                   {formatIqd(c.amountIqd)} د.ع

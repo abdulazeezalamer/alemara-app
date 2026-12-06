@@ -1,3 +1,4 @@
+import { useMemberNames } from '../utils/memberNames';
 import React, { useMemo, useState } from 'react';
 import { Crown, PencilSimple, PushPin, X, ChatsCircle } from '@phosphor-icons/react';
 import type { Timestamp } from 'firebase/firestore';
@@ -144,6 +145,7 @@ export const ChatList: React.FC<{
   const [showNew, setShowNew] = useState(false);
 
   const memberByUid = useMemo(() => new Map(members.map((m) => [m.uid, m])), [members]);
+  const names = useMemberNames();
   const approvedPeers = useMemo(
     () =>
       members
@@ -157,7 +159,7 @@ export const ChatList: React.FC<{
 
   const lastGroup = groupMessages[groupMessages.length - 1];
   const groupPreview = lastGroup
-    ? `${lastGroup.senderUid === currentUid ? 'أنت' : memberByUid.get(lastGroup.senderUid)?.displayName || lastGroup.senderName}: ${messagePreview(lastGroup)}`
+    ? `${lastGroup.senderUid === currentUid ? 'أنت' : names.getFirstName(lastGroup.senderUid, lastGroup.senderName)}: ${names.liveMentions(messagePreview(lastGroup), lastGroup.mentions)}`
     : 'سلّم على الربع وافتح السالفة';
 
   const rows = useMemo(
@@ -210,7 +212,7 @@ export const ChatList: React.FC<{
 
         {rows.map(({ t, peer }) => {
           const online = peer.presence === 'online';
-          const preview = `${t.lastSenderUid === currentUid ? 'أنت: ' : ''}${threadPreview(t.lastMessageText)}`;
+          const preview = `${t.lastSenderUid === currentUid ? 'أنت: ' : ''}${names.liveMentions(threadPreview(t.lastMessageText))}`;
           return (
             <Row
               key={t.id}

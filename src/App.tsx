@@ -62,6 +62,7 @@ import {
   usePushPrefs,
 } from './utils/push';
 import { useDiwaniyaPreload } from './utils/preloadAssets';
+import { MemberNamesProvider } from './utils/memberNames';
 import {
   AvatarResolverProvider,
   buildMemberByCharacterId,
@@ -595,6 +596,7 @@ function DiwaniyaAppShell() {
 
   return (
     <AvatarResolverProvider members={members}>
+    <MemberNamesProvider members={members}>
     <LocationSharingProvider
       uid={user.uid}
       enabled={isApproved}
@@ -835,6 +837,7 @@ function DiwaniyaAppShell() {
     </StoriesProvider>
     </CallProvider>
     </LocationSharingProvider>
+    </MemberNamesProvider>
     </AvatarResolverProvider>
   );
 }

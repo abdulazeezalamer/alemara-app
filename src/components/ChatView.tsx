@@ -92,6 +92,7 @@ import {
 import { LocationBubble, isValidLatLng, nativeMapsUrl } from './LocationMessage';
 import type { PickedLocation } from './LocationPickerSheet';
 import { activeMentionQuery, mentionRank, mentionedUids, nameMatches, splitMentions } from '../utils/mentions';
+import { rememberSavedNames, useMemberNames } from '../utils/memberNames';
 
 const LocationPickerSheet = React.lazy(() => import('./LocationPickerSheet'));
 
@@ -1040,7 +1041,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         lng: msg.lng!,
         placeName: msg.placeName,
         senderUid: msg.senderUid,
-        senderName: msg.senderName,
+        senderName: nameOf(msg.senderUid, msg.senderName),
         senderAvatarKey: msg.senderAvatarKey,
         peer: mode === 'private' ? activePeer : null,
       });
@@ -1291,6 +1292,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
     members.forEach((m) => map.set(m.uid, m));
     return map;
   }, [members]);
+  // Names come from the live member docs by uid; a message's saved senderName is only
+  // the fallback for someone who is no longer a member.
+  const names = useMemberNames();
+  const nameOf = (uid: string | null | undefined, saved?: string | null) => names.getFirstName(uid, saved);
+  const messageById = useMemo(() => {
+    const map = new Map<string, ChatMessage>();
+    displayedMessages.forEach((m) => map.set(m.id, m));
+    return map;
+  }, [displayedMessages]);
+  // Old names saved on messages let an "@old name" still point at the renamed member.
+  useEffect(() => {
+    rememberSavedNames(displayedMessages.map((m) => ({ uid: m.senderUid, name: m.senderName })));
+  }, [displayedMessages]);
+  /** Who the reply quotes: the quoted message's sender, else whoever had the saved name. */
+  const replyNameOf = (msg: ChatMessage) => {
+    const uid = messageById.get(msg.replyToId)?.senderUid || names.uidByName(msg.replyToName);
+    return uid === currentUid ? 'أنت' : nameOf(uid, msg.replyToName);
+  };
 
   const approvedMembers = members.filter((m) => m.approvalStatus === 'approved');
   const onlineMembers = approvedMembers
@@ -1502,6 +1521,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         next[msg.id] = {
           threadId: activeThreadId || 'group',
           peerUid: mode === 'private' ? activePeer?.uid : undefined,
+          senderUid: msg.senderUid,
           senderName: msg.senderName,
           preview: getPreviewLabel(msg.type, msg.text, msg.fileName).slice(0, 140),
           createdAtMs: tsToDate(msg.createdAt).getTime(),
@@ -1722,7 +1742,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       kind,
       mediaId: msg.mediaId,
       src,
-      senderName: msg.senderUid === currentUid ? 'أنت' : msg.senderName,
+      senderName: msg.senderUid === currentUid ? 'أنت' : nameOf(msg.senderUid, msg.senderName),
       timeLabel: `${dayLabel(date)} · ${formatTimeArabic(msg.createdAt)}`,
       fileBaseName: `alemara-${msg.id}`,
     });
@@ -1834,17 +1854,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   };
   /** Who a gold "@name" in a message points to (stored mentions, then name match). */
-  const mentionPeopleFor = (msg: ChatMessage): Member[] => {
-    const out: Member[] = [];
-    for (const uid of msg.mentions || []) {
-      const m = memberByUid.get(uid);
-      if (m) out.push(m);
-    }
-    if (msg.text.includes('@')) {
-      for (const m of members) if (m.displayName && !out.includes(m) && msg.text.includes(`@${m.displayName}`)) out.push(m);
-    }
-    return out;
-  };
+  // Each person comes with every name he has had, so "@old name" in an old message still
+  // finds him after a rename; the bubble then shows his current name.
+  const mentionPeopleFor = (msg: ChatMessage) =>
+    names.mentionPeople(msg.mentions).filter((p) => msg.text.includes(`@${p.displayName}`));
   const livePeerOnline = livePeer?.presence === 'online';
   const peerTyping = mode === 'private' && activeTypers.length > 0;
   const groupOnlineFaces = onlineMembers.filter((m) => m.uid !== currentUid);
@@ -1988,9 +2001,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </span>
             <span className="min-w-0">
               <span className="block text-[11.5px] font-extrabold text-[#D4AF37]">
-                رسالة مثبتة · {pin.senderName}
+                رسالة مثبتة · {nameOf(pin.messageSenderUid, pin.senderName)}
               </span>
-              <span className="block truncate text-[13px] text-[#F1E6D4]/85">{pin.preview}</span>
+              <span className="block truncate text-[13px] text-[#F1E6D4]/85">{names.liveMentions(pin.preview)}</span>
             </span>
           </button>
           {(mode === 'private' || isAdmin) && (
@@ -2080,8 +2093,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
               const replyBlock = msg.replyToId && !isDeleted ? (
                 <div className="mb-1.5 rounded-[10px] border-s-[3px] border-[#D4AF37] bg-black/[0.16] px-2.5 py-1.5">
-                  <p className="text-[11.5px] font-extrabold text-[#D4AF37]">{msg.replyToName}</p>
-                  <p className="truncate text-[12.5px] text-[#F1E6D4]/75">{msg.replyToPreview}</p>
+                  <p className="text-[11.5px] font-extrabold text-[#D4AF37]">{replyNameOf(msg)}</p>
+                  <p className="truncate text-[12.5px] text-[#F1E6D4]/75">{names.liveMentions(msg.replyToPreview)}</p>
                 </div>
               ) : null;
 
@@ -2135,7 +2148,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               onPointerDown={(e) => e.stopPropagation()}
                               className="inline font-extrabold text-[#F0CF7C] active:opacity-70"
                             >
-                              {part.text}
+                              {`@${nameOf(who.uid, part.text.slice(1))}`}
                             </button>
                           ) : (
                             <React.Fragment key={i}>{part.text}</React.Fragment>
@@ -2266,12 +2279,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             if (sender) memberMenu.open(sender);
                           }}
                           className="chat-no-callout shrink-0 rounded-full"
-                          aria-label={sender?.displayName || msg.senderName}
+                          aria-label={nameOf(msg.senderUid, msg.senderName)}
                         >
                           <FaceCircle
                             uid={msg.senderUid}
                             avatarKey={senderAvatarKey}
-                            name={sender?.displayName || msg.senderName}
+                            name={nameOf(msg.senderUid, msg.senderName)}
                             size={30}
                             offline={senderOffline}
                             borderClass="border-[#D4AF37]/60"
@@ -2332,7 +2345,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               isMedia ? 'px-2 pt-0.5' : ''
                             }`}
                           >
-                            {sender?.displayName || msg.senderName}
+                            {nameOf(msg.senderUid, msg.senderName)}
                             {msg.isGuest ? (
                               <span className="font-medium text-[#B9A68A]"> · ضيف</span>
                             ) : null}
@@ -2384,7 +2397,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ))}
                   </span>
                   <span className="text-[12px] text-[#B9A68A]">
-                    {activeTypers.map((t) => t.name).join('، ')}{' '}
+                    {activeTypers.map((t) => nameOf(t.uid, t.name)).join('، ')}{' '}
                     {activeTypers.length > 1 ? 'يكتبون' : 'يكتب'}
                   </span>
                 </div>
@@ -2433,7 +2446,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="chat-fade-in mx-2.5 mt-2 flex items-center justify-between gap-2 rounded-[14px] border-s-[3px] border-[#D4AF37] bg-[#2B1D13] px-3 py-1.5">
                 <div className="min-w-0">
                   <p className="text-[11.5px] font-extrabold text-[#D4AF37]">
-                    ترد على {replyTo.senderUid === currentUid ? 'نفسك' : replyTo.senderName}
+                    ترد على {replyTo.senderUid === currentUid ? 'نفسك' : nameOf(replyTo.senderUid, replyTo.senderName)}
                   </p>
                   <p className="truncate text-[12.5px] text-[#B9A68A]">
                     {getPreviewLabel(replyTo.type, replyTo.text, replyTo.fileName)}
@@ -2921,7 +2934,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         className="min-w-0 flex-1 text-right"
                       >
                         <span className="block text-[12px] font-extrabold text-[#D4AF37]">
-                          {entry.senderName}
+                          {nameOf(entry.senderUid, entry.senderName)}
                           <span className="font-medium text-[#B9A68A]">
                             {' · '}
                             {dayLabel(new Date(entry.createdAtMs))}

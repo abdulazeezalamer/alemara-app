@@ -54,6 +54,8 @@ export interface StarredEntry {
   threadId: string;
   /** For private threads: the other member's uid, to reopen the chat. */
   peerUid?: string;
+  /** Shown by the live name; senderName is the fallback (older entries have no uid). */
+  senderUid?: string;
   senderName: string;
   preview: string;
   createdAtMs: number;

@@ -38,6 +38,7 @@ import { StatusPhosphorIcon } from './DiwaniyaIcons';
 import { FaceCircle } from './FaceCircle';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 import { NativeMapsButton } from './LocationMessage';
+import { useMemberNames } from '../utils/memberNames';
 
 /** A location message opened from the chat: a special pin with the sender's face. */
 export interface MapPinRequest {
@@ -515,6 +516,7 @@ const MapView: React.FC<{
   onBackToChat?: () => void;
   onClearPin?: () => void;
 }> = ({ currentUid, members, focusRequest, onStartPrivateChat, pinRequest = null, onBackToChat, onClearPin }) => {
+  const names = useMemberNames();
   const loc = useLocationSharing();
   const [map, setMap] = useState<L.Map | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
@@ -854,9 +856,9 @@ const MapView: React.FC<{
         {pinRequest && (
           <div className="chat-pop-in pointer-events-auto rounded-2xl border border-[#D4AF37]/35 bg-[#1E130C]/95 p-3 shadow-[0_8px_24px_rgba(0,0,0,0.6)] backdrop-blur-md">
             <div className="flex items-center gap-2">
-              <FaceCircle uid={pinRequest.senderUid} avatarKey={pinRequest.senderAvatarKey || ''} name={pinRequest.senderName} size={34} />
+              <FaceCircle uid={pinRequest.senderUid} avatarKey={pinRequest.senderAvatarKey || ''} name={names.getFirstName(pinRequest.senderUid, pinRequest.senderName)} size={34} />
               <div className="min-w-0 flex-1">
-                <p className="truncate text-[13.5px] font-extrabold text-[#F3D98B]">موقع من {pinRequest.senderName}</p>
+                <p className="truncate text-[13.5px] font-extrabold text-[#F3D98B]">موقع من {names.getFirstName(pinRequest.senderUid, pinRequest.senderName)}</p>
                 <p className="truncate text-[12px] font-bold text-[#B9A590]">{pinRequest.placeName || pinName || 'نجيب اسم المنطقة…'}</p>
               </div>
               <button

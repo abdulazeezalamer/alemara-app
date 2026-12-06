@@ -14,6 +14,7 @@ import { FaceCircle } from '../components/FaceCircle';
 import { SheetPortal } from '../components/SheetPortal';
 import type { ActiveCall, CallNetInfo } from './CallProvider';
 import { formatCallDuration } from './CallProvider';
+import { useMemberNames } from '../utils/memberNames';
 
 const FONT: React.CSSProperties = { fontFamily: "'Tajawal', 'Cairo', sans-serif" };
 const BG: React.CSSProperties = {
@@ -82,7 +83,10 @@ export const IncomingCallScreen: React.FC<{
   uid: string;
   onAccept: () => void;
   onDecline: () => void;
-}> = ({ call, uid, onAccept, onDecline }) => (
+}> = ({ call, uid, onAccept, onDecline }) => {
+  // The live name by uid: a rename shows even on a ringing call.
+  const peerName = useMemberNames().getFirstName(call.peerUid, call.peerName);
+  return (
   <SheetPortal>
     <div
       dir="rtl"
@@ -90,8 +94,8 @@ export const IncomingCallScreen: React.FC<{
       className="chat-fade-in fixed inset-0 z-[120] flex flex-col items-center justify-between px-6 pt-[calc(env(safe-area-inset-top)+56px)] pb-[calc(env(safe-area-inset-bottom)+48px)] select-none"
     >
       <div className="flex flex-col items-center text-center">
-        <BreathingFace uid={uid} avatarKey={call.peerAvatarKey} name={call.peerName} />
-        <h2 className="mt-5 font-display text-[28px] font-extrabold text-[#F7EFE4]">{call.peerName}</h2>
+        <BreathingFace uid={uid} avatarKey={call.peerAvatarKey} name={peerName} />
+        <h2 className="mt-5 font-display text-[28px] font-extrabold text-[#F7EFE4]">{peerName}</h2>
         <p className="mt-1.5 flex items-center gap-1.5 text-[16px] font-bold text-[#D4AF37]">
           {call.type === 'video' ? (
             <VideoCamera weight="duotone" className="h-5 w-5" />
@@ -115,7 +119,8 @@ export const IncomingCallScreen: React.FC<{
       </div>
     </div>
   </SheetPortal>
-);
+  );
+};
 
 const useTicker = (on: boolean) => {
   const [now, setNow] = useState(() => Date.now());
@@ -142,6 +147,7 @@ export const InCallScreen: React.FC<{
   onEnd: () => void;
 }> = ({ call, localStream, remoteStream, net, muted, cameraOff, onToggleMute, onToggleCamera, onFlipCamera, onEnd }) => {
   const isVideo = call.type === 'video';
+  const peerName = useMemberNames().getFirstName(call.peerUid, call.peerName);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -254,11 +260,11 @@ export const InCallScreen: React.FC<{
           <BreathingFace
             uid={call.peerUid}
             avatarKey={call.peerAvatarKey}
-            name={call.peerName}
+            name={peerName}
             size={128}
             calm={call.phase === 'active' || call.phase === 'ended'}
           />
-          <h2 className="mt-4 font-display text-[26px] font-extrabold text-[#F7EFE4]">{call.peerName}</h2>
+          <h2 className="mt-4 font-display text-[26px] font-extrabold text-[#F7EFE4]">{peerName}</h2>
           <p className="mt-1 text-[16px] font-bold tabular-nums text-[#D4AF37]">{status}</p>
           {netLine && (
             <p dir="ltr" className="mt-1 font-mono text-[10.5px] text-[#B9A590]/80">
@@ -270,7 +276,7 @@ export const InCallScreen: React.FC<{
         {/* Compact top bar over video */}
         {isVideo && hasRemoteVideo && call.phase === 'active' && (
           <div className="absolute inset-x-0 top-0 bg-gradient-to-b from-black/60 to-transparent px-5 pb-8 pt-[calc(env(safe-area-inset-top)+14px)] text-center">
-            <p className="text-[17px] font-extrabold text-white drop-shadow">{call.peerName}</p>
+            <p className="text-[17px] font-extrabold text-white drop-shadow">{peerName}</p>
             <p className="text-[13px] font-bold tabular-nums text-[#F3D98B]">{status}</p>
           </div>
         )}
