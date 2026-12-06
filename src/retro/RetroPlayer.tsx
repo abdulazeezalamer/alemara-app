@@ -10,7 +10,9 @@ import { loadPadSettings, resetPadSettings, savePadSettings, type Offset, type P
 import { PlayerMenu, type MenuAction } from './PlayerMenu';
 import { RetroCover } from './RetroCover';
 import { loadGameVolume, saveGameVolume, setUiSounds, uiSoundsOn, type GameVolume } from './retroSounds';
-import type { RetroSave } from './romStore';
+import { putSave, type RetroGame, type RetroSave, type SaveSlot } from './romStore';
+import { backupSave } from './saveBackup';
+import { SaveSlots } from './SaveSlots';
 import { SYSTEMS, type SystemId } from './systems';
 import { TouchPad } from './TouchPad';
 import { useGamepad } from './useGamepad';
@@ -26,6 +28,8 @@ export interface LaunchFrom {
 
 export interface PlayRequest {
   gameId: string;
+  /** The shelf record (its CRC names the save backup). */
+  record: RetroGame;
   system: SystemId;
   fileName: string;
   title: string;
@@ -128,13 +132,15 @@ function useWindowSize() {
 const canVibrate = typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
 
 /** Full-screen game: play.html in an iframe, the pad and menu drawn by the app. */
-export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = ({ game, onExit }) => {
+export const RetroPlayer: React.FC<{ game: PlayRequest; uid?: string; onExit: () => void }> = ({ game, uid, onExit }) => {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const bridgeRef = useRef<EmulatorBridge | null>(null);
   const [status, setStatus] = useState<'loading' | 'playing' | 'error'>('loading');
   const [progress, setProgress] = useState('');
   const [intro, setIntro] = useState(!!game.launch);
-  const [menu, setMenu] = useState<'closed' | 'main' | 'pad'>('closed');
+  const [menu, setMenu] = useState<'closed' | 'main' | 'pad' | 'save' | 'load'>('closed');
+  const [saving, setSaving] = useState(false);
+  const [savesVersion, setSavesVersion] = useState(0);
   const [paused, setPaused] = useState(false);
   const [ff, setFf] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -322,9 +328,52 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
     bridgeRef.current?.volume(v.volume, v.muted);
   }, []);
 
-  const exit = useCallback(() => {
+  /* ---------- saves ---------- */
+  const busySaving = useRef(false);
+  const saveTo = useCallback(
+    async (slot: SaveSlot): Promise<boolean> => {
+      const b = bridgeRef.current;
+      if (!b?.started || busySaving.current) return false;
+      busySaving.current = true;
+      try {
+        const r = await b.save();
+        if (!r) return false;
+        const row = await putSave({
+          gameId: game.gameId,
+          slot,
+          state: new Blob([r.state]),
+          shot: r.shot ? new Blob([r.shot], { type: 'image/jpeg' }) : null,
+          sram: r.sram ? new Blob([r.sram]) : null,
+          at: Date.now(),
+        });
+        setSavesVersion((v) => v + 1);
+        void backupSave(uid, game.record, row);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        busySaving.current = false;
+      }
+    },
+    [game.gameId, game.record, uid]
+  );
+
+  // Going to the background: an automatic save first (iPhones may close the app).
+  useEffect(() => {
+    const on = () => {
+      if (document.visibilityState === 'hidden') void saveTo('auto');
+    };
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  }, [saveTo]);
+
+  // Leaving: save where he is («كمّل من حيث وقفت»), then close.
+  const exit = useCallback(async () => {
+    if (saving) return;
+    setSaving(true);
+    if (bridgeRef.current?.started) await saveTo('auto');
     onExit();
-  }, [onExit]);
+  }, [onExit, saveTo, saving]);
 
   const onMenu = (a: MenuAction) => {
     const b = bridgeRef.current;
@@ -351,8 +400,14 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
       case 'pad':
         setMenu('pad');
         break;
+      case 'save':
+        setMenu('save');
+        break;
+      case 'load':
+        setMenu('load');
+        break;
       case 'exit':
-        exit();
+        void exit();
         break;
       default:
         break;
@@ -489,7 +544,33 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
         )}
 
         {menu !== 'closed' && (
-          <PlayerMenu title={game.title} ff={ff} canSave={false} onAction={onMenu}>
+          <PlayerMenu title={game.title} ff={ff} canSave={status === 'playing'} onAction={onMenu}>
+            {(menu === 'save' || menu === 'load') && (
+              <SaveSlots
+                gameId={game.gameId}
+                mode={menu}
+                version={savesVersion}
+                onBack={() => setMenu('main')}
+                onPick={async (slot, existing) => {
+                  if (menu === 'save') {
+                    const ok = await saveTo(slot);
+                    say(ok ? `انحفظت بخانة ${slot} ✅` : 'ما انحفظت 😕');
+                    if (ok) {
+                      setMenu('closed');
+                      unlock();
+                    }
+                  } else if (existing) {
+                    const ok = await bridgeRef.current?.load(await existing.state.arrayBuffer());
+                    say(ok ? 'رجعت للحفظ ✅' : 'ما قدرت أرجّعه 😕');
+                    if (ok) {
+                      setPaused(false);
+                      setMenu('closed');
+                      unlock();
+                    }
+                  }
+                }}
+              />
+            )}
             {menu === 'pad' && (
               <div className="mt-4 border-t border-[#D4AF37]/20 pt-3">
                 <PadSettingsSheet
@@ -550,6 +631,12 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; onExit: () => void }> = 
               </div>
             )}
           </PlayerMenu>
+        )}
+
+        {saving && (
+          <div dir="rtl" className="absolute inset-0 z-[8] flex items-center justify-center bg-black/70 text-sm font-bold text-white">
+            يحفظ وين وقفت...
+          </div>
         )}
 
         {toast && (

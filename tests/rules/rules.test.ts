@@ -616,6 +616,22 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('shared game: admin deletes', assertSucceeds(deleteDoc(doc(BOSS, 'sharedGames/sg1'))));
 }
 
+// game save backups (users/{uid}/gameSaves)
+{
+  const gs = (extra: Record<string, unknown> = {}) => ({ key: '0A1B2C3D', system: 'snes', title: 'لعبة', slot: '1', state: 'H4sI', at: serverTimestamp(), ...extra });
+  await t('game save: own', assertSucceeds(setDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_1'), gs())));
+  await t('game save: with sram', assertSucceeds(setDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_auto'), gs({ slot: 'auto', sram: 'H4sI' }))));
+  await t('game save: read own', assertSucceeds(getDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_1'))));
+  await t('game save: list own', assertSucceeds(getDocs(query(collection(A, 'users/alice/gameSaves'), where('key', '==', '0A1B2C3D'), limit(4)))));
+  await t("game save: bob reads alice's denied", assertFails(getDoc(doc(B, 'users/alice/gameSaves/0A1B2C3D_1'))));
+  await t("game save: bob lists alice's denied", assertFails(getDocs(query(collection(B, 'users/alice/gameSaves'), limit(4)))));
+  await t("game save: bob writes alice's denied", assertFails(setDoc(doc(B, 'users/alice/gameSaves/0A1B2C3D_2'), gs({ slot: '2' }))));
+  await t('game save: too big denied', assertFails(setDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_2'), gs({ slot: '2', state: 'x'.repeat(700001) }))));
+  await t('game save: id must match denied', assertFails(setDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_3'), gs({ slot: '2' }))));
+  await t('game save: slot 4 denied', assertFails(setDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_4'), gs({ slot: '4' }))));
+  await t('game save: delete own', assertSucceeds(deleteDoc(doc(A, 'users/alice/gameSaves/0A1B2C3D_1'))));
+}
+
 console.log(`\n${n - bad}/${n} passed`);
 await env.cleanup();
 process.exit(bad ? 1 : 0);

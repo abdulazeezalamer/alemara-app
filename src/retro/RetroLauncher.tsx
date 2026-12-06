@@ -4,7 +4,8 @@ import { GameDetails, type DetailsGame } from './GameDetails';
 import { RetroCover } from './RetroCover';
 import { RetroPlayer, type LaunchFrom, type PlayRequest } from './RetroPlayer';
 import { setUiSounds, soundFlip, soundOpen, uiSoundsOn } from './retroSounds';
-import { getGame, getRom, putGame, updateGame, type RetroGame, type RetroSave } from './romStore';
+import { getGame, getRom, listSaves, putGame, updateGame, type RetroGame, type RetroSave } from './romStore';
+import { backupOn, listBackups, restoreBackups, setBackupOn, type BackupEntry } from './saveBackup';
 import { fetchSharedRom, sharedLocalId, useSharedGames, type SharedGame } from './sharedGames';
 import { ShelfRow, SystemBadge } from './Shelf';
 import { isBrokenIOS, SYSTEM_ORDER, SYSTEMS } from './systems';
@@ -101,13 +102,65 @@ const ContinueCard: React.FC<{ game: RetroGame; save?: RetroSave; onPlay: (el: H
   );
 };
 
+/**
+ * «نسخة احتياطية للحفظ» (optional): small saves also go to his account, and on a new
+ * phone they can be brought back for the same game.
+ */
+const BackupBox: React.FC<{ uid?: string; game: RetroGame }> = ({ uid, game }) => {
+  const [on, setOn] = useState(backupOn);
+  const [found, setFound] = useState<BackupEntry[] | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => {
+    setFound(null);
+    setMsg(null);
+    if (!on || !uid) return;
+    let alive = true;
+    listBackups(uid, game).then((list) => alive && setFound(list));
+    return () => {
+      alive = false;
+    };
+  }, [on, uid, game.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="mt-5 space-y-2 rounded-2xl bg-[#1E130C] p-3 text-right">
+      <label className="flex items-center justify-between gap-3 text-xs font-bold text-[#E8DAC6]">
+        <span>
+          نسخة احتياطية للحفظ
+          <span className="block text-[10px] font-normal text-[#8E7963]">الحفظات الصغيرة تنحفظ بحسابك عشان لو غيّرت جوالك.</span>
+        </span>
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => {
+            setBackupOn(e.target.checked);
+            setOn(e.target.checked);
+          }}
+          className="h-5 w-5 shrink-0 accent-[#D4AF37]"
+        />
+      </label>
+      {on && found && found.length > 0 && (
+        <button
+          type="button"
+          onClick={async () => {
+            const n = await restoreBackups(game, found, await listSaves(game.id));
+            setMsg(n ? `رجّعت ${n} حفظ ✅` : 'حفظاتك اللي على الجوال أحدث.');
+          }}
+          className="w-full rounded-xl bg-[#2B1D13] py-2.5 text-xs font-bold text-[#F3D98B]"
+        >
+          رجّع حفظاتك من النسخة الاحتياطية ({found.length})
+        </button>
+      )}
+      {msg && <p className="text-[11px] text-[#B9A590]">{msg}</p>}
+    </div>
+  );
+};
+
 /** «الألعاب الفردية»: the console launcher (loaded only when opened). */
 const RetroLauncher: React.FC<{
   currentUid?: string;
   isAdmin?: boolean;
   canPlay?: boolean;
   onBack: () => void;
-}> = ({ canPlay = false, onBack }) => {
+}> = ({ currentUid, canPlay = false, onBack }) => {
   const { games, saves, loaded } = useShelf();
   const shared = useSharedGames(canPlay);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -199,6 +252,7 @@ const RetroLauncher: React.FC<{
       soundOpen();
       setPlaying({
         gameId: record.id,
+        record,
         system: record.system,
         fileName: record.fileName,
         title: record.title,
@@ -374,13 +428,14 @@ const RetroLauncher: React.FC<{
           game={openGame}
           hasSave={saves.has(openGame.id)}
           onPlay={(resume, from) => void play(openGame, resume, from)}
+          extra={canPlay ? <BackupBox uid={currentUid} game={openGame} /> : null}
           onClose={() => {
             setOpenId(null);
             setOpenSharedId(null);
           }}
         />
       )}
-      {playing && <RetroPlayer game={playing} onExit={() => setPlaying(null)} />}
+      {playing && <RetroPlayer game={playing} uid={canPlay ? currentUid : undefined} onExit={() => setPlaying(null)} />}
     </div>
   );
 };

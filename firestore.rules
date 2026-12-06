@@ -665,6 +665,28 @@ service cloud.firestore {
         (existing().createdBy == request.auth.uid || existing().ownerUid == request.auth.uid || isAdmin());
     }
     // Each member's recent stickers, favourites and tab order (only his own).
+    // «الألعاب الفردية»: an optional copy of a member's small game saves (< 512 KB packed),
+    // so they come back on a new phone. Only he reads or writes his own.
+    function isValidGameSave(d) {
+      return d.keys().hasAll(['key', 'system', 'title', 'slot', 'state', 'at']) &&
+        d.keys().hasOnly(['key', 'system', 'title', 'slot', 'state', 'sram', 'at']) &&
+        isValidId(d.key) &&
+        d.system in ['md', 'sms', 'gg', 'nes', 'snes', 'gb', 'gbc', 'gba'] &&
+        isValidString(d.title, 1, 80) &&
+        d.slot in ['auto', '1', '2', '3'] &&
+        isValidString(d.state, 1, 700000) &&
+        (!('sram' in d) || isValidString(d.sram, 1, 180000)) &&
+        d.at == request.time;
+    }
+
+    match /users/{uid}/gameSaves/{saveId} {
+      allow get: if isValidId(uid) && isValidId(saveId) && isApprovedMember() && request.auth.uid == uid;
+      allow list: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid && request.query.limit <= 20;
+      allow create, update: if isValidId(uid) && isValidId(saveId) && isApprovedMember() && request.auth.uid == uid &&
+        isValidGameSave(incoming()) && saveId == incoming().key + '_' + incoming().slot;
+      allow delete: if isValidId(uid) && isValidId(saveId) && isVerifiedUser() && request.auth.uid == uid;
+    }
+
     match /users/{uid}/prefs/{prefId} {
       allow get: if isValidId(uid) && isApprovedMember() && request.auth.uid == uid && prefId == 'stickers';
       allow list: if false;
