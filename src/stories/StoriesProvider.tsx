@@ -65,8 +65,10 @@ interface StoriesContextValue {
   groups: StoryGroup[];
   myGroup: StoryGroup | null;
   hasStory: (uid: string) => boolean;
-  openViewer: (uid: string) => void;
+  openViewer: (uid: string, storyId?: string) => void;
   openComposer: () => void;
+  /** Every active story (members + me), newest first — for the Diwaniya TV. */
+  latest: Story[];
 }
 
 const StoriesContext = createContext<StoriesContextValue>({
@@ -76,6 +78,7 @@ const StoriesContext = createContext<StoriesContextValue>({
   hasStory: () => false,
   openViewer: () => {},
   openComposer: () => {},
+  latest: [],
 });
 
 export const useStories = () => useContext(StoriesContext);
@@ -103,7 +106,7 @@ export const StoriesProvider: React.FC<{
   const [stories, setStories] = useState<Story[]>([]);
   const [seen, setSeen] = useState<Set<string>>(() => readSeen(currentUid));
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [viewer, setViewer] = useState<{ order: string[]; startUid: string } | null>(null);
+  const [viewer, setViewer] = useState<{ order: string[]; startUid: string; startStoryId?: string } | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
 
   useEffect(() => setSeen(readSeen(currentUid)), [currentUid]);
@@ -230,13 +233,17 @@ export const StoriesProvider: React.FC<{
   );
 
   const openViewer = useCallback(
-    (uid: string) => {
+    (uid: string, storyId?: string) => {
       const order = [...(myGroup && uid === currentUid ? [myGroup] : []), ...groups].map((g) => g.uid);
       if (!order.includes(uid)) {
         if (uid === currentUid && myGroup) order.unshift(uid);
         else return;
       }
-      setViewer({ order: uid === currentUid ? [uid] : order.filter((u) => u !== currentUid), startUid: uid });
+      setViewer({
+        order: uid === currentUid ? [uid] : order.filter((u) => u !== currentUid),
+        startUid: uid,
+        startStoryId: storyId,
+      });
     },
     [groups, myGroup, currentUid]
   );
@@ -290,6 +297,9 @@ export const StoriesProvider: React.FC<{
       hasStory: (uid) => (uid === currentUid ? Boolean(myGroup) : groups.some((g) => g.uid === uid)),
       openViewer,
       openComposer: () => setComposerOpen(true),
+      latest: [...(myGroup ? [myGroup] : []), ...groups]
+        .flatMap((g) => g.stories)
+        .sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt)),
     }),
     [enabled, groups, myGroup, currentUid, openViewer]
   );
@@ -307,6 +317,7 @@ export const StoriesProvider: React.FC<{
           groups={allGroups}
           order={viewer.order}
           startUid={viewer.startUid}
+          startStoryId={viewer.startStoryId}
           seen={seen}
           onSeen={markSeen}
           onDelete={deleteStory}

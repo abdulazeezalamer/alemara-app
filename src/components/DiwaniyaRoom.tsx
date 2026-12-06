@@ -47,6 +47,8 @@ import {
   STATUS_OPTIONS,
   getStatusMeta,
 } from '../types/diwaniya';
+import { DiwaniyaClock } from './DiwaniyaClock';
+import { DiwaniyaTV } from './DiwaniyaTV';
 import { formatRelativeArabic, formatTimeArabic, isTodayIso } from '../utils/arabicTime';
 import { markManualStatus, useAreaName, useLocationSharing } from '../utils/LocationSharing';
 import { gatheringLabel } from '../utils/memberLocations';
@@ -838,6 +840,10 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           referrerPolicy="no-referrer"
           className="block h-full w-full object-cover pointer-events-none"
         />
+
+        {/* Live wall clock (Baghdad time) and the TV, above the background, under everyone */}
+        <DiwaniyaClock />
+        <DiwaniyaTV members={members} visible={assetsReady} />
 
         {/* 9 Family Member Characters in exact back-to-front order */}
         {DIWANIYA_CHARACTERS.map((char) => {

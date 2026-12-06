@@ -24,7 +24,7 @@ export const storyPreviewLabel = (s: Story) =>
 /** Text size that fits the length of a text story. */
 export const textStorySize = (len: number) => (len < 40 ? 34 : len < 90 ? 28 : len < 180 ? 22 : 18);
 
-const useStoryMedia = (story: Story | null) => {
+export const useStoryMedia = (story: Story | null) => {
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -59,12 +59,14 @@ export const StoryViewer: React.FC<{
   groups: StoryGroup[];
   order: string[];
   startUid: string;
+  /** Open on this story (e.g. the one on the Diwaniya TV) instead of the first unseen. */
+  startStoryId?: string | null;
   seen: Set<string>;
   onSeen: (s: Story) => void;
   onDelete: (s: Story) => Promise<void>;
   onClose: () => void;
   toast: (t: string) => void;
-}> = ({ currentUid, currentName, memberByUid, groups, order, startUid, seen, onSeen, onDelete, onClose, toast }) => {
+}> = ({ currentUid, currentName, memberByUid, groups, order, startUid, startStoryId = null, seen, onSeen, onDelete, onClose, toast }) => {
   const groupByUid = useMemo(() => new Map(groups.map((g) => [g.uid, g])), [groups]);
   const liveOrder = useMemo(() => order.filter((u) => groupByUid.has(u)), [order, groupByUid]);
 
@@ -75,7 +77,11 @@ export const StoryViewer: React.FC<{
     const i = g.stories.findIndex((s) => !seen.has(s.id));
     return i < 0 || g.uid === currentUid ? 0 : i;
   };
-  const [index, setIndex] = useState(() => firstUnseen(groupByUid.get(startUid)));
+  const [index, setIndex] = useState(() => {
+    const g = groupByUid.get(startUid);
+    const at = startStoryId && g ? g.stories.findIndex((s) => s.id === startStoryId) : -1;
+    return at >= 0 ? at : firstUnseen(g);
+  });
   const story = group ? group.stories[Math.min(index, group.stories.length - 1)] : null;
   const isOwner = story?.uid === currentUid;
 

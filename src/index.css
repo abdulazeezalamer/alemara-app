@@ -322,3 +322,33 @@ select {
 }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { scrollbar-width: none; }
+
+/* ---------- Diwaniya TV ---------- */
+@keyframes tv-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.tv-fade-in {
+  animation: tv-fade-in 0.9s ease both;
+}
+@keyframes tv-live-blink {
+  0%, 55% { opacity: 1; }
+  70%, 100% { opacity: 0.15; }
+}
+.tv-live-dot {
+  animation: tv-live-blink 1.2s ease-in-out infinite;
+  box-shadow: 0 0 3px rgba(229, 72, 77, 0.9);
+}
+@keyframes tv-noise-drift {
+  0% { transform: translate(0, 0); }
+  25% { transform: translate(-6%, 4%); }
+  50% { transform: translate(5%, -3%); }
+  75% { transform: translate(-3%, -6%); }
+  100% { transform: translate(0, 0); }
+}
+.tv-noise {
+  animation: tv-noise-drift 9s steps(18) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tv-noise, .tv-live-dot { animation: none; }
+}
