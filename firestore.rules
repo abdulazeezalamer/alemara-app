@@ -436,6 +436,9 @@ service cloud.firestore {
         // A radio clip (≤ 10 MB) may take 24 chunks; everything else keeps 20.
         (!('chunkCount' in data) || (data.chunkCount is number && data.chunkCount >= 1 &&
           data.chunkCount <= (data.kind == 'radio_audio' ? 24 : 20))) &&
+        // A sticker is a WebP of at most 500 KB: chunked, 2 chunks at most.
+        (data.kind != 'sticker' ||
+          (data.mimeType == 'image/webp' && data.dataUrl == 'chunked' && 'chunkCount' in data && data.chunkCount <= 2)) &&
         data.createdAt is timestamp;
     }
 

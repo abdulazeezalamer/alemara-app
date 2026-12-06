@@ -561,6 +561,9 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
     await b.commit();
   })()));
   await t('sticker media kind', assertSucceeds(setDoc(doc(A, 'media/stmA'), { ownerUid: 'alice', kind: 'sticker', mimeType: 'image/webp', dataUrl: 'chunked', chunkCount: 2, createdAt: serverTimestamp() })));
+  await t('sticker media: 3 chunks denied', assertFails(setDoc(doc(A, 'media/stmB'), { ownerUid: 'alice', kind: 'sticker', mimeType: 'image/webp', dataUrl: 'chunked', chunkCount: 3, createdAt: serverTimestamp() })));
+  await t('sticker media: not webp denied', assertFails(setDoc(doc(A, 'media/stmC'), { ownerUid: 'alice', kind: 'sticker', mimeType: 'image/png', dataUrl: 'chunked', chunkCount: 1, createdAt: serverTimestamp() })));
+  await t('sticker source: a clip of 19 chunks', assertSucceeds(setDoc(doc(A, 'media/stmD'), { ownerUid: 'alice', kind: 'sticker_src', mimeType: 'video/mp4', dataUrl: 'chunked', chunkCount: 19, createdAt: serverTimestamp() })));
   // prefs
   await t('prefs: own', assertSucceeds(setDoc(doc(A, 'users/alice/prefs/stickers'), { recent: ['sticker:coffee'], favorites: [], tabOrder: ['recent', 'fav'], updatedAt: serverTimestamp() })));
   await t('prefs: read own', assertSucceeds(getDoc(doc(A, 'users/alice/prefs/stickers'))));
