@@ -773,7 +773,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const updateTyping = (isTyping: boolean) => {
     if (!activeThreadId) return;
     const now = Date.now();
-    if (isTyping && now - lastTypingSentRef.current < 1300) return;
+    // Every write here is read by everyone in the chat: at most one every 4 s.
+    if (isTyping && now - lastTypingSentRef.current < 4000) return;
     lastTypingSentRef.current = now;
     setDoc(doc(db, 'typingIndicators', currentUid), {
       uid: currentUid,
@@ -795,7 +796,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (val.trim().length > 0) {
       updateTyping(true);
       if (typingClearTimerRef.current) window.clearTimeout(typingClearTimerRef.current);
-      typingClearTimerRef.current = window.setTimeout(() => updateTyping(false), 3200);
+      typingClearTimerRef.current = window.setTimeout(() => updateTyping(false), 6000);
     } else {
       updateTyping(false);
     }

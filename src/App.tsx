@@ -217,7 +217,10 @@ function DiwaniyaAppShell() {
 
     const unsubMember = onSnapshot(
       doc(db, 'members', user.uid),
+      { includeMetadataChanges: false },
       (snap) => {
+        // With the on-phone cache, "not in the cache" isn't "not a member": wait for the server.
+        if (!snap.exists() && snap.metadata.fromCache) return;
         setCurrentMember(snap.exists() ? (snap.data() as Member) : null);
         setMemberError(null);
         gotMember = true;
@@ -328,7 +331,11 @@ function DiwaniyaAppShell() {
     if (!user || (!isApproved && !isActiveGuest)) return;
 
     const targetPath = isApproved ? `members/${user.uid}` : `guestSessions/${user.uid}`;
+    // Each write is read by every member's phone: skip repeats (pagehide + hidden both fire).
+    let lastPresence: 'online' | 'offline' | null = null;
     const setPresence = (presence: 'online' | 'offline', extraStatus?: string) => {
+      if (presence === lastPresence && !extraStatus) return;
+      lastPresence = presence;
       const payload: Record<string, unknown> = {
         presence,
         lastSeen: serverTimestamp(),

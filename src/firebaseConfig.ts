@@ -5,7 +5,13 @@ import {
   GoogleAuthProvider,
   setPersistence,
 } from 'firebase/auth';
-import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import defaultFirebaseConfig from '../firebase-applet-config.json';
 
 /**
@@ -31,13 +37,21 @@ export const ADMIN_BOOTSTRAP_PHONE = '+9647710777768';
 const app = initializeApp(FIREBASE_CONFIG);
 export const firebaseApp = app;
 
+// Documents are kept on the phone (IndexedDB): reopening the app within 30 minutes only reads
+// what changed, instead of every listener's whole result again (the free read quota).
+function firestoreSettings() {
+  const base = { experimentalForceLongPolling: true };
+  try {
+    if (typeof indexedDB === 'undefined') return base;
+    return { ...base, localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) };
+  } catch {
+    return base;
+  }
+}
+
 export const db = FIREBASE_CONFIG.firestoreDatabaseId
-  ? initializeFirestore(
-      app,
-      { experimentalForceLongPolling: true },
-      FIREBASE_CONFIG.firestoreDatabaseId
-    )
-  : initializeFirestore(app, { experimentalForceLongPolling: true });
+  ? initializeFirestore(app, firestoreSettings(), FIREBASE_CONFIG.firestoreDatabaseId)
+  : initializeFirestore(app, firestoreSettings());
 
 export const auth = getAuth(app);
 auth.languageCode = 'ar';
