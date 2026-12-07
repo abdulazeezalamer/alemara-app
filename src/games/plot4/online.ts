@@ -14,7 +14,7 @@ import {
 import { db } from '../../firebaseConfig';
 import { createSafeId } from '../../utils/media';
 import { sendPush } from '../../utils/push';
-import { boxFor, decode, drop, encode, isFull, nearestOpen, other, winnerAfter, type Side } from './engine';
+import { boxFor, decode, drop, encode, isFull, nearestOpen, other, turnFor, winnerAfter, type Side } from './engine';
 
 /**
  * plot4Games/{id}: one match between two members.
@@ -30,7 +30,7 @@ export interface Plot4Game {
   turn: Side;
   seed: number;
   winner: '' | Side | 'draw';
-  reason: '' | 'four' | 'timeout' | 'left';
+  reason: '' | 'four' | 'timeout' | 'left' | 'abandoned';
   lastCol: number;
   turnAt: Timestamp | null;
   createdAt: Timestamp | null;
@@ -38,8 +38,10 @@ export interface Plot4Game {
 }
 
 export const TURN_SECONDS = 6;
-/** The other player may claim the win if the one whose turn it is has been gone this long. */
-export const ABANDON_SECONDS = 45;
+/** The one whose turn it is has been gone this long: the other one (still there) takes the win. */
+export const ABANDON_SECONDS = 30;
+/** Nobody moved for this long (both left): the match ends with a point each. */
+export const STALE_SECONDS = 180;
 
 export const sideOf = (g: Plot4Game, uid: string): Side | null =>
   g.players[0] === uid ? 'r' : g.players[1] === uid ? 'y' : null;
@@ -109,7 +111,8 @@ export async function answer(g: Plot4Game, accept: boolean) {
 
 /** Plays a column for `uid` if it's his turn (the transaction makes sure only one move lands). */
 export async function play(gameId: string, uid: string, col: number): Promise<boolean> {
-  return runTransaction(db, async (tx) => {
+  let ended: { players: [string, string]; winnerUid: string | null } | null = null;
+  const ok = await runTransaction(db, async (tx) => {
     const ref = doc(db, 'plot4Games', gameId);
     const snap = await tx.get(ref);
     if (!snap.exists()) return false;
@@ -117,8 +120,7 @@ export async function play(gameId: string, uid: string, col: number): Promise<bo
     const side = sideOf(g, uid);
     if (g.status !== 'playing' || !side || g.turn !== side) return false;
     const board = decode(g.cols);
-    const kind = boxFor(g.seed, g.moves);
-    const res = drop(board, col, side, kind);
+    const res = drop(board, col, side, boxFor(g.seed, g.moves), turnFor(g.seed, g.moves));
     if (!res) return false;
     const w = winnerAfter(res.board, side);
     const done = Boolean(w) || isFull(res.board);
@@ -133,8 +135,77 @@ export async function play(gameId: string, uid: string, col: number): Promise<bo
       turnAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    ended = done ? { players: g.players, winnerUid: w ? g.players[w.side === 'r' ? 0 : 1] : null } : null;
     return true;
   });
+  if (ok && ended) void bumpPair(ended);
+  return ok;
+}
+
+/* ---------------- The score between two members ---------------- */
+
+export interface Plot4Pair {
+  players: [string, string];
+  wins: Record<string, number>;
+  draws: number;
+}
+
+export const pairId = (a: string, b: string) => (a < b ? `${a}_${b}` : `${b}_${a}`);
+
+/** Adds one finished match to the score between the two (by the phone that ended it). */
+async function bumpPair(e: { players: [string, string]; winnerUid: string | null }) {
+  const [a, b] = [...e.players].sort();
+  const ref = doc(db, 'plot4Pairs', pairId(a, b));
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      const d = snap.exists() ? snap.data() : {};
+      tx.set(ref, {
+        players: [a, b],
+        aWins: (Number(d.aWins) || 0) + (e.winnerUid === a ? 1 : 0),
+        bWins: (Number(d.bWins) || 0) + (e.winnerUid === b ? 1 : 0),
+        draws: (Number(d.draws) || 0) + (e.winnerUid ? 0 : 1),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch {
+    /* the match still counts on «لوحة الأبطال» */
+  }
+}
+
+/** Ends a match (one left, or both) and adds it to the score between the two, once. */
+async function finish(gameId: string, uid: string, decide: (g: Plot4Game, side: Side) => { winner: Side | 'draw'; reason: Plot4Game['reason'] } | null) {
+  let ended: { players: [string, string]; winnerUid: string | null } | null = null;
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'plot4Games', gameId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const g = toGame(snap.id, snap.data());
+      const side = sideOf(g, uid);
+      if (!side || g.status !== 'playing') return;
+      const out = decide(g, side);
+      if (!out) return;
+      tx.update(ref, { status: 'done', winner: out.winner, reason: out.reason, updatedAt: serverTimestamp() });
+      ended = { players: g.players, winnerUid: out.winner === 'draw' ? null : g.players[out.winner === 'r' ? 0 : 1] };
+    });
+    if (ended) void bumpPair(ended);
+  } catch {
+    /* offline: try again next time */
+  }
+}
+
+export function watchPair(a: string, b: string, cb: (p: Plot4Pair | null) => void) {
+  const [x, y] = [a, b].sort();
+  return onSnapshot(
+    doc(db, 'plot4Pairs', pairId(x, y)),
+    (s) => {
+      if (!s.exists()) return cb({ players: [x, y], wins: { [x]: 0, [y]: 0 }, draws: 0 });
+      const d = s.data();
+      cb({ players: [x, y], wins: { [x]: Number(d.aWins) || 0, [y]: Number(d.bWins) || 0 }, draws: Number(d.draws) || 0 });
+    },
+    () => cb(null)
+  );
 }
 
 /** When the turn's time runs out: the box drops where it hangs on the rail (or the nearest open column). */
@@ -144,26 +215,36 @@ export async function autoPlay(g: Plot4Game, uid: string, aim: number) {
   return play(g.id, uid, c);
 }
 
-/** The other player left: the one waiting takes the win. */
+/** The other player left (his turn, gone too long): the one waiting takes the win. */
 export async function claimAbandoned(g: Plot4Game, uid: string) {
-  const side = sideOf(g, uid);
-  if (!side || g.turn === side || g.status !== 'playing') return;
-  await updateDoc(doc(db, 'plot4Games', g.id), {
-    status: 'done',
-    winner: side,
-    reason: 'left',
-    updatedAt: serverTimestamp(),
+  await finish(g.id, uid, (fresh, side) => {
+    if (fresh.turn === side) return null;
+    const at = fresh.turnAt?.toMillis() ?? 0;
+    if (Date.now() - at < ABANDON_SECONDS * 1000) return null;
+    return { winner: side, reason: 'left' };
   });
 }
 
+/** I leave the match: it counts as a loss for me. */
 export async function resign(g: Plot4Game, uid: string) {
-  const side = sideOf(g, uid);
-  if (!side || g.status === 'done') return;
-  await updateDoc(doc(db, 'plot4Games', g.id), {
-    status: 'done',
-    winner: other(side),
-    reason: 'left',
-    updatedAt: serverTimestamp(),
+  if (g.status === 'invite') {
+    const side = sideOf(g, uid);
+    if (!side) return;
+    await updateDoc(doc(db, 'plot4Games', g.id), { status: 'declined', updatedAt: serverTimestamp() });
+    return;
+  }
+  await finish(g.id, uid, (_fresh, side) => ({ winner: other(side), reason: 'left' }));
+}
+
+/** Nobody has moved for a long time (both left): it ends with a point each. */
+export async function closeIfStale(g: Plot4Game, uid: string) {
+  if (g.status !== 'playing') return;
+  const at = g.turnAt?.toMillis() ?? 0;
+  if (!at || Date.now() - at < STALE_SECONDS * 1000) return;
+  await finish(g.id, uid, (fresh) => {
+    const t = fresh.turnAt?.toMillis() ?? 0;
+    if (!t || Date.now() - t < STALE_SECONDS * 1000) return null;
+    return { winner: 'draw', reason: 'abandoned' };
   });
 }
 

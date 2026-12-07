@@ -1141,7 +1141,7 @@ service cloud.firestore {
         d.turn in ['r', 'y'] &&
         d.seed is int &&
         d.winner in ['', 'r', 'y', 'draw'] &&
-        d.reason in ['', 'four', 'timeout', 'left'] &&
+        d.reason in ['', 'four', 'timeout', 'left', 'abandoned'] &&
         d.lastCol is int && d.lastCol >= -1 && d.lastCol <= 6 &&
         d.updatedAt == request.time;
     }
@@ -1164,6 +1164,31 @@ service cloud.firestore {
         (existing().status != 'invite' || incoming().status == 'invite' ||
           request.auth.uid == existing().players[1] || incoming().status == 'done');
       allow delete: if isValidId(gameId) && (isAdmin() || (isApprovedMember() && request.auth.uid in existing().players));
+    }
+
+    // Plot4 score between two members: plot4Pairs/{uidA_uidB} (uids sorted). Each finished
+    // match adds one to a's wins, b's wins or draws; only the two of them write it.
+    function isValidPlot4Pair(d, pairId) {
+      return d.keys().hasAll(['players', 'aWins', 'bWins', 'draws', 'updatedAt']) &&
+        d.keys().hasOnly(['players', 'aWins', 'bWins', 'draws', 'updatedAt']) &&
+        d.players is list && d.players.size() == 2 &&
+        isValidId(d.players[0]) && isValidId(d.players[1]) && d.players[0] < d.players[1] &&
+        pairId == d.players[0] + '_' + d.players[1] &&
+        request.auth.uid in d.players &&
+        d.aWins is int && d.aWins >= 0 && d.bWins is int && d.bWins >= 0 && d.draws is int && d.draws >= 0 &&
+        d.updatedAt == request.time;
+    }
+
+    match /plot4Pairs/{pairId} {
+      allow get: if isValidId(pairId) && isApprovedMember() && (resource == null || request.auth.uid in existing().players);
+      allow create: if isValidId(pairId) && isApprovedMember() && isValidPlot4Pair(incoming(), pairId) &&
+        incoming().aWins + incoming().bWins + incoming().draws == 1;
+      allow update: if isValidId(pairId) && isApprovedMember() && isValidPlot4Pair(incoming(), pairId) &&
+        incoming().players == existing().players &&
+        incoming().aWins >= existing().aWins && incoming().bWins >= existing().bWins && incoming().draws >= existing().draws &&
+        incoming().aWins + incoming().bWins + incoming().draws ==
+          existing().aWins + existing().bWins + existing().draws + 1;
+      allow delete: if isValidId(pairId) && isAdmin();
     }
 
     match /gameStats/{statId} {

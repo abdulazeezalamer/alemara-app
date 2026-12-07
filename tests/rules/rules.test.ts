@@ -536,6 +536,16 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('plot4: two moves at once denied', assertFails(updateDoc(doc(B, 'plot4Games/g1'), { moves: 3, updatedAt: serverTimestamp() })));
   await t('plot4: seed change denied', assertFails(updateDoc(doc(B, 'plot4Games/g1'), { seed: 1, updatedAt: serverTimestamp() })));
   await t('plot4: players read it', assertSucceeds(getDoc(doc(B, 'plot4Games/g1'))));
+  await t('plot4: both left (abandoned)', assertSucceeds(updateDoc(doc(B, 'plot4Games/g1'), { status: 'done', winner: 'draw', reason: 'abandoned', updatedAt: serverTimestamp() })));
+
+  // Plot4 score between two members.
+  const pair = (extra: Record<string, unknown> = {}) => ({ players: ['alice', 'bob'], aWins: 1, bWins: 0, draws: 0, updatedAt: serverTimestamp(), ...extra });
+  await t('plot4 pair: read before it exists', assertSucceeds(getDoc(doc(A, 'plot4Pairs/alice_bob'))));
+  await t('plot4 pair: first result', assertSucceeds(setDoc(doc(A, 'plot4Pairs/alice_bob'), pair())));
+  await t('plot4 pair: next result', assertSucceeds(setDoc(doc(B, 'plot4Pairs/alice_bob'), pair({ bWins: 1 }))));
+  await t('plot4 pair: two at once denied', assertFails(setDoc(doc(B, 'plot4Pairs/alice_bob'), pair({ bWins: 3 }))));
+  await t('plot4 pair: lowering denied', assertFails(setDoc(doc(B, 'plot4Pairs/alice_bob'), pair({ aWins: 0, bWins: 1, draws: 1 }))));
+  await t('plot4 pair: wrong id denied', assertFails(setDoc(doc(A, 'plot4Pairs/bob_alice'), pair())));
 
   // Media kept in Cloudflare R2: the doc holds only the key and size.
   const r2Key = 'chat_image/0123456789abcdef-0123-4567-89ab-0123456789ab12345678';

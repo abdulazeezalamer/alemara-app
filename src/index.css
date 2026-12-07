@@ -503,6 +503,55 @@ select {
 .plot4-drop {
   animation: plot4Drop 0.38s cubic-bezier(0.3, 0, 0.6, 1);
 }
+/* Plot4: the countdown number pops in big and settles. */
+@keyframes plot4Pop {
+  0% { transform: scale(1.9); opacity: 0.2; }
+  45% { transform: scale(0.92); opacity: 1; }
+  100% { transform: scale(1); }
+}
+.plot4-pop { animation: plot4Pop 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.2); display: inline-block; }
+.plot4-pop-hard { animation: plot4Pop 0.38s cubic-bezier(0.2, 1.4, 0.3, 1); display: inline-block; }
+
+/* Plot4: dust and pieces flying off a landing or a burst (--dx/--dy set per piece). */
+@keyframes plot4Dust {
+  0% { transform: translate(0, 0) scale(0.6); opacity: 0.85; }
+  100% { transform: translate(var(--dx), var(--dy)) scale(1.6); opacity: 0; }
+}
+.plot4-dust { position: absolute; border-radius: 9999px; pointer-events: none; animation: plot4Dust var(--t, 0.55s) ease-out forwards; }
+@keyframes plot4Chunk {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate(var(--dx), var(--dy)) rotate(var(--rot, 180deg)); opacity: 0; }
+}
+.plot4-chunk { position: absolute; pointer-events: none; border-radius: 2px; animation: plot4Chunk var(--t, 0.7s) cubic-bezier(0.2, 0.6, 0.5, 1) forwards; }
+
+/* Plot4: a special box getting ready to go off. */
+@keyframes plot4Pulse {
+  0%, 100% { transform: scale(1); filter: brightness(1); }
+  25%, 75% { transform: scale(1.08); filter: brightness(1.5); }
+  50% { transform: scale(1); filter: brightness(1); }
+}
+.plot4-pulse { animation: plot4Pulse 0.9s ease-in-out; }
+
+/* Plot4: boxes dropping into the gap a burst left (--fall: how far, in px). */
+@keyframes plot4Settle {
+  0% { transform: translateY(calc(var(--fall) * -1)); }
+  80% { transform: translateY(3%); }
+  100% { transform: translateY(0); }
+}
+.plot4-settle { animation: plot4Settle 0.3s cubic-bezier(0.5, 0, 0.75, 0.4); }
+
+/* Plot4: the white flash of a burst, and the four that won. */
+@keyframes plot4Flash {
+  0% { opacity: 0.9; transform: scale(0.4); }
+  100% { opacity: 0; transform: scale(1.8); }
+}
+.plot4-flash { position: absolute; border-radius: 9999px; pointer-events: none; background: radial-gradient(circle, #fff 0%, rgba(255,240,200,0.6) 35%, rgba(255,200,120,0) 70%); animation: plot4Flash 0.45s ease-out forwards; }
+@keyframes plot4Glow {
+  0%, 100% { filter: brightness(1) drop-shadow(0 0 0 rgba(255,226,122,0)); }
+  50% { filter: brightness(1.35) drop-shadow(0 0 10px rgba(255,226,122,0.95)); }
+}
+.plot4-glow { animation: plot4Glow 0.8s ease-in-out infinite; }
+
 /* Plot4: a box that a special box hit blinks, then goes. */
 @keyframes plot4Blink {
   0%, 24%, 52%, 80% { opacity: 1; filter: brightness(1.6); }
@@ -514,4 +563,6 @@ select {
 @media (prefers-reduced-motion: reduce) {
   .plot4-drop { animation: none; }
   .plot4-blink { animation: none; opacity: 0.35; }
+  .plot4-pop, .plot4-pop-hard, .plot4-pulse, .plot4-settle, .plot4-glow { animation: none; }
+  .plot4-dust, .plot4-chunk, .plot4-flash { display: none; }
 }

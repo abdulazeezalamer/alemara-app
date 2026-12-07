@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowFatDown, ArrowRight, Check, Flag, Lock, Robot, Sword, Target, Timer, Trophy, X } from '@phosphor-icons/react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, Check, Robot, SpeakerHigh, SpeakerSlash, Sword, Timer, Trophy, Vibrate, X } from '@phosphor-icons/react';
 import type { Member } from '../../types/diwaniya';
 import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
@@ -13,401 +13,1000 @@ import {
   drop,
   emptyBoard,
   isFull,
-  landed,
   nearestOpen,
+  turnFor,
   winnerAfter,
   type Board,
+  type DropResult,
   type Kind,
   type Side,
+  type Turn,
 } from './engine';
 import {
   ABANDON_SECONDS,
   TURN_SECONDS,
   answer,
-  autoPlay,
   challenge,
   claimAbandoned,
+  closeIfStale,
   play,
   resign,
   sideOf,
   watchGame,
   watchMyGames,
+  watchPair,
   type Plot4Game as OnlineGame,
 } from './online';
+import { buzz, settings, sfx, unlockAudio } from './sfx';
 
 const toAr = (n: number) => n.toLocaleString('ar-EG');
+const sideOfMove = (move: number): Side => (move % 2 === 0 ? 'r' : 'y');
 
-/** How long the boxes a special box hit keep blinking before they go (matches .plot4-blink). */
-const BLINK_MS = 950;
+/* ================= Pictures ================= */
 
-const SIDE_STYLE: Record<Side, { face: string; edge: string; panel: string; name: string }> = {
-  r: { face: 'linear-gradient(150deg,#F0604F 0%,#C4281F 55%,#8E1414 100%)', edge: '#4F0A0A', panel: 'linear-gradient(150deg,#D2382C,#9C1A17)', name: 'الأحمر' },
-  y: { face: 'linear-gradient(150deg,#FFE27A 0%,#F5B421 55%,#C98208 100%)', edge: '#5E3A00', panel: 'linear-gradient(150deg,#F9C53A,#D99410)', name: 'الأصفر' },
-};
+const TURN_LETTER = ['l', 's', 'r'] as const;
+const crateSrc = (kind: Kind, side: Side, o: Turn) => `/plot4/${kind}-${side}-${TURN_LETTER[o]}.webp`;
+const CHUNK_COLOR: Record<Side, string[]> = { r: ['#9A3B2E', '#7A2B21', '#B9503F'], y: ['#F2B640', '#D9962A', '#FFD36B'] };
 
-const KIND_ICON: Partial<Record<Kind, typeof Lock>> = { lock: Lock, arrow: ArrowFatDown, bomb: Target };
-const KIND_NAME: Record<Kind, string> = {
-  n: 'صندوق عادي',
-  lock: 'القفل: يشيل العمود كله',
-  arrow: 'السهم: يفجّر آخر صندوق تحت',
-  bomb: 'صندوق الدوائر: يفجّر اللي حوله',
-};
+let preloaded = false;
+function preloadPictures() {
+  if (preloaded) return;
+  preloaded = true;
+  const all: string[] = ['/plot4/bg.webp', '/plot4/rail-bar.webp', '/plot4/rail-cap.webp', '/plot4/rail-collar.webp'];
+  (['n', 'lock', 'arrow', 'bomb'] as Kind[]).forEach((k) =>
+    (['r', 'y'] as Side[]).forEach((s) => ([0, 1, 2] as Turn[]).forEach((o) => all.push(crateSrc(k, s, o))))
+  );
+  all.forEach((src) => {
+    const im = new Image();
+    im.src = src;
+  });
+}
 
-/** A solid crate: raised bevel, a sunken middle panel and the special box's mark on it. */
-function Box(props: { side: Side; kind: Kind; size: number; glow?: boolean; fall?: number; blink?: boolean; dim?: boolean }) {
-  const Icon = KIND_ICON[props.kind];
-  const st = SIDE_STYLE[props.side];
-  const bevel = Math.max(2, Math.round(props.size * 0.09));
+/* ================= Recording points ================= */
+
+/** Matches that ended after this went live are added to «لوحة الأبطال» once per phone. */
+const RECORD_FROM = Date.UTC(2026, 11, 7);
+
+function recordOnce(key: string, uid: string, result: 'win' | 'draw' | 'loss' | 'abandoned') {
+  const flag = `alemara:plot4done:${key}`;
+  try {
+    if (localStorage.getItem(flag)) return;
+    localStorage.setItem(flag, '1');
+  } catch {
+    /* ignore */
+  }
+  const points = result === 'win' ? 10 : result === 'draw' ? 3 : 1;
+  void recordGameResult(uid, 'plot4', { win: result === 'win', points });
+}
+
+function recordOnline(g: OnlineGame, uid: string) {
+  const mine = sideOf(g, uid);
+  if (!mine || g.status !== 'done') return;
+  const res = g.reason === 'abandoned' ? 'abandoned' : g.winner === 'draw' ? 'draw' : g.winner === mine ? 'win' : 'loss';
+  recordOnce(g.id, uid, res);
+}
+
+/* ================= Sizes ================= */
+
+interface Layout {
+  cell: number; // one column's width
+  step: number; // one row's height
+  size: number; // the crate picture's size
+  railH: number; // the rail zone above the board
+  width: number;
+  height: number;
+}
+
+/** The crate pictures are 192px with the crate ~176px wide, standing 4px off the bottom. */
+const CRATE_W = 176 / 192;
+const CRATE_FOOT = 4 / 192;
+
+function useLayout(ref: React.RefObject<HTMLDivElement | null>, hudH: number) {
+  const [box, setBox] = useState({ w: 360, h: 700 });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const fit = () => setBox({ w: el.clientWidth, h: el.clientHeight });
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return useMemo<Layout>(() => {
+    const STEP = 0.8; // rows overlap a little: the box above sits on the one below
+    const floor = box.h * 0.07;
+    const byW = (box.w - 20) / COLS;
+    const byH = (box.h - hudH - 40 - floor - 24) / (ROWS * STEP + 1.9);
+    const cell = Math.max(26, Math.min(70, Math.floor(Math.min(byW, byH))));
+    const size = cell / CRATE_W;
+    const step = cell * STEP;
+    const railH = size * 1.25;
+    const boardH = ROWS * step + (size - step);
+    return { cell, step, size, railH, width: cell * COLS, height: railH + boardH };
+  }, [box.w, box.h, hudH]);
+}
+
+/* ================= Effects ================= */
+
+interface Bit {
+  id: number;
+  kind: 'dust' | 'chunk' | 'flash';
+  x: number;
+  y: number;
+  s: number;
+  dx: number;
+  dy: number;
+  t: number;
+  rot: number;
+  color: string;
+}
+let bitId = 0;
+
+function useBits() {
+  const [bits, setBits] = useState<Bit[]>([]);
+  const add = useCallback((list: Omit<Bit, 'id'>[]) => {
+    const withIds = list.map((b) => ({ ...b, id: ++bitId }));
+    setBits((old) => [...old, ...withIds]);
+    const ids = new Set(withIds.map((b) => b.id));
+    window.setTimeout(() => setBits((old) => old.filter((b) => !ids.has(b.id))), 1100);
+  }, []);
+  const dust = useCallback(
+    (x: number, y: number, power: number, cell: number) => {
+      const n = Math.round(3 + power * 16);
+      const list: Omit<Bit, 'id'>[] = [];
+      for (let i = 0; i < n; i += 1) {
+        const dir = i % 2 === 0 ? -1 : 1;
+        list.push({
+          kind: 'dust',
+          x: x + dir * cell * (0.25 + Math.random() * 0.25),
+          y: y - Math.random() * 4,
+          s: cell * (0.08 + Math.random() * 0.1) * (0.8 + power * 0.6),
+          dx: dir * cell * (0.3 + Math.random() * (0.5 + power * 0.9)),
+          dy: -cell * (0.1 + Math.random() * (0.25 + power * 0.6)),
+          t: 0.45 + Math.random() * 0.35 + power * 0.2,
+          rot: 0,
+          color: `rgba(${170 + Math.floor(Math.random() * 40)},${160 + Math.floor(Math.random() * 30)},${140 + Math.floor(Math.random() * 30)},0.55)`,
+        });
+      }
+      add(list);
+    },
+    [add]
+  );
+  const burst = useCallback(
+    (x: number, y: number, side: Side, cell: number, flash: boolean) => {
+      const list: Omit<Bit, 'id'>[] = [];
+      for (let i = 0; i < 10; i += 1) {
+        const a = Math.random() * Math.PI * 2;
+        const d = cell * (0.6 + Math.random() * 0.9);
+        list.push({
+          kind: 'chunk',
+          x: x + (Math.random() - 0.5) * cell * 0.5,
+          y: y + (Math.random() - 0.5) * cell * 0.5,
+          s: cell * (0.1 + Math.random() * 0.14),
+          dx: Math.cos(a) * d,
+          dy: Math.sin(a) * d + cell * 0.6,
+          t: 0.55 + Math.random() * 0.35,
+          rot: (Math.random() - 0.5) * 720,
+          color: CHUNK_COLOR[side][i % 3],
+        });
+      }
+      for (let i = 0; i < 6; i += 1) {
+        const a = Math.random() * Math.PI * 2;
+        list.push({
+          kind: 'dust',
+          x,
+          y,
+          s: cell * (0.15 + Math.random() * 0.15),
+          dx: Math.cos(a) * cell * 0.8,
+          dy: Math.sin(a) * cell * 0.6 - cell * 0.3,
+          t: 0.7 + Math.random() * 0.3,
+          rot: 0,
+          color: 'rgba(190,180,165,0.5)',
+        });
+      }
+      if (flash) list.push({ kind: 'flash', x, y, s: cell * 2.4, dx: 0, dy: 0, t: 0.45, rot: 0, color: '' });
+      add(list);
+    },
+    [add]
+  );
+  return { bits, dust, burst };
+}
+
+function Bits({ bits }: { bits: Bit[] }) {
   return (
-    <span
-      className={`relative flex items-center justify-center rounded-[5px] ${props.fall ? 'plot4-drop' : ''} ${props.blink ? 'plot4-blink' : ''}`}
-      style={{
-        width: props.size,
-        height: props.size,
-        background: st.face,
-        opacity: props.dim ? 0.55 : undefined,
-        boxShadow: [
-          `inset 0 -${bevel}px 0 ${st.edge}`,
-          `inset 0 ${bevel - 1}px 0 rgba(255,255,255,0.45)`,
-          `inset ${bevel - 1}px 0 0 rgba(255,255,255,0.18)`,
-          `inset -${bevel - 1}px 0 0 rgba(0,0,0,0.22)`,
-          '0 2px 3px rgba(0,0,0,0.55)',
-          props.glow ? '0 0 0 3px #FFF6C8, 0 0 14px #FFE27A' : '',
-        ]
-          .filter(Boolean)
-          .join(', '),
-        ['--plot4-fall' as string]: String(props.fall || 6),
-      }}
-    >
-      <span
-        className="absolute rounded-[3px]"
-        style={{
-          inset: '17%',
-          background: st.panel,
-          boxShadow: 'inset 0 2px 2px rgba(0,0,0,0.35), inset 0 -1px 0 rgba(255,255,255,0.25)',
-        }}
-      />
-      {Icon && <Icon weight="bold" className="relative h-[56%] w-[56%] text-black/80" />}
-    </span>
+    <>
+      {bits.map((b) =>
+        b.kind === 'flash' ? (
+          <span key={b.id} className="plot4-flash" style={{ left: b.x - b.s / 2, top: b.y - b.s / 2, width: b.s, height: b.s, zIndex: 70 }} />
+        ) : (
+          <span
+            key={b.id}
+            className={b.kind === 'dust' ? 'plot4-dust' : 'plot4-chunk'}
+            style={
+              {
+                left: b.x - b.s / 2,
+                top: b.y - b.s / 2,
+                width: b.s,
+                height: b.s,
+                zIndex: 70,
+                background: b.color,
+                filter: b.kind === 'dust' ? 'blur(1.5px)' : undefined,
+                '--dx': `${b.dx}px`,
+                '--dy': `${b.dy}px`,
+                '--t': `${b.t}s`,
+                '--rot': `${b.rot}deg`,
+              } as React.CSSProperties
+            }
+          />
+        )
+      )}
+    </>
   );
 }
 
-/* ================= The board ================= */
+/* ================= The falling box ================= */
 
-interface Blast {
-  /** The board right after the box landed, before its effect. */
-  before: Board;
-  /** "col:row" of the boxes that blink and then go. */
-  hit: Set<string>;
-}
-
-/** Works out what a move did, so the hit boxes can blink before the board moves on. */
-function blastOf(prev: Board, col: number, side: Side, kind: Kind): { blast: Blast | null; row: number } {
-  const res = drop(prev, col, side, kind);
-  if (!res) return { blast: null, row: -1 };
-  if (res.blown.length === 0) return { blast: null, row: res.row };
-  return {
-    blast: { before: landed(prev, col, side, kind), hit: new Set(res.blown.map(([c, r]) => `${c}:${r}`)) },
-    row: res.row,
-  };
-}
-
-/** Boxes sit a little loose, not in a perfect grid: a small sideways shift and lean, fixed for each place. */
-function tilt(c: number, r: number, cell: number): { dx: number; rot: number } {
-  let x = Math.imul(c * 31 + r * 17 + 7, 0x9e3779b1) >>> 0;
-  x = Math.imul(x ^ (x >>> 15), 0x85ebca6b) >>> 0;
-  const a = (x & 0xffff) / 0xffff - 0.5;
-  const b = ((x >>> 16) & 0xffff) / 0xffff - 0.5;
-  return { dx: Math.round(a * cell * 0.12 * 10) / 10, rot: Math.round(b * 6 * 10) / 10 };
-}
-
-function BoardView(props: {
-  board: Board;
-  blast: Blast | null;
-  fallAt: [number, number] | null;
-  winLine: Array<[number, number]> | null;
-  /** The box hanging on the rail (null: nothing hangs, e.g. the match is over). */
-  hang: { side: Side; kind: Kind; dim?: boolean } | null;
-  aim: number;
-  setAim: (c: number) => void;
-  canPlay: boolean;
-  onPlay: (c: number) => void;
-}) {
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const frameRef = useRef<HTMLDivElement>(null);
-  const dragging = useRef(false);
-  const [cell, setCell] = useState(44);
+/** Falls from the rail to its place, spinning through its three turns, and stops on `o`. */
+function Faller(props: { x: number; from: number; to: number; side: Side; kind: Kind; o: Turn; size: number; onLand: () => void }) {
+  const imgRef = useRef<HTMLImageElement>(null);
+  const landRef = useRef(props.onLand);
+  landRef.current = props.onLand;
   useEffect(() => {
-    const fit = () => {
-      const w = wrapRef.current?.clientWidth || 340;
-      // 7 columns: each box + 4px column padding, 4px gaps between columns, 12px frame.
-      setCell(Math.max(30, Math.min(56, Math.floor((w - 12 - (COLS - 1) * 4) / COLS) - 4)));
+    const dist = Math.max(0, props.to - props.from);
+    const dur = 150 + Math.sqrt(dist) * 22;
+    const spin: Turn[] = [1, 2, 1, 0];
+    let raf = 0;
+    const t0 = performance.now();
+    let lastFrame = -1;
+    let done = false;
+    const tick = (now: number) => {
+      const p = Math.min(1, (now - t0) / dur);
+      const y = props.from + dist * p * p;
+      const el = imgRef.current;
+      if (el) {
+        el.style.transform = `translate3d(0, ${y - props.size * (1 - CRATE_FOOT)}px, 0)`;
+        const f = p >= 1 ? -2 : Math.floor((now - t0) / 65) % 4;
+        if (f !== lastFrame) {
+          lastFrame = f;
+          el.src = crateSrc(props.kind, props.side, p >= 1 ? props.o : spin[f]);
+        }
+      }
+      if (p < 1) raf = requestAnimationFrame(tick);
+      else if (!done) {
+        done = true;
+        landRef.current();
+      }
     };
-    fit();
-    window.addEventListener('resize', fit);
-    return () => window.removeEventListener('resize', fit);
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  return (
+    <img
+      ref={imgRef}
+      alt=""
+      draggable={false}
+      src={crateSrc(props.kind, props.side, 1)}
+      className="pointer-events-none absolute left-0 top-0"
+      style={{
+        width: props.size,
+        height: props.size,
+        marginLeft: props.x - props.size / 2,
+        zIndex: 40,
+        willChange: 'transform',
+        transform: `translate3d(0, ${props.from - props.size * (1 - CRATE_FOOT)}px, 0)`,
+      }}
+    />
+  );
+}
 
-  const pitch = cell + 8;
-  const frameW = 12 + COLS * (cell + 4) + (COLS - 1) * 4;
-  const shown = props.blast ? props.blast.before : props.board;
-  const win = new Set(props.blast ? [] : (props.winLine || []).map(([c, r]) => `${c}:${r}`));
-  const live = props.canPlay && !props.blast;
+/* ================= One match on screen (computer or online) ================= */
 
-  const colAt = (clientX: number) => {
-    const rect = frameRef.current?.getBoundingClientRect();
-    if (!rect) return props.aim;
-    return Math.max(0, Math.min(COLS - 1, Math.floor((clientX - rect.left - 6) / pitch)));
+interface PlayerInfo {
+  name: string;
+  uid?: string;
+  avatarKey?: string;
+  bot?: boolean;
+}
+
+interface Anim {
+  move: number;
+  col: number;
+  side: Side;
+  kind: Kind;
+  o: Turn;
+  prev: Board;
+  res: DropResult;
+  phase: 'fall' | 'blast' | 'settle';
+}
+
+interface StageProps {
+  title: string;
+  board: Board;
+  moves: number;
+  seed: number;
+  playing: boolean;
+  turn: Side;
+  mySide: Side | null;
+  players: Record<Side, PlayerInfo>;
+  score: Record<Side, number> | null;
+  /** The computer's box sliding along the rail before it lets go. */
+  remoteAim?: number | null;
+  outcome: { text: string; mine: 'win' | 'lose' | 'draw' } | null;
+  winLine: Array<[number, number]> | null;
+  onPlay: (col: number) => Promise<boolean> | boolean;
+  onBusy?: (busy: boolean) => void;
+  onBack: () => void;
+  /** Leaving now counts as a loss: ask first, then call this. */
+  onLeave?: () => void;
+  againLabel?: string;
+  onAgain?: () => void;
+  children?: React.ReactNode;
+}
+
+const HUD = 112;
+
+function Stage(props: StageProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const shakeRef = useRef<HTMLDivElement>(null);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const L = useLayout(rootRef, HUD);
+  const LRef = useRef(L);
+  LRef.current = L;
+  const { bits, dust, burst } = useBits();
+  const [aim, setAimState] = useState(3);
+  const aimRef = useRef(3);
+  const [anim, setAnim] = useState<Anim | null>(null);
+  const animRef = useRef<Anim | null>(null);
+  animRef.current = anim;
+  const [pending, setPending] = useState<{ moves: number; board: Board } | null>(null);
+  const [readyAt, setReadyAt] = useState(Date.now());
+  const [now, setNow] = useState(Date.now());
+  const [askLeave, setAskLeave] = useState(false);
+  const [soundOn, setSoundOn] = useState(settings.sound);
+  const [shakeOn, setShakeOn] = useState(settings.shake);
+  const dragging = useRef(false);
+  const animated = useRef(new Set<number>());
+  const seen = useRef<{ moves: number; board: Board } | null>(null);
+  const timers = useRef<number[]>([]);
+
+  useEffect(() => preloadPictures(), []);
+  useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), []);
+  const later = (fn: () => void, ms: number) => {
+    timers.current.push(window.setTimeout(fn, ms));
   };
 
+  const busy = Boolean(anim);
+  const onBusy = props.onBusy;
+  useEffect(() => onBusy?.(busy), [busy, onBusy]);
+
+  const myTurn = props.playing && props.mySide === props.turn;
+  const waiting = Boolean(anim) || Boolean(pending && props.moves < pending.moves);
+  const live = myTurn && !waiting;
+
+  const setAim = (c: number) => {
+    const v = Math.max(0, Math.min(COLS - 1, c));
+    if (v === aimRef.current) return;
+    aimRef.current = v;
+    setAimState(v);
+    sfx.step();
+    buzz(6);
+  };
+
+  /* --- geometry (y is where a crate's foot stands) --- */
+  const colX = (c: number) => c * L.cell + L.cell / 2;
+  const rowFoot = (r: number) => L.height - r * L.step;
+  const hangFoot = L.railH * 0.92;
+
+  const shake = (amp: number) => {
+    if (!settings.shake || !shakeRef.current?.animate) return;
+    const a = amp;
+    shakeRef.current.animate(
+      [
+        { transform: 'translate(0,0)' },
+        { transform: `translate(${a * 0.4}px, ${a}px)` },
+        { transform: `translate(${-a * 0.5}px, ${-a * 0.6}px)` },
+        { transform: `translate(${a * 0.3}px, ${a * 0.4}px)` },
+        { transform: `translate(${-a * 0.2}px, ${-a * 0.2}px)` },
+        { transform: 'translate(0,0)' },
+      ],
+      { duration: 160 + a * 22, easing: 'ease-out' }
+    );
+  };
+
+  /** Plays one move: the fall, then (for a special box) the blink and the burst, then the boxes settling. */
+  const startMove = (prev: Board, move: number, col: number) => {
+    if (animated.current.has(move)) return;
+    const side = sideOfMove(move);
+    const kind = boxFor(props.seed, move);
+    const o = turnFor(props.seed, move);
+    const res = drop(prev, col, side, kind, o);
+    if (!res) return;
+    animated.current.add(move);
+    setAnim({ move, col, side, kind, o, prev, res, phase: 'fall' });
+  };
+
+  const finishMove = () => {
+    const a = animRef.current;
+    if (a) setPending({ moves: a.move + 1, board: a.res.board });
+    setAnim(null);
+    setReadyAt(Date.now());
+  };
+
+  const boom = (a: Anim) => {
+    const G = LRef.current;
+    const cx = (c: number) => c * G.cell + G.cell / 2;
+    const foot = (r: number) => G.height - r * G.step;
+    const all: Array<[number, number]> = [...a.res.blown, [a.col, a.res.row]];
+    all.forEach(([c, r], i) => {
+      const cell = a.res.landed[c][r];
+      if (cell) burst(cx(c), foot(r) - G.step * 0.55, cell.p, G.cell, i === all.length - 1);
+    });
+    if (a.kind === 'lock') {
+      sfx.lock();
+      for (let r = 0; r <= a.res.row; r += 1) dust(cx(a.col), foot(r), 0.6, G.cell);
+    } else if (a.kind === 'arrow') sfx.arrow();
+    else sfx.boom();
+    shake(a.kind === 'arrow' ? 7 : 10);
+    buzz([30, 30, 60]);
+    setAnim((x) => (x ? { ...x, phase: 'settle' } : x));
+    later(finishMove, 340);
+  };
+
+  const onLand = () => {
+    const a = animRef.current;
+    if (!a || a.phase !== 'fall') return;
+    const power = Math.min(1, (ROWS - a.res.row) / ROWS);
+    dust(colX(a.col), rowFoot(a.res.row), power, L.cell);
+    shake(2 + power * 5);
+    sfx.land(power);
+    buzz(12 + Math.round(power * 25));
+    if (!a.res.special) {
+      setAnim({ ...a, phase: 'settle' });
+      later(finishMove, 40);
+      return;
+    }
+    sfx.blink();
+    setAnim({ ...a, phase: 'blast' });
+    later(() => boom(a), 900);
+  };
+
+  /* --- new moves from the parent (the other player, the computer, or mine confirmed) --- */
+  useEffect(() => {
+    const last = seen.current;
+    seen.current = { moves: props.moves, board: props.board };
+    if (pending && props.moves >= pending.moves) setPending(null);
+    if (!last || props.moves !== last.moves + 1) {
+      if (!last || props.moves !== last.moves) {
+        animated.current.clear();
+        setReadyAt(Date.now());
+      }
+      return;
+    }
+    if (animated.current.has(last.moves)) return;
+    const col = findCol(last.board, props.board, props.seed, last.moves);
+    if (col >= 0) startMove(last.board, last.moves, col);
+    else setReadyAt(Date.now());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.moves, props.board]);
+
+  /* --- my release --- */
+  const release = (c: number) => {
+    if (!live) return;
+    const col = canDrop(props.board, c) ? c : nearestOpen(props.board, c);
+    if (col < 0) return;
+    sfx.release();
+    const move = props.moves;
+    startMove(props.board, move, col);
+    Promise.resolve(props.onPlay(col)).then((good) => {
+      if (good === false) {
+        animated.current.delete(move);
+        setAnim(null);
+        setPending(null);
+        setReadyAt(Date.now());
+      }
+    });
+  };
+
+  /* --- the clock --- */
+  const counting = props.playing && !waiting;
+  useEffect(() => {
+    if (!counting) return;
+    setNow(Date.now());
+    const t = window.setInterval(() => setNow(Date.now()), 200);
+    return () => window.clearInterval(t);
+  }, [counting]);
+  const left = counting ? Math.max(0, Math.min(TURN_SECONDS, Math.ceil(TURN_SECONDS - (now - readyAt) / 1000))) : TURN_SECONDS;
+  const prevLeft = useRef(left);
+  useEffect(() => {
+    if (left !== prevLeft.current && counting && myTurn && left > 0) {
+      sfx.tick(left <= 2);
+      if (left <= 3) buzz(20);
+    }
+    prevLeft.current = left;
+  }, [left, counting, myTurn]);
+  // Time's up: the box drops where it hangs.
+  const timedOut = useRef(-1);
+  useEffect(() => {
+    if (!live || left > 0 || timedOut.current === props.moves) return;
+    timedOut.current = props.moves;
+    release(aimRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [left, live]);
+
+  /* --- the end --- */
+  const shownOutcome = props.outcome && !anim ? props.outcome : null;
+  const sounded = useRef('');
+  useEffect(() => {
+    if (!shownOutcome) return;
+    const key = `${props.moves}:${shownOutcome.mine}:${shownOutcome.text}`;
+    if (sounded.current === key) return;
+    sounded.current = key;
+    if (shownOutcome.mine === 'win') sfx.win();
+    else if (shownOutcome.mine === 'lose') sfx.lose();
+  }, [shownOutcome, props.moves]);
+
+  /* --- touch: wherever you touch, the box comes with your finger; let go and it drops --- */
+  const colAt = (clientX: number) => {
+    const rect = boardRef.current?.getBoundingClientRect();
+    if (!rect) return aimRef.current;
+    return Math.max(0, Math.min(COLS - 1, Math.floor((clientX - rect.left) / L.cell)));
+  };
   const onDown = (e: React.PointerEvent) => {
+    unlockAudio();
+    if ((e.target as HTMLElement).closest('button')) return;
     if (!live) return;
     dragging.current = true;
-    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-    props.setAim(colAt(e.clientX));
+    try {
+      rootRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    setAim(colAt(e.clientX));
   };
   const onMove = (e: React.PointerEvent) => {
-    if (dragging.current && live) props.setAim(colAt(e.clientX));
+    if (dragging.current && live) setAim(colAt(e.clientX));
   };
   const onUp = (e: React.PointerEvent) => {
     if (!dragging.current) return;
     dragging.current = false;
     if (!live) return;
-    const c = colAt(e.clientX);
-    props.setAim(c);
-    if (canDrop(props.board, c)) props.onPlay(c);
+    setAim(colAt(e.clientX));
+    release(aimRef.current);
   };
   const onKey = (e: React.KeyboardEvent) => {
     if (!live) return;
-    if (e.key === 'ArrowLeft') props.setAim(Math.max(0, props.aim - 1));
-    else if (e.key === 'ArrowRight') props.setAim(Math.min(COLS - 1, props.aim + 1));
-    else if ((e.key === 'Enter' || e.key === ' ') && canDrop(props.board, props.aim)) props.onPlay(props.aim);
+    if (e.key === 'ArrowLeft') setAim(aimRef.current - 1);
+    else if (e.key === 'ArrowRight') setAim(aimRef.current + 1);
+    else if (e.key === 'Enter' || e.key === ' ') release(aimRef.current);
     else return;
     e.preventDefault();
   };
 
-  const railBox = Math.round(cell * 0.92);
-  const hangLeft = 6 + props.aim * pitch + 2 + (cell - railBox) / 2;
+  /* --- what's on the board right now --- */
+  const shown: Board = anim
+    ? anim.phase === 'fall'
+      ? anim.prev
+      : anim.phase === 'blast'
+        ? anim.res.landed
+        : anim.res.board
+    : pending && props.moves < pending.moves
+      ? pending.board
+      : props.board;
+  const hit = new Set(anim?.phase === 'blast' ? anim.res.blown.map(([c, r]) => `${c}:${r}`) : []);
+  const pulseAt = anim?.phase === 'blast' ? `${anim.col}:${anim.res.row}` : '';
+  const settleFall = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!anim || anim.phase !== 'settle' || !anim.res.special) return m;
+    const gone = new Set([...anim.res.blown.map(([c, r]) => `${c}:${r}`), `${anim.col}:${anim.res.row}`]);
+    for (let c = 0; c < COLS; c += 1) {
+      let i = 0;
+      anim.res.landed[c].forEach((_, r) => {
+        if (gone.has(`${c}:${r}`)) return;
+        if (r > i) m.set(`${c}:${i}`, (r - i) * L.step);
+        i += 1;
+      });
+    }
+    return m;
+  }, [anim, L.step]);
+  const win = new Set(!anim && props.winLine ? props.winLine.map(([c, r]) => `${c}:${r}`) : []);
+
+  const hangSide = props.turn;
+  const hangKind = boxFor(props.seed, props.moves);
+  const showHang = props.playing && !waiting;
+  const hangCol = myTurn ? aim : props.remoteAim ?? 3;
+  const landRow = showHang && canDrop(shown, hangCol) ? shown[hangCol].length : -1;
+
+  const crateImg = (c: number, r: number, cell: { p: Side; k: Kind; o: Turn }) => {
+    const key = `${c}:${r}`;
+    const fall = settleFall.get(key);
+    const cls = [
+      hit.has(key) ? 'plot4-blink' : '',
+      pulseAt === key ? 'plot4-pulse' : '',
+      win.has(key) ? 'plot4-glow' : '',
+      fall ? 'plot4-settle' : '',
+    ].join(' ');
+    return (
+      <img
+        key={`${key}:${cell.p}${cell.k}${cell.o}`}
+        alt=""
+        draggable={false}
+        src={crateSrc(cell.k, cell.p, cell.o)}
+        className={`pointer-events-none absolute ${cls}`}
+        style={
+          {
+            width: L.size,
+            height: L.size,
+            left: colX(c) - L.size / 2,
+            top: rowFoot(r) - L.size * (1 - CRATE_FOOT),
+            zIndex: 10 + r,
+            '--fall': `${fall || 0}px`,
+          } as React.CSSProperties
+        }
+      />
+    );
+  };
+
+  const railH = L.size * 0.42;
 
   return (
-    <div ref={wrapRef} className="w-full">
-      <div
-        dir="ltr"
-        tabIndex={0}
-        role="application"
-        aria-label={live ? `اسحب الصندوق وفلته. العمود ${toAr(props.aim + 1)}` : 'لوحة Plot4'}
-        onPointerDown={onDown}
-        onPointerMove={onMove}
-        onPointerUp={onUp}
-        onPointerCancel={() => (dragging.current = false)}
-        onKeyDown={onKey}
-        className="mx-auto select-none outline-none"
-        style={{ width: frameW, touchAction: live ? 'none' : 'auto', cursor: live ? 'grab' : 'default' }}
-      >
-        {/* The rail with the box hanging on it */}
-        <div className="relative" style={{ height: railBox + 14 }}>
-          <span
-            className="absolute left-0 right-0 rounded-full"
-            style={{
-              top: 7 + railBox / 2 - 5,
-              height: 10,
-              background: 'linear-gradient(180deg,#C9D3DC 0%,#7C8895 45%,#3E4752 100%)',
-              boxShadow: '0 2px 4px rgba(0,0,0,0.6)',
-            }}
-          />
-          {props.hang && (
-            <span
-              className="absolute flex items-center"
-              style={{ top: 7, left: hangLeft, transition: 'left 110ms ease-out' }}
-            >
-              <span className="h-[18px] w-[5px] rounded-l-[3px]" style={{ background: 'linear-gradient(180deg,#E6ECF1,#7C8895)', marginRight: -1 }} />
-              <Box side={props.hang.side} kind={props.hang.kind} size={railBox} dim={props.hang.dim} />
-              <span className="h-[18px] w-[5px] rounded-r-[3px]" style={{ background: 'linear-gradient(180deg,#E6ECF1,#7C8895)', marginLeft: -1 }} />
-            </span>
-          )}
+    <div
+      ref={rootRef}
+      dir="rtl"
+      tabIndex={0}
+      onKeyDown={onKey}
+      onPointerDown={onDown}
+      onPointerMove={onMove}
+      onPointerUp={onUp}
+      onPointerCancel={() => (dragging.current = false)}
+      className="fixed inset-0 z-[90] select-none overflow-hidden outline-none"
+      style={{
+        background: '#070707 url(/plot4/bg.webp) center bottom / cover no-repeat',
+        touchAction: 'none',
+        paddingTop: 'env(safe-area-inset-top)',
+        paddingBottom: 'env(safe-area-inset-bottom)',
+      }}
+    >
+      <div ref={shakeRef} className="flex h-full flex-col">
+        {/* Top: the two players, the clock and the score */}
+        <div className="relative flex shrink-0 items-start justify-between px-3 pt-2" style={{ height: HUD }}>
+          <PlayerCorner info={props.players.r} side="r" active={props.playing && props.turn === 'r'} />
+          <div className="flex flex-col items-center pt-1">
+            <div className="flex items-center gap-1.5" dir="ltr">
+              <Timer weight="bold" className={`h-6 w-6 ${counting && left <= 2 ? 'text-[#FF5A4A]' : 'text-[#E9E2D6]'}`} />
+              <span
+                key={counting ? `${props.moves}:${left}` : 'idle'}
+                className={`font-display text-[34px] font-extrabold leading-none ${counting && left <= 2 ? 'plot4-pop-hard text-[#FF5A4A]' : 'plot4-pop text-[#F4EEE4]'}`}
+                style={{ minWidth: 28, textAlign: 'center' }}
+              >
+                {props.playing ? toAr(left) : '–'}
+              </span>
+            </div>
+            {props.score && (
+              <div className="mt-1.5 flex items-center gap-2 font-display text-[15px] font-extrabold" dir="ltr">
+                <span className="text-[#F2B640]">{toAr(props.score.y)}</span>
+                <span className="text-[#8E8577]">–</span>
+                <span className="text-[#D25A48]">{toAr(props.score.r)}</span>
+              </div>
+            )}
+          </div>
+          <PlayerCorner info={props.players.y} side="y" active={props.playing && props.turn === 'y'} />
         </div>
 
-        {/* The board */}
-        <div
-          ref={frameRef}
-          className="flex justify-center gap-1 rounded-2xl p-1.5"
-          style={{
-            background: 'radial-gradient(120% 90% at 50% 20%,#2A2622 0%,#141210 60%,#0A0908 100%)',
-            boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.06), inset 0 -10px 18px rgba(0,0,0,0.6)',
-          }}
-        >
-          {shown.map((col, c) => (
-            <div
-              key={c}
-              className="flex flex-col-reverse gap-1 rounded-lg p-0.5 transition-colors"
-              style={{ background: live && c === props.aim ? 'rgba(255,255,255,0.07)' : 'transparent' }}
+        {/* Back, sound and shake */}
+        <div className="flex shrink-0 items-center justify-between px-2">
+          <button
+            type="button"
+            onClick={() => (props.onLeave ? setAskLeave(true) : props.onBack())}
+            aria-label="رجوع"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-[#E9E2D6] active:bg-white/10"
+          >
+            <ArrowRight weight="bold" className="h-5 w-5" />
+          </button>
+          <span className="truncate px-2 text-[12.5px] font-bold text-[#9C9284]">{props.title}</span>
+          <div className="flex">
+            <button
+              type="button"
+              aria-label={soundOn ? 'اكتم الصوت' : 'شغّل الصوت'}
+              onClick={() => {
+                settings.sound = !soundOn;
+                setSoundOn(!soundOn);
+              }}
+              className="flex h-10 w-10 items-center justify-center rounded-full text-[#E9E2D6] active:bg-white/10"
             >
-              {Array.from({ length: ROWS }, (_, r) => {
-                const it = col[r];
-                const t = tilt(c, r, cell);
-                return it ? (
-                  <span key={r} className="block" style={{ transform: `translateX(${t.dx}px) rotate(${t.rot}deg)` }}>
-                    <Box
-                      side={it.p}
-                      kind={it.k}
-                      size={cell}
-                      glow={win.has(`${c}:${r}`)}
-                      blink={props.blast?.hit.has(`${c}:${r}`)}
-                      fall={props.fallAt && props.fallAt[0] === c && props.fallAt[1] === r ? ROWS - r : 0}
-                    />
-                  </span>
-                ) : (
-                  <span key={r} className="block rounded-[5px] bg-white/[0.035]" style={{ width: cell, height: cell }} />
-                );
-              })}
+              {soundOn ? <SpeakerHigh weight="bold" className="h-5 w-5" /> : <SpeakerSlash weight="bold" className="h-5 w-5 opacity-60" />}
+            </button>
+            <button
+              type="button"
+              aria-label={shakeOn ? 'وقّف هزة الشاشة' : 'شغّل هزة الشاشة'}
+              onClick={() => {
+                settings.shake = !shakeOn;
+                setShakeOn(!shakeOn);
+              }}
+              className="flex h-10 w-10 items-center justify-center rounded-full text-[#E9E2D6] active:bg-white/10"
+            >
+              <Vibrate weight="bold" className={`h-5 w-5 ${shakeOn ? '' : 'opacity-40'}`} />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1" />
+
+        {/* Rail + board */}
+        <div className="relative mx-auto shrink-0" style={{ width: L.width, height: L.height, marginBottom: '7vh' }} dir="ltr">
+          <div ref={boardRef} className="absolute inset-0">
+            {/* The rail */}
+            <div className="pointer-events-none absolute" style={{ left: -railH * 0.6, right: -railH * 0.6, top: hangFoot - L.size * 0.5 - railH / 2, height: railH, zIndex: 2 }}>
+              <div className="absolute inset-y-0" style={{ left: railH * 0.45, right: railH * 0.45, background: 'url(/plot4/rail-bar.webp) center / 100% 100%' }} />
+              <img alt="" src="/plot4/rail-cap.webp" className="absolute left-0 top-0 h-full" style={{ width: railH * 0.55 }} draggable={false} />
+              <img alt="" src="/plot4/rail-cap.webp" className="absolute right-0 top-0 h-full" style={{ width: railH * 0.55, transform: 'scaleX(-1)' }} draggable={false} />
             </div>
-          ))}
+            {/* The box hanging on it, with its two collars */}
+            {showHang && (
+              <div
+                className="pointer-events-none absolute"
+                style={{ left: colX(hangCol) - L.size / 2, top: hangFoot - L.size * (1 - CRATE_FOOT), width: L.size, height: L.size, transition: 'left 90ms ease-out', zIndex: 45 }}
+              >
+                <img alt="" src={crateSrc(hangKind, hangSide, 1)} draggable={false} className="h-full w-full" style={{ opacity: myTurn || props.remoteAim != null ? 1 : 0.6 }} />
+                {(['l', 'r'] as const).map((s) => (
+                  <img
+                    key={s}
+                    alt=""
+                    src="/plot4/rail-collar.webp"
+                    draggable={false}
+                    className="absolute"
+                    style={{
+                      height: railH * 1.08,
+                      width: railH * 0.45,
+                      top: L.size * 0.5 - railH * 0.54,
+                      [s === 'l' ? 'left' : 'right']: L.size * (1 - CRATE_W) * 0.5 - railH * 0.36,
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+            {/* The light showing where it will land */}
+            {showHang && myTurn && landRow >= 0 && (
+              <>
+                <div
+                  className="pointer-events-none absolute"
+                  style={{
+                    left: colX(hangCol) - L.cell * 0.34,
+                    width: L.cell * 0.68,
+                    top: hangFoot,
+                    height: Math.max(0, rowFoot(landRow) - L.step - hangFoot),
+                    background: 'linear-gradient(180deg, rgba(255,236,190,0.30), rgba(255,236,190,0.08))',
+                    filter: 'blur(2px)',
+                    transition: 'left 90ms ease-out, height 90ms ease-out',
+                    zIndex: 5,
+                  }}
+                />
+                <div
+                  className="pointer-events-none absolute rounded-[6px]"
+                  style={{
+                    left: colX(hangCol) - L.cell * 0.46,
+                    width: L.cell * 0.92,
+                    top: rowFoot(landRow) - L.step * 1.12,
+                    height: L.step * 1.08,
+                    border: '2px solid rgba(255,236,190,0.75)',
+                    boxShadow: '0 0 14px rgba(255,226,150,0.55), inset 0 0 12px rgba(255,226,150,0.35)',
+                    background: 'rgba(255,236,190,0.08)',
+                    transition: 'left 90ms ease-out, top 90ms ease-out',
+                    zIndex: 6 + landRow,
+                  }}
+                />
+              </>
+            )}
+            {/* The boxes */}
+            {shown.map((col, c) => col.map((cell, r) => crateImg(c, r, cell)))}
+            {anim?.phase === 'blast' && anim.kind === 'arrow' && (
+              <div
+                className="pointer-events-none absolute"
+                style={{
+                  left: colX(anim.col) - 3,
+                  width: 6,
+                  top: rowFoot(anim.res.row) - L.step,
+                  height: rowFoot(0) - rowFoot(anim.res.row) + L.step * 0.2,
+                  background: 'linear-gradient(180deg, rgba(255,255,255,0.9), rgba(255,230,160,0.4))',
+                  boxShadow: '0 0 12px rgba(255,240,200,0.9)',
+                  zIndex: 60,
+                }}
+              />
+            )}
+            {anim?.phase === 'fall' && (
+              <Faller
+                key={anim.move}
+                x={colX(anim.col)}
+                from={hangFoot}
+                to={rowFoot(anim.res.row)}
+                side={anim.side}
+                kind={anim.kind}
+                o={anim.o}
+                size={L.size}
+                onLand={onLand}
+              />
+            )}
+            <Bits bits={bits} />
+          </div>
         </div>
       </div>
+
+      {props.children}
+
+      {shownOutcome && (
+        <div className="absolute inset-x-3 flex items-center justify-between gap-3 rounded-2xl bg-black/75 p-3 backdrop-blur" style={{ top: HUD + 52, zIndex: 95 }}>
+          <span className="flex items-center gap-2 text-[16px] font-extrabold text-[#F3D98B]">
+            <Trophy weight="duotone" className="h-6 w-6 shrink-0" />
+            {shownOutcome.text}
+          </span>
+          <button type="button" onClick={props.onAgain || props.onBack} className="shrink-0 rounded-xl bg-[#D4AF37] px-4 py-2 text-[13px] font-extrabold text-[#1A110B]">
+            {props.againLabel || 'مرة ثانية'}
+          </button>
+        </div>
+      )}
+
+      {askLeave && (
+        <div className="absolute inset-0 flex items-center justify-center bg-black/60 p-6" style={{ zIndex: 99 }}>
+          <div className="w-full max-w-sm rounded-2xl bg-[#1B1612] p-4 text-center">
+            <p className="mb-1 text-[15px] font-extrabold text-[#F1E6D4]">تطلع من المباراة؟</p>
+            <p className="mb-4 text-[13px] text-[#B9A68A]">تنحسب عليك خسارة.</p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAskLeave(false);
+                  props.onLeave?.();
+                  props.onBack();
+                }}
+                className="flex-1 rounded-xl bg-[#B3392C] py-2.5 text-[14px] font-extrabold text-white"
+              >
+                أطلع
+              </button>
+              <button type="button" onClick={() => setAskLeave(false)} className="flex-1 rounded-xl border border-white/20 py-2.5 text-[14px] font-bold text-[#E8DAC6]">
+                أكمّل
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-function PlayerChip(props: { name: string; uid?: string; avatarKey?: string; side: Side; next: Kind; active: boolean; bot?: boolean }) {
+/** Which column the last move went in (the one that turns the old board into the new one). */
+function findCol(prev: Board, next: Board, seed: number, move: number): number {
+  const side = sideOfMove(move);
+  const want = JSON.stringify(next);
+  for (let c = 0; c < COLS; c += 1) {
+    const res = drop(prev, c, side, boxFor(seed, move), turnFor(seed, move));
+    if (res && JSON.stringify(res.board) === want) return c;
+  }
+  return -1;
+}
+
+function PlayerCorner({ info, side, active }: { info: PlayerInfo; side: Side; active: boolean }) {
   return (
-    <div className={`flex min-w-0 flex-1 flex-col items-center gap-1 rounded-2xl px-2 py-2 ${props.active ? 'bg-white/[0.07] ring-1 ring-[#D4AF37]/60' : ''}`}>
+    <div className="flex w-[34%] flex-col items-center gap-1">
       <div className="flex items-center gap-1.5">
-        {props.bot ? (
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#2B1D13]">
-            <Robot weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
+        {info.bot ? (
+          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10">
+            <Robot weight="duotone" className="h-7 w-7 text-[#E9E2D6]" />
           </span>
         ) : (
-          <FaceCircle uid={props.uid} avatarKey={props.avatarKey || ''} name={props.name} size={32} />
+          <FaceCircle uid={info.uid} avatarKey={info.avatarKey || ''} name={info.name} size={44} />
         )}
-        <Box side={props.side} kind={props.next} size={30} />
+        <img alt="" src={crateSrc('n', side, 1)} className="h-10 w-10" draggable={false} />
       </div>
-      <span className="max-w-full truncate text-[12.5px] font-bold text-[#F1E6D4]">{props.name}</span>
+      <span
+        className={`max-w-full truncate text-[13.5px] font-extrabold transition-colors ${active ? 'text-white' : 'text-[#7C7468]'}`}
+        style={active ? { textShadow: '0 0 10px rgba(255,255,255,0.35)' } : undefined}
+      >
+        {info.name}
+      </span>
     </div>
   );
-}
-
-function Clock({ left, on }: { left: number; on: boolean }) {
-  return (
-    <div className={`flex w-14 flex-col items-center justify-center ${on && left <= 2 ? 'text-[#FF6B5E]' : 'text-[#D4AF37]'}`}>
-      <Timer weight="duotone" className="h-5 w-5" />
-      <span className="font-display text-xl font-extrabold">{on ? toAr(left) : '–'}</span>
-    </div>
-  );
-}
-
-/** Ticks while a turn is running, so the clock can count down. */
-function useNow(running: boolean) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (!running) return;
-    const t = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(t);
-  }, [running]);
-  return now;
 }
 
 /* ================= Against the computer ================= */
 
-function BotMatch({ me, level, onBack }: { me: Member | undefined; level: 'easy' | 'normal'; onBack: () => void }) {
+function BotMatch({ me, uid, level, onBack }: { me: Member | undefined; uid: string; level: 'easy' | 'normal'; onBack: () => void }) {
   const [seed, setSeed] = useState(() => Math.floor(Math.random() * 2e9) + 1);
   const [board, setBoard] = useState<Board>(emptyBoard);
   const [moves, setMoves] = useState(0);
-  const [fallAt, setFallAt] = useState<[number, number] | null>(null);
-  const [blast, setBlast] = useState<Blast | null>(null);
-  const [aim, setAim] = useState(3);
-  const [startAt, setStartAt] = useState(Date.now());
   const [result, setResult] = useState<{ winner: Side | 'draw'; line: Array<[number, number]> | null } | null>(null);
-  const turn: Side = moves % 2 === 0 ? 'r' : 'y';
-  const now = useNow(!result && turn === 'r');
-  const blastTimer = useRef(0);
-  useEffect(() => () => window.clearTimeout(blastTimer.current), []);
+  const [score, setScore] = useState<Record<Side, number>>({ r: 0, y: 0 });
+  const [busy, setBusy] = useState(false);
+  const [botAim, setBotAim] = useState<number | null>(null);
+  const turn = sideOfMove(moves);
+  const stateRef = useRef({ board, moves, seed });
+  stateRef.current = { board, moves, seed };
 
   const apply = (c: number, side: Side) => {
-    const kind = boxFor(seed, moves);
-    const res = drop(board, c, side, kind);
-    if (!res) return;
-    navigator.vibrate?.(12);
-    const b = blastOf(board, c, side, kind);
-    setFallAt([c, res.row]);
-    if (b.blast) {
-      setBlast(b.blast);
-      window.clearTimeout(blastTimer.current);
-      blastTimer.current = window.setTimeout(() => {
-        setBlast(null);
-        setFallAt(null);
-        setStartAt(Date.now());
-      }, BLINK_MS);
-      navigator.vibrate?.([20, 60, 20]);
-    }
+    const { board: b, moves: m, seed: s } = stateRef.current;
+    if (sideOfMove(m) !== side) return false;
+    const res = drop(b, c, side, boxFor(s, m), turnFor(s, m));
+    if (!res) return false;
+    stateRef.current = { board: res.board, moves: m + 1, seed: s };
     setBoard(res.board);
-    setMoves((m) => m + 1);
-    setStartAt(Date.now() + (b.blast ? BLINK_MS : 0));
+    setMoves(m + 1);
     const w = winnerAfter(res.board, side);
-    if (w) setResult({ winner: w.side, line: w.line });
-    else if (isFull(res.board)) setResult({ winner: 'draw', line: null });
+    const r = w ? { winner: w.side, line: w.line } : isFull(res.board) ? { winner: 'draw' as const, line: null } : null;
+    if (r) {
+      setResult(r);
+      if (r.winner !== 'draw') setScore((sc) => ({ ...sc, [r.winner as Side]: sc[r.winner as Side] + 1 }));
+      recordOnce(`bot:${s}`, uid, r.winner === 'draw' ? 'draw' : r.winner === 'r' ? 'win' : 'loss');
+    }
+    return true;
   };
 
-  // The computer: slides its box along the rail, then lets go.
+  // The computer slides its box along the rail to its column, then lets go.
   useEffect(() => {
-    if (result || blast || turn !== 'y') return;
+    if (result || busy || turn !== 'y') return;
     const c = botMove(board, 'y', boxFor(seed, moves), boxFor(seed, moves + 1), level);
     if (c < 0) return;
-    const t1 = window.setTimeout(() => setAim(c), 380);
-    const t2 = window.setTimeout(() => apply(c, 'y'), 820);
-    return () => {
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-    };
+    const ts: number[] = [];
+    let at = 3;
+    setBotAim(at);
+    let t = 380;
+    while (at !== c) {
+      at += at < c ? 1 : -1;
+      const v = at;
+      ts.push(
+        window.setTimeout(() => {
+          setBotAim(v);
+          sfx.step();
+        }, t)
+      );
+      t += 120;
+    }
+    ts.push(
+      window.setTimeout(() => {
+        sfx.release();
+        apply(c, 'y');
+        setBotAim(null);
+      }, t + 260)
+    );
+    return () => ts.forEach((x) => window.clearTimeout(x));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [turn, result, blast, board]);
-
-  // My time ran out: the box drops where it hangs.
-  const left = Math.max(0, Math.min(TURN_SECONDS, Math.ceil(TURN_SECONDS - (now - startAt) / 1000)));
-  useEffect(() => {
-    if (result || blast || turn !== 'r' || left > 0) return;
-    const c = nearestOpen(board, aim);
-    if (c >= 0) apply(c, 'r');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [left, result, blast, turn]);
+  }, [turn, result, busy, board]);
 
   const restart = () => {
-    window.clearTimeout(blastTimer.current);
     setSeed(Math.floor(Math.random() * 2e9) + 1);
     setBoard(emptyBoard());
     setMoves(0);
-    setFallAt(null);
-    setBlast(null);
-    setAim(3);
-    setStartAt(Date.now());
     setResult(null);
+    setBotAim(null);
   };
 
+  const outcome: StageProps['outcome'] = result
+    ? result.winner === 'draw'
+      ? { text: 'تعادل 🤝', mine: 'draw' }
+      : result.winner === 'r'
+        ? { text: 'فزت على الكمبيوتر 🏆', mine: 'win' }
+        : { text: 'غلبك الكمبيوتر هالمرة', mine: 'lose' }
+    : null;
+
   return (
-    <MatchFrame onBack={onBack} title={level === 'easy' ? 'ضد الكمبيوتر (سهل)' : 'ضد الكمبيوتر'}>
-      <div className="flex gap-2">
-        <PlayerChip name={me?.displayName || 'أنت'} uid={me?.uid} avatarKey={me?.avatarKey} side="r" next={turn === 'r' ? boxFor(seed, moves) : boxFor(seed, moves + 1)} active={!result && turn === 'r'} />
-        <Clock left={left} on={!result && turn === 'r'} />
-        <PlayerChip name="الكمبيوتر" side="y" bot next={turn === 'y' ? boxFor(seed, moves) : boxFor(seed, moves + 1)} active={!result && turn === 'y'} />
-      </div>
-      <NextHint kind={boxFor(seed, moves)} mine={turn === 'r'} />
-      <BoardView
-        board={board}
-        blast={blast}
-        fallAt={fallAt}
-        winLine={result?.line ?? null}
-        hang={result || blast ? null : { side: turn, kind: boxFor(seed, moves) }}
-        aim={aim}
-        setAim={setAim}
-        canPlay={!result && turn === 'r'}
-        onPlay={(c) => apply(c, 'r')}
-      />
-      {result && !blast && (
-        <ResultBar
-          text={result.winner === 'draw' ? 'تعادل 🤝' : result.winner === 'r' ? 'فزت على الكمبيوتر 🏆' : 'غلبك الكمبيوتر هالمرة'}
-          onAgain={restart}
-        />
-      )}
-    </MatchFrame>
+    <Stage
+      key={seed}
+      title={level === 'easy' ? 'ضد الكمبيوتر (سهل)' : 'ضد الكمبيوتر'}
+      board={board}
+      moves={moves}
+      seed={seed}
+      playing={!result}
+      turn={turn}
+      mySide="r"
+      players={{ r: { name: me?.displayName || 'أنت', uid: me?.uid, avatarKey: me?.avatarKey }, y: { name: 'الكمبيوتر', bot: true } }}
+      score={score}
+      remoteAim={turn === 'y' ? botAim : null}
+      outcome={outcome}
+      winLine={result?.line ?? null}
+      onPlay={(c) => apply(c, 'r')}
+      onBusy={setBusy}
+      onBack={onBack}
+      onLeave={moves > 0 && !result ? () => recordOnce(`bot:${seed}`, uid, 'loss') : undefined}
+      onAgain={restart}
+    />
   );
 }
 
@@ -415,159 +1014,107 @@ function BotMatch({ me, level, onBack }: { me: Member | undefined; level: 'easy'
 
 function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack: () => void }) {
   const [g, setG] = useState<OnlineGame | null | undefined>(undefined);
-  const [aim, setAim] = useState(3);
-  const [blast, setBlast] = useState<Blast | null>(null);
-  const [fallAt, setFallAt] = useState<[number, number] | null>(null);
-  /** When this phone saw the turn start (the phone's own clock, so a phone set a few seconds off still gets its full 6). */
-  const [startAt, setStartAt] = useState(Date.now());
-  const autoRef = useRef<string>('');
-  const recordedRef = useRef(false);
-  const aimRef = useRef(aim);
-  aimRef.current = aim;
-  const prevRef = useRef<{ id: string; moves: number; board: Board } | null>(null);
-  const blastTimer = useRef(0);
-  useEffect(() => () => window.clearTimeout(blastTimer.current), []);
+  const [pair, setPair] = useState<Record<string, number> | null>(null);
+  const claimed = useRef('');
 
   useEffect(() => watchGame(props.id, setG), [props.id]);
+  const opp = g ? (g.players[0] === props.uid ? g.players[1] : g.players[0]) : '';
+  useEffect(() => (opp ? watchPair(props.uid, opp, (p) => setPair(p ? p.wins : null)) : undefined), [opp, props.uid]);
 
   const mySide = g ? sideOf(g, props.uid) : null;
   const board = useMemo(() => decode(g?.cols), [g?.cols]);
   const playing = g?.status === 'playing';
-  const now = useNow(Boolean(playing));
+  const myTurn = Boolean(playing && mySide === g?.turn);
 
-  // A new move came in: show the box falling, and if it was a special one, the boxes it hit blinking.
+  // The other one's turn, and he's been gone too long: the win is mine.
   useEffect(() => {
-    if (!g) return;
-    const prev = prevRef.current;
-    prevRef.current = { id: g.id, moves: g.moves, board };
-    if (!prev || prev.id !== g.id || prev.moves === g.moves) return;
-    let blinked = false;
-    if (g.moves === prev.moves + 1 && g.lastCol >= 0) {
-      const mover: Side = (g.moves - 1) % 2 === 0 ? 'r' : 'y';
-      const b = blastOf(prev.board, g.lastCol, mover, boxFor(g.seed, g.moves - 1));
-      setFallAt(b.row >= 0 ? [g.lastCol, b.row] : null);
-      if (b.blast) {
-        blinked = true;
-        setBlast(b.blast);
-        navigator.vibrate?.([20, 60, 20]);
-        window.clearTimeout(blastTimer.current);
-        blastTimer.current = window.setTimeout(() => {
-          setBlast(null);
-          setFallAt(null);
-        }, BLINK_MS);
+    if (!g || !playing || myTurn) return;
+    const t = window.setInterval(() => {
+      const at = g.turnAt?.toMillis() ?? 0;
+      const key = `${g.id}:${g.moves}`;
+      if (at && Date.now() - at > ABANDON_SECONDS * 1000 && claimed.current !== key) {
+        claimed.current = key;
+        void claimAbandoned(g, props.uid);
       }
-    } else {
-      setFallAt(null);
-    }
-    setStartAt(Date.now() + (blinked ? BLINK_MS : 0));
-  }, [g, board]);
+    }, 2000);
+    return () => window.clearInterval(t);
+  }, [g, playing, myTurn, props.uid]);
 
-  // A fresh turn (or the match just started): a full clock.
   useEffect(() => {
-    if (playing) setStartAt((s) => Math.max(s, Date.now()));
-  }, [playing]);
+    if (g && g.status === 'done') recordOnline(g, props.uid);
+  }, [g, props.uid]);
 
-  const left = Math.max(0, Math.min(TURN_SECONDS, Math.ceil(TURN_SECONDS - (now - startAt) / 1000)));
-  const myTurn = Boolean(g && g.status === 'playing' && mySide === g.turn);
-  const serverElapsed = g?.turnAt ? Math.max(0, (now - g.turnAt.toMillis()) / 1000) : 0;
-
-  // My time ran out: the box drops where it hangs on the rail (once per move).
-  useEffect(() => {
-    if (!g || !myTurn || blast || left > 0) return;
-    const key = `${g.id}:${g.moves}`;
-    if (autoRef.current === key) return;
-    autoRef.current = key;
-    void autoPlay(g, props.uid, aimRef.current);
-  }, [g, myTurn, blast, left, props.uid]);
-
-  // Done: count it once on this phone.
-  useEffect(() => {
-    if (!g || g.status !== 'done' || !mySide || recordedRef.current) return;
-    recordedRef.current = true;
-    const flag = `alemara:plot4done:${g.id}`;
-    try {
-      if (localStorage.getItem(flag)) return;
-      localStorage.setItem(flag, '1');
-    } catch {
-      /* ignore */
-    }
-    const win = g.winner === mySide;
-    void recordGameResult(props.uid, 'plot4', { win, points: win ? 10 : g.winner === 'draw' ? 3 : 1 });
-  }, [g, mySide, props.uid]);
-
-  if (g === undefined) return <MatchFrame onBack={props.onBack} title="Plot4"><p className="py-10 text-center text-[#B9A68A]">يحمّل…</p></MatchFrame>;
-  if (g === null || !mySide) return <MatchFrame onBack={props.onBack} title="Plot4"><p className="py-10 text-center text-[#B9A68A]">هالمباراة ما عادت موجودة.</p></MatchFrame>;
+  if (g === undefined || g === null || !mySide) {
+    return (
+      <MatchFrame onBack={props.onBack} title="Plot4">
+        <p className="py-10 text-center text-[#B9A68A]">{g === undefined ? 'يحمّل…' : 'هالمباراة ما عادت موجودة.'}</p>
+      </MatchFrame>
+    );
+  }
 
   const member = (i: 0 | 1) => props.members.find((m) => m.uid === g.players[i]);
   const name = (i: 0 | 1) => member(i)?.displayName || g.names[i] || '…';
   const w = g.status === 'done' && g.winner && g.winner !== 'draw' ? winnerAfter(board, g.winner as Side) : null;
 
-  let resultText = '';
+  let outcome: StageProps['outcome'] = null;
   if (g.status === 'done') {
-    if (g.winner === 'draw') resultText = 'تعادل 🤝';
-    else if (g.winner === mySide) resultText = g.reason === 'left' ? 'فزت، خصمك طلع 🏆' : 'فزت 🏆';
-    else resultText = g.reason === 'left' ? 'خسرت بالانسحاب' : 'خسرت هالمرة';
-  }
+    if (g.reason === 'abandoned') outcome = { text: 'ما كملت، طلعتوا الاثنين (نقطة لكل واحد)', mine: 'draw' };
+    else if (g.winner === 'draw') outcome = { text: 'تعادل 🤝', mine: 'draw' };
+    else if (g.winner === mySide) outcome = { text: g.reason === 'left' ? 'فزت، خصمك طلع 🏆' : 'فزت 🏆', mine: 'win' };
+    else outcome = { text: g.reason === 'left' ? 'خسرت بالانسحاب' : 'خسرت هالمرة', mine: 'lose' };
+  } else if (g.status === 'declined') outcome = { text: 'ما قبل التحدي هالمرة', mine: 'draw' };
+
+  const score = pair ? { r: pair[g.players[0]] ?? 0, y: pair[g.players[1]] ?? 0 } : null;
 
   return (
-    <MatchFrame onBack={props.onBack} title={`Plot4 · ${name(mySide === 'r' ? 1 : 0)}`}>
+    <Stage
+      title={`Plot4 · ${name(mySide === 'r' ? 1 : 0)}`}
+      board={board}
+      moves={g.moves}
+      seed={g.seed}
+      playing={Boolean(playing)}
+      turn={g.turn}
+      mySide={mySide}
+      players={{
+        r: { name: name(0), uid: g.players[0], avatarKey: member(0)?.avatarKey },
+        y: { name: name(1), uid: g.players[1], avatarKey: member(1)?.avatarKey },
+      }}
+      score={score}
+      outcome={outcome}
+      winLine={w?.line ?? null}
+      onPlay={(c) => play(g.id, props.uid, c).catch(() => false)}
+      onBack={props.onBack}
+      onLeave={
+        playing || (g.status === 'invite' && mySide === 'r')
+          ? () => {
+              if (playing) recordOnce(g.id, props.uid, 'loss');
+              void resign(g, props.uid);
+            }
+          : undefined
+      }
+      againLabel="رجوع"
+      onAgain={props.onBack}
+    >
       {g.status === 'invite' && (
-        mySide === 'y' ? (
-          <div className="rounded-2xl bg-white/[0.05] p-4 text-center">
-            <p className="mb-3 text-[14px] font-bold text-[#F1E6D4]">{name(0)} يتحداك بـ Plot4 ⚔️</p>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => answer(g, true)} className="flex-1 rounded-2xl bg-[#D4AF37] py-3 font-extrabold text-[#1A110B]">
-                <Check weight="bold" className="ml-1 inline h-4 w-4" />أقبل
-              </button>
-              <button type="button" onClick={() => answer(g, false)} className="flex-1 rounded-2xl border border-[#D4AF37]/40 py-3 font-bold text-[#E8DAC6]">
-                <X className="ml-1 inline h-4 w-4" />بعدين
-              </button>
-            </div>
-          </div>
-        ) : (
-          <p className="rounded-2xl bg-white/[0.05] p-4 text-center text-[13.5px] text-[#E8DAC6]">
-            وصله التحدي، ننتظره يقبل…
-          </p>
-        )
+        <div className="absolute inset-x-4 rounded-2xl bg-black/80 p-4 text-center backdrop-blur" style={{ top: '38%', zIndex: 96 }}>
+          {mySide === 'y' ? (
+            <>
+              <p className="mb-3 text-[15px] font-bold text-[#F1E6D4]">{name(0)} يتحداك بـ Plot4 ⚔️</p>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => answer(g, true)} className="flex-1 rounded-2xl bg-[#D4AF37] py-3 font-extrabold text-[#1A110B]">
+                  <Check weight="bold" className="ml-1 inline h-4 w-4" />أقبل
+                </button>
+                <button type="button" onClick={() => answer(g, false)} className="flex-1 rounded-2xl border border-[#D4AF37]/40 py-3 font-bold text-[#E8DAC6]">
+                  <X className="ml-1 inline h-4 w-4" />بعدين
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="text-[14px] text-[#E8DAC6]">وصله التحدي، ننتظره يقبل…</p>
+          )}
+        </div>
       )}
-      {g.status === 'declined' && <p className="rounded-2xl bg-white/[0.05] p-4 text-center text-[13.5px] text-[#E8DAC6]">ما قبل التحدي هالمرة.</p>}
-
-      <div className="flex gap-2">
-        <PlayerChip name={name(0)} uid={g.players[0]} avatarKey={member(0)?.avatarKey} side="r" next={boxFor(g.seed, g.moves + (g.turn === 'r' ? 0 : 1))} active={playing && g.turn === 'r'} />
-        <Clock left={left} on={playing} />
-        <PlayerChip name={name(1)} uid={g.players[1]} avatarKey={member(1)?.avatarKey} side="y" next={boxFor(g.seed, g.moves + (g.turn === 'y' ? 0 : 1))} active={playing && g.turn === 'y'} />
-      </div>
-
-      {playing && <NextHint kind={boxFor(g.seed, g.moves)} mine={myTurn} />}
-
-      <BoardView
-        board={board}
-        blast={blast}
-        fallAt={fallAt}
-        winLine={w?.line ?? null}
-        hang={playing && !blast ? { side: g.turn, kind: boxFor(g.seed, g.moves), dim: !myTurn } : null}
-        aim={myTurn ? aim : 3}
-        setAim={setAim}
-        canPlay={myTurn}
-        onPlay={(c) => {
-          navigator.vibrate?.(12);
-          autoRef.current = `${g.id}:${g.moves}`;
-          void play(g.id, props.uid, c);
-        }}
-      />
-
-      {playing && !myTurn && serverElapsed > ABANDON_SECONDS && (
-        <button type="button" onClick={() => claimAbandoned(g, props.uid)} className="w-full rounded-2xl border border-[#D4AF37]/40 py-3 text-[13.5px] font-bold text-[#E8DAC6]">
-          خصمك طلع؟ خذ الفوز
-        </button>
-      )}
-      {playing && (
-        <button type="button" onClick={() => resign(g, props.uid)} className="mx-auto flex items-center gap-1 py-2 text-[12px] text-[#8E7963]">
-          <Flag className="h-4 w-4" /> انسحب
-        </button>
-      )}
-      {g.status === 'done' && !blast && <ResultBar text={resultText} onAgain={props.onBack} againLabel="رجوع" />}
-    </MatchFrame>
+    </Stage>
   );
 }
 
@@ -583,30 +1130,6 @@ function MatchFrame({ title, onBack, children }: { title: string; onBack: () => 
         <h1 className="truncate font-display text-lg font-extrabold text-[#F3D98B]">{title}</h1>
       </div>
       {children}
-    </div>
-  );
-}
-
-function NextHint({ kind, mine }: { kind: Kind; mine: boolean }) {
-  if (kind === 'n') return <p className="text-center text-[12.5px] text-[#B9A68A]">{mine ? 'دورك: اسحب الصندوق على السكة وفلته' : 'دور خصمك…'}</p>;
-  return (
-    <p className="text-center text-[12.5px] font-bold text-[#F0CF7C]">
-      {mine ? 'صندوقك: ' : 'صندوقه: '}
-      {KIND_NAME[kind]}
-    </p>
-  );
-}
-
-function ResultBar({ text, onAgain, againLabel = 'مرة ثانية' }: { text: string; onAgain: () => void; againLabel?: string }) {
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#D4AF37]/15 p-3">
-      <span className="flex items-center gap-2 text-[15px] font-extrabold text-[#F3D98B]">
-        <Trophy weight="duotone" className="h-5 w-5" />
-        {text}
-      </span>
-      <button type="button" onClick={onAgain} className="rounded-xl bg-[#D4AF37] px-4 py-2 text-[13px] font-extrabold text-[#1A110B]">
-        {againLabel}
-      </button>
     </div>
   );
 }
@@ -631,8 +1154,17 @@ export function Plot4(props: {
     if (props.openGameId) setScreen({ kind: 'online', id: props.openGameId });
   }, [props.openGameId]);
   useEffect(() => (screen.kind === 'lobby' ? watchMyGames(props.uid, setGames) : undefined), [screen.kind, props.uid]);
+  useEffect(() => preloadPictures(), []);
 
-  if (screen.kind === 'bot') return <BotMatch me={me} level={screen.level} onBack={() => setScreen({ kind: 'lobby' })} />;
+  // Matches nobody finished (both left) end with a point each; finished ones count once.
+  useEffect(() => {
+    games.forEach((g) => {
+      if (g.status === 'playing') void closeIfStale(g, props.uid);
+      else if (g.status === 'done' && (g.updatedAt?.toMillis() ?? 0) >= RECORD_FROM) recordOnline(g, props.uid);
+    });
+  }, [games, props.uid]);
+
+  if (screen.kind === 'bot') return <BotMatch me={me} uid={props.uid} level={screen.level} onBack={() => setScreen({ kind: 'lobby' })} />;
   if (screen.kind === 'online') return <OnlineMatch id={screen.id} uid={props.uid} members={props.members} onBack={() => setScreen({ kind: 'lobby' })} />;
 
   const others = props.members.filter((m) => m.uid !== props.uid && m.approvalStatus === 'approved');
@@ -644,7 +1176,8 @@ export function Plot4(props: {
   return (
     <MatchFrame onBack={props.onBack} title="Plot4 ⚔️">
       <p className="text-[12.5px] leading-6 text-[#B9A68A]">
-        صفّ أربعة صناديق بلونك ورا بعض (عرضي أو طولي أو مايل). وانتبه للصناديق الخاصة: 🔒 يشيل العمود، ⬇️ يفجّر آخر صندوق تحت، و◎ صندوق الدوائر يفجّر اللي حوله. عندك ٦ ثواني بكل دور، اسحب الصندوق على السكة وفلته فوق العمود اللي تبيه.
+        صفّ أربعة صناديق بلونك ورا بعض (عرضي أو طولي أو درج). المس الشاشة وحرّك إصبعك، والصندوق يمشي معك على السكة، وأول ما تفلت ينزل. عندك ٦ ثواني بكل دور.
+        والصناديق الخاصة تشتغل وتختفي: 🔒 يمسح العمود، ⬇️ يفجّر آخر صندوق تحت، و◎ يفجّر اللي تحته ويمينه ويساره.
       </p>
 
       <div className="grid grid-cols-2 gap-2">
@@ -714,7 +1247,7 @@ export function Plot4(props: {
           {recent.map((g) => {
             const opp = g.players[0] === props.uid ? g.players[1] : g.players[0];
             const mine = sideOf(g, props.uid);
-            const res = g.winner === 'draw' ? 'تعادل' : g.winner === mine ? 'فزت' : 'خسرت';
+            const res = g.reason === 'abandoned' ? 'ما كملت' : g.winner === 'draw' ? 'تعادل' : g.winner === mine ? 'فزت' : 'خسرت';
             return (
               <div key={g.id} className="flex items-center justify-between rounded-xl px-3 py-1.5 text-[12.5px] text-[#E8DAC6]">
                 <span className="truncate">ضد {nameOf(g, opp)}</span>
