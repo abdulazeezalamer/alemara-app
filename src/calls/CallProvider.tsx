@@ -63,6 +63,8 @@ export interface CallNetInfo {
   /** Addresses sent to / received from the other phone. */
   sent?: number;
   got?: number;
+  /** Mid-call: nothing from the other phone for a few seconds (his phone died, or no signal). */
+  lost?: boolean;
 }
 const EMPTY_NET: CallNetInfo = { ice: '', conn: '', route: '' };
 
@@ -328,17 +330,46 @@ export const CallProvider: React.FC<{
           readRoute(pc).then((route) => setNet((n) => ({ ...n, route })));
         }
       };
+      // The other phone went quiet mid-call (battery died, no signal): say so after 4 s,
+      // and end the call by itself if nothing comes back within 15 s.
+      let lostTimer = 0;
+      let giveUpTimer = 0;
+      const clearLost = () => {
+        window.clearTimeout(lostTimer);
+        window.clearTimeout(giveUpTimer);
+        setNet((n) => (n.lost ? { ...n, lost: false } : n));
+      };
       pc.oniceconnectionstatechange = () => {
         const st = pc.iceConnectionState;
         setNet((n) => ({ ...n, ice: st }));
-        if (st === 'connected' || st === 'completed') markActive();
-        else if (st === 'failed') endCallRef.current('ما زبط الاتصال، جرّب مرة ثانية');
+        if (st === 'connected' || st === 'completed') {
+          clearLost();
+          markActive();
+        } else if (st === 'disconnected' && callRef.current?.phase === 'active') {
+          window.clearTimeout(lostTimer);
+          window.clearTimeout(giveUpTimer);
+          lostTimer = window.setTimeout(() => {
+            if (pcRef.current === pc) setNet((n) => ({ ...n, lost: true }));
+          }, 4000);
+          giveUpTimer = window.setTimeout(() => {
+            if (pcRef.current === pc && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+              endCallRef.current(`انقطع الاتصال عند ${callRef.current?.peerName || 'الطرف الثاني'}`);
+            }
+          }, 15000);
+        } else if (st === 'failed') {
+          clearLost();
+          endCallRef.current(callRef.current?.phase === 'active' ? `انقطع الاتصال عند ${callRef.current?.peerName || 'الطرف الثاني'}` : 'ما زبط الاتصال، جرّب مرة ثانية');
+        } else if (st === 'closed') {
+          window.clearTimeout(lostTimer);
+          window.clearTimeout(giveUpTimer);
+        }
       };
       pc.onconnectionstatechange = () => {
         const st = pc.connectionState;
         setNet((n) => ({ ...n, conn: st }));
         if (st === 'connected') markActive();
-        else if (st === 'failed') endCallRef.current('ما زبط الاتصال، جرّب مرة ثانية');
+        else if (st === 'failed')
+          endCallRef.current(callRef.current?.phase === 'active' ? `انقطع الاتصال عند ${callRef.current?.peerName || 'الطرف الثاني'}` : 'ما زبط الاتصال، جرّب مرة ثانية');
       };
       return pc;
     },

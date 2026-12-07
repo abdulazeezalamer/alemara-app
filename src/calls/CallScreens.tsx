@@ -218,6 +218,24 @@ export const InCallScreen: React.FC<{
     dragRef.current = null;
   };
 
+  // Filter pictures: load them all as soon as the call screen opens (no lazy loading in the strip).
+  const [thumbsReady, setThumbsReady] = useState<Set<string>>(new Set());
+  const [applying, setApplying] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isVideo) return;
+    CALL_FILTERS.forEach((f) => {
+      const img = new Image();
+      img.onload = () => setThumbsReady((s) => new Set(s).add(f.id));
+      img.src = `/filters/${f.id}.webp`;
+    });
+  }, [isVideo]);
+  useEffect(() => {
+    if (!applying) return;
+    // The ring spins a moment (like Snapchat) while the filter goes on.
+    const t = window.setTimeout(() => setApplying(null), 550);
+    return () => window.clearTimeout(t);
+  }, [applying]);
+
   const status =
     call.phase === 'ended'
       ? call.endNote || 'انتهت المكالمة'
@@ -225,7 +243,9 @@ export const InCallScreen: React.FC<{
         ? 'يرن…'
         : call.phase === 'connecting'
           ? 'يتصل…'
-          : formatCallDuration((now - (call.connectedAt || now)) / 1000);
+          : net.lost
+            ? `انقطع الاتصال عند ${call.peerName}…`
+            : formatCallDuration((now - (call.connectedAt || now)) / 1000);
 
   // Small diagnostics line: ICE / connection state, then the route once connected.
   const netLine =
@@ -355,12 +375,34 @@ export const InCallScreen: React.FC<{
                 </span>
               </button>
               {CALL_FILTERS.map((f) => (
-                <button key={f.id} type="button" onClick={() => onPickFilter(f.id)} className="flex shrink-0 flex-col items-center gap-1">
-                  <span
-                    className={`block h-12 w-12 overflow-hidden rounded-full border-2 transition ${filterId === f.id ? 'scale-110 border-[#F3D98B]' : 'border-white/40'}`}
-                    style={{ background: f.swatch }}
-                  >
-                    <img src={`/filters/${f.id}.webp`} alt="" draggable={false} className="h-full w-full object-cover" loading="lazy" />
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    if (f.id !== filterId) setApplying(f.id);
+                    onPickFilter(f.id);
+                  }}
+                  className="flex shrink-0 flex-col items-center gap-1"
+                >
+                  <span className="relative block h-12 w-12">
+                    <span
+                      className={`absolute inset-0 overflow-hidden rounded-full border-2 transition ${filterId === f.id ? 'scale-110 border-[#F3D98B]' : 'border-white/40'}`}
+                      style={{ background: f.swatch }}
+                    >
+                      <img
+                        src={`/filters/${f.id}.webp`}
+                        alt=""
+                        draggable={false}
+                        className={`h-full w-full object-cover transition-opacity duration-200 ${thumbsReady.has(f.id) ? 'opacity-100' : 'opacity-0'}`}
+                        onLoad={() => setThumbsReady((s) => (s.has(f.id) ? s : new Set(s).add(f.id)))}
+                      />
+                    </span>
+                    {(applying === f.id || !thumbsReady.has(f.id)) && (
+                      <svg viewBox="0 0 48 48" className="pointer-events-none absolute -inset-1 h-14 w-14 animate-spin" style={{ animationDuration: '0.8s' }}>
+                        <circle cx="24" cy="24" r="22" fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="3" />
+                        <circle cx="24" cy="24" r="22" fill="none" stroke="#F3D98B" strokeWidth="3" strokeLinecap="round" strokeDasharray="34 138" />
+                      </svg>
+                    )}
                   </span>
                   <span className={`text-[11px] font-bold ${filterId === f.id ? 'text-[#F3D98B]' : 'text-white/80'}`}>{f.name}</span>
                 </button>
