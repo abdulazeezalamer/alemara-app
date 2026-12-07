@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowClockwise, ArrowRight, Check, Flag, Question, Robot, SpeakerHigh, SpeakerSlash, Sword, Trophy, WifiSlash, X } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowRight, Flag, Question, Robot, SpeakerHigh, SpeakerSlash, Sword, Trophy, WifiSlash } from '@phosphor-icons/react';
 import type { Member } from '../../types/diwaniya';
 import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
 import { INVITE_SECONDS } from '../invites';
+import { InviteCard, inviteLabel, useLiveMatches } from '../challengeKit';
 import { buzz, settings, unlockAudio } from '../plot4/sfx';
 import { se2dSfx } from './sfx';
 import { thinkShot, type Level } from './ai';
@@ -1028,49 +1029,24 @@ function OnlineSe2d({ id, uid, members, onBack, onSwitch }: { id: string; uid: s
   const name = m?.displayName || g.names[them] || '…';
 
   if (g.status === 'invite' || g.status === 'declined') {
+    // Not started: a plain card. Leaving it costs nothing (my own waiting challenge is called off).
+    const backOut = () => {
+      if (g.status === 'invite' && me === 0) void leave(g, uid);
+      onBack();
+    };
     return (
-      <div dir="rtl" className="space-y-3 py-6">
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={onBack} aria-label="رجوع" className="flex h-10 w-10 items-center justify-center rounded-full text-[#D4AF37] active:bg-white/10">
-            <ArrowRight weight="duotone" className="h-5 w-5" />
-          </button>
-          <h1 className="font-display text-lg font-extrabold text-[#F3D98B]">SE2D · {name}</h1>
-        </div>
-        <div className="rounded-2xl bg-white/[0.05] p-4 text-center">
-          {g.status === 'declined' ? (
-            <>
-              <p className="mb-3 text-[14px] text-[#E8DAC6]">{me === 0 ? 'ما رد أو ما قبل هالمرة.' : 'انلغى التحدي.'}</p>
-              <div className="flex justify-center gap-2">
-                <button type="button" disabled={busy} onClick={() => void doRematch()} className="flex items-center gap-1 rounded-xl bg-[#D4AF37] px-4 py-2 text-[13px] font-extrabold text-[#1A110B] disabled:opacity-60">
-                  <ArrowClockwise weight="bold" className="h-4 w-4" /> تحدّه مرة ثانية
-                </button>
-                <button type="button" onClick={onBack} className="rounded-xl border border-white/20 px-4 py-2 text-[13px] font-bold text-[#E8DAC6]">
-                  رجوع
-                </button>
-              </div>
-            </>
-          ) : me === 1 ? (
-            <>
-              <p className="mb-3 text-[15px] font-bold text-[#F1E6D4]">{name} يتحداك بـ SE2D 🪙</p>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => answer(g, true)} className="flex-1 rounded-2xl bg-[#D4AF37] py-3 font-extrabold text-[#1A110B]">
-                  <Check weight="bold" className="ml-1 inline h-4 w-4" />أقبل
-                </button>
-                <button type="button" onClick={() => answer(g, false)} className="flex-1 rounded-2xl border border-[#D4AF37]/40 py-3 font-bold text-[#E8DAC6]">
-                  <X className="ml-1 inline h-4 w-4" />بعدين
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="mb-3 text-[14px] text-[#E8DAC6]">وصله التحدي، ننتظره يقبل… وأول ما يقبل تبدأ المباراة عندكم الاثنين. لو ما رد خلال دقيقة ينلغى.</p>
-              <button type="button" onClick={() => void leave(g, uid).then(onBack)} className="rounded-xl border border-white/20 px-4 py-2 text-[13px] font-bold text-[#E8DAC6]">
-                إلغاء التحدي
-              </button>
-            </>
-          )}
-        </div>
-      </div>
+      <InviteCard
+        title="SE2D"
+        name={name}
+        game={g}
+        uid={uid}
+        busy={busy}
+        onAccept={() => void answer(g, true)}
+        onDecline={() => void answer(g, false).then(onBack)}
+        onCancel={() => void leave(g, uid).then(onBack)}
+        onRematch={() => void doRematch()}
+        onBack={backOut}
+      />
     );
   }
 
@@ -1108,6 +1084,7 @@ export function Se2d(props: { uid: string; members: Member[]; openGameId?: strin
   const [busy, setBusy] = useState(false);
   const me = props.members.find((m) => m.uid === props.uid);
   useEffect(() => (level || gameId ? undefined : watchMyGames(props.uid, setGames)), [level, gameId, props.uid]);
+  const liveMatches = useLiveMatches(games, props.uid, (g) => leave(g, props.uid));
   // Pictures start loading in the lobby, so the table is ready when the match opens.
   useEffect(() => {
     (Object.keys(IMG_SRC) as ImgKey[]).forEach((k) => img(k));
@@ -1117,7 +1094,7 @@ export function Se2d(props: { uid: string; members: Member[]; openGameId?: strin
   if (gameId) return <OnlineSe2d key={gameId} id={gameId} uid={props.uid} members={props.members} onBack={() => setGameId(null)} onSwitch={setGameId} />;
 
   const others = props.members.filter((m) => m.uid !== props.uid && m.approvalStatus === 'approved');
-  const live = games.filter((g) => g.status === 'invite' || g.status === 'playing');
+  const { live, waitingFor } = liveMatches;
   const nameOf = (g: Se2dGame, u: string) => props.members.find((m) => m.uid === u)?.displayName || g.names[g.players.indexOf(u)] || '…';
 
   return (
@@ -1154,6 +1131,13 @@ export function Se2d(props: { uid: string; members: Member[]; openGameId?: strin
               type="button"
               disabled={busy}
               onClick={async () => {
+                // Already waiting for him: open that one instead of sending another.
+                const open = waitingFor(m.uid);
+                if (open) {
+                  setPicking(false);
+                  setGameId(open.id);
+                  return;
+                }
                 setBusy(true);
                 try {
                   const id = await challenge({ uid: props.uid, name: me?.displayName || 'واحد' }, { uid: m.uid, name: m.displayName });
@@ -1184,7 +1168,7 @@ export function Se2d(props: { uid: string; members: Member[]; openGameId?: strin
                 <FaceCircle uid={opp} avatarKey={props.members.find((m) => m.uid === opp)?.avatarKey || ''} name={nameOf(g, opp)} size={30} />
                 <span className="flex-1 truncate text-right text-[13.5px] font-bold text-[#F1E6D4]">{nameOf(g, opp)}</span>
                 <span className={`text-[12px] font-bold ${waitingMe || g.status === 'playing' ? 'text-[#3DDC84]' : 'text-[#B9A68A]'}`}>
-                  {waitingMe ? 'يتحداك!' : g.status === 'invite' ? 'ننتظره يقبل' : 'شغّالة'}
+                  {g.status === 'invite' ? inviteLabel(g, props.uid) : 'شغّالة'}
                 </span>
               </button>
             );

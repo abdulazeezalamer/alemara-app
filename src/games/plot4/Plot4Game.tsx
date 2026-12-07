@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowClockwise, ArrowRight, Check, Flag, Robot, SpeakerHigh, SpeakerSlash, Sword, Timer, Trophy, Vibrate, X } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowRight, Flag, Robot, SpeakerHigh, SpeakerSlash, Sword, Timer, Trophy, Vibrate } from '@phosphor-icons/react';
 import type { Member } from '../../types/diwaniya';
 import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
@@ -41,6 +41,7 @@ import {
 } from './online';
 import { buzz, settings, sfx, unlockAudio } from './sfx';
 import { INVITE_SECONDS } from '../invites';
+import { InviteCard, inviteLabel, useLiveMatches } from '../challengeKit';
 
 const toAr = (n: number) => n.toLocaleString('ar-EG');
 const sideOfMove = (move: number): Side => (move % 2 === 0 ? 'r' : 'y');
@@ -1122,7 +1123,7 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
     else if (g.winner === 'draw') outcome = { text: 'تعادل 🤝', mine: 'draw' };
     else if (g.winner === mySide) outcome = { text: g.reason === 'left' ? 'فزت، خصمك طلع 🏆' : w ? 'فزت 🏆' : 'امتلت اللوحة، وفزت لأنك بديت ثاني 🏆', mine: 'win' };
     else outcome = { text: g.reason === 'left' ? 'خسرت بالانسحاب' : w ? 'خسرت هالمرة' : 'امتلت اللوحة، ويفوز اللي بدأ ثاني', mine: 'lose' };
-  } else if (g.status === 'declined') outcome = { text: mySide === 'r' ? 'ما رد أو ما قبل هالمرة' : 'انلغى التحدي', mine: 'draw' };
+  }
 
   const oppIdx: 0 | 1 = mySide === 'r' ? 1 : 0;
   const doRematch = async () => {
@@ -1130,6 +1131,27 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
     const id = await rematch(g, { uid: props.uid, name: name(meIdx) }, { uid: g.players[oppIdx], name: name(oppIdx) });
     props.onSwitch(id);
   };
+
+  // Not started yet: a plain card, not the board. Leaving it costs nothing.
+  if (g.status === 'invite' || g.status === 'declined') {
+    const backOut = () => {
+      if (g.status === 'invite' && mySide === 'r') void resign(g, props.uid);
+      props.onBack();
+    };
+    return (
+      <InviteCard
+        title="Plot4"
+        name={name(oppIdx)}
+        game={g}
+        uid={props.uid}
+        onAccept={() => void answer(g, true)}
+        onDecline={() => void answer(g, false).then(props.onBack)}
+        onCancel={() => void resign(g, props.uid).then(props.onBack)}
+        onRematch={() => void doRematch()}
+        onBack={backOut}
+      />
+    );
+  }
 
   const score = pair ? { r: pair[g.players[0]] ?? 0, y: pair[g.players[1]] ?? 0 } : null;
 
@@ -1152,9 +1174,9 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
       onPlay={(c) => play(g.id, props.uid, c).catch(() => false)}
       onBack={props.onBack}
       onLeave={
-        playing || (g.status === 'invite' && mySide === 'r')
+        playing
           ? () => {
-              if (playing) recordOnce(g.id, props.uid, 'loss');
+              recordOnce(g.id, props.uid, 'loss');
               void resign(g, props.uid);
             }
           : undefined
@@ -1163,30 +1185,10 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
         recordOnce(g.id, props.uid, 'loss');
         void resign(g, props.uid);
       } : undefined}
-      onRematch={g.status === 'done' || g.status === 'declined' ? doRematch : undefined}
+      onRematch={g.status === 'done' ? doRematch : undefined}
       againLabel="رجوع"
       onAgain={props.onBack}
-    >
-      {g.status === 'invite' && (
-        <div className="absolute inset-x-4 rounded-2xl bg-black/80 p-4 text-center backdrop-blur" style={{ top: '38%', zIndex: 96 }}>
-          {mySide === 'y' ? (
-            <>
-              <p className="mb-3 text-[15px] font-bold text-[#F1E6D4]">{name(0)} يتحداك بـ Plot4 ⚔️</p>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => answer(g, true)} className="flex-1 rounded-2xl bg-[#D4AF37] py-3 font-extrabold text-[#1A110B]">
-                  <Check weight="bold" className="ml-1 inline h-4 w-4" />أقبل
-                </button>
-                <button type="button" onClick={() => answer(g, false)} className="flex-1 rounded-2xl border border-[#D4AF37]/40 py-3 font-bold text-[#E8DAC6]">
-                  <X className="ml-1 inline h-4 w-4" />بعدين
-                </button>
-              </div>
-            </>
-          ) : (
-            <p className="text-[14px] text-[#E8DAC6]">وصله التحدي، ننتظره يقبل… لو ما رد خلال دقيقة ينلغى.</p>
-          )}
-        </div>
-      )}
-    </Stage>
+    />
   );
 }
 
@@ -1226,6 +1228,7 @@ export function Plot4(props: {
     if (props.openGameId) setScreen({ kind: 'online', id: props.openGameId });
   }, [props.openGameId]);
   useEffect(() => (screen.kind === 'lobby' ? watchMyGames(props.uid, setGames) : undefined), [screen.kind, props.uid]);
+  const { live, waitingFor } = useLiveMatches(games, props.uid, (g) => resign(g, props.uid));
   useEffect(() => preloadPictures(), []);
 
   // Matches nobody finished (both left) end with a point each; finished ones count once.
@@ -1250,7 +1253,6 @@ export function Plot4(props: {
     );
 
   const others = props.members.filter((m) => m.uid !== props.uid && m.approvalStatus === 'approved');
-  const live = games.filter((g) => g.status === 'invite' || g.status === 'playing');
   const recent = games.filter((g) => g.status === 'done').slice(0, 6);
   const nameOf = (g: OnlineGame, uid: string) =>
     props.members.find((m) => m.uid === uid)?.displayName || g.names[g.players.indexOf(uid)] || '…';
@@ -1284,6 +1286,13 @@ export function Plot4(props: {
               type="button"
               disabled={busy}
               onClick={async () => {
+                // Already waiting for him: open that one instead of sending another.
+                const open = waitingFor(m.uid);
+                if (open) {
+                  setPicking(false);
+                  setScreen({ kind: 'online', id: open.id });
+                  return;
+                }
                 setBusy(true);
                 try {
                   const id = await challenge({ uid: props.uid, name: me?.displayName || 'واحد' }, { uid: m.uid, name: m.displayName });
@@ -1315,7 +1324,7 @@ export function Plot4(props: {
                 <FaceCircle uid={opp} avatarKey={props.members.find((m) => m.uid === opp)?.avatarKey || ''} name={nameOf(g, opp)} size={30} />
                 <span className="flex-1 truncate text-right text-[13.5px] font-bold text-[#F1E6D4]">{nameOf(g, opp)}</span>
                 <span className={`text-[12px] font-bold ${waitingMe || myTurn ? 'text-[#3DDC84]' : 'text-[#B9A68A]'}`}>
-                  {waitingMe ? 'يتحداك!' : g.status === 'invite' ? 'ننتظره يقبل' : myTurn ? 'دورك' : 'دوره'}
+                  {g.status === 'invite' ? inviteLabel(g, props.uid) : myTurn ? 'دورك' : 'دوره'}
                 </span>
               </button>
             );

@@ -1,0 +1,172 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowClockwise, ArrowRight, Check, X } from '@phosphor-icons/react';
+import type { Timestamp } from 'firebase/firestore';
+import { INVITE_SECONDS } from './invites';
+
+/**
+ * One way for every one-vs-one game (Plot4, Arcane, SE2D) to handle challenges:
+ *  - a challenge lives one minute; after that it's gone from the lists, even if nobody closed it;
+ *  - my own old challenges get closed once when I open the game (one write each, once);
+ *  - one challenge per person: challenging him again opens the one already waiting;
+ *  - a match left «on» for hours (both gone) drops off the list;
+ *  - the waiting screen is a simple card (never the game board), and leaving it costs nothing.
+ */
+
+interface MatchLike {
+  id: string;
+  players: [string, string];
+  status: string;
+  createdAt: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+/** A match «on» with nothing written for this long was left by both: it's dropped from the list. */
+const DEAD_PLAYING_MS = 6 * 3600 * 1000;
+const deadPlaying = (g: MatchLike, now: number) => {
+  const at = g.updatedAt?.toMillis?.() ?? g.createdAt?.toMillis?.() ?? 0;
+  return g.status === 'playing' && at > 0 && now - at > DEAD_PLAYING_MS;
+};
+
+/** A little longer than the minute, so the challenger's own timer gets there first. */
+const GRACE_MS = 5000;
+
+/** ms left on a challenge (a challenge whose time isn't on the server yet counts as new). */
+export function inviteLeftMs(g: Pick<MatchLike, 'createdAt'>, now = Date.now()): number {
+  const at = g.createdAt?.toMillis?.() ?? 0;
+  if (!at) return INVITE_SECONDS * 1000;
+  return at + INVITE_SECONDS * 1000 - now;
+}
+
+export const inviteExpired = (g: MatchLike, now = Date.now()) => g.status === 'invite' && inviteLeftMs(g, now) < -GRACE_MS;
+
+/** Re-renders every second while `on` (for the countdowns). */
+export function useSecondTick(on: boolean) {
+  const [, set] = useState(0);
+  useEffect(() => {
+    if (!on) return;
+    const t = window.setInterval(() => set((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [on]);
+}
+
+/**
+ * The lobby's «مبارياتك الحين»: matches on, plus challenges still inside their minute — the newest
+ * one per person only. Also closes my own old challenges (once each) with the game's `cancel`.
+ */
+export function useLiveMatches<G extends MatchLike>(games: G[], uid: string, cancel: (g: G) => unknown) {
+  const closed = useRef(new Set<string>());
+  const now = Date.now();
+  useEffect(() => {
+    for (const g of games) {
+      if (g.players[0] !== uid || !inviteExpired(g) || closed.current.has(g.id)) continue;
+      closed.current.add(g.id);
+      void Promise.resolve(cancel(g)).catch(() => {});
+    }
+  }, [games, uid]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const seen = new Set<string>();
+  const live = games
+    .filter((g) => (g.status === 'playing' && !deadPlaying(g, now)) || (g.status === 'invite' && !inviteExpired(g, now)))
+    .sort((a, b) => (b.createdAt?.toMillis?.() ?? Date.now()) - (a.createdAt?.toMillis?.() ?? Date.now()))
+    .filter((g) => {
+      if (g.status !== 'invite') return true;
+      const key = `${g.players[0]}>${g.players[1]}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  useSecondTick(live.some((g) => g.status === 'invite'));
+
+  /** My challenge to this one that's still waiting (open it instead of sending another). */
+  const waitingFor = (them: string) => live.find((g) => g.status === 'invite' && g.players[0] === uid && g.players[1] === them);
+  return { live, waitingFor };
+}
+
+/** «ننتظره يقبل · ٤٠ث» / «يتحداك! · ٤٠ث» for a lobby row. */
+export function inviteLabel(g: MatchLike, uid: string): string {
+  const s = Math.max(0, Math.ceil(inviteLeftMs(g) / 1000));
+  return `${g.players[1] === uid ? 'يتحداك!' : 'ننتظره يقبل'} · ${s.toLocaleString('ar')}ث`;
+}
+
+/** The screen of a challenge that hasn't started (waiting, declined or run out). Leaving it costs nothing. */
+export function InviteCard(props: {
+  title: string;
+  name: string;
+  game: MatchLike;
+  uid: string;
+  busy?: boolean;
+  onAccept: () => void;
+  onDecline: () => void;
+  onCancel: () => void;
+  onRematch: () => void;
+  onBack: () => void;
+}) {
+  const { game: g, uid } = props;
+  const challenger = g.players[0] === uid;
+  const expired = g.status === 'invite' && inviteLeftMs(g) <= 0;
+  useSecondTick(g.status === 'invite' && !expired);
+  const secs = Math.max(0, Math.ceil(inviteLeftMs(g) / 1000));
+  const over = g.status === 'declined' || expired;
+
+  return (
+    <div dir="rtl" className="space-y-3 py-6">
+      <div className="flex items-center gap-2">
+        <button type="button" onClick={props.onBack} aria-label="رجوع" className="flex h-10 w-10 items-center justify-center rounded-full text-[#D4AF37] active:bg-white/10">
+          <ArrowRight weight="duotone" className="h-5 w-5" />
+        </button>
+        <h1 className="font-display text-lg font-extrabold text-[#F3D98B]">
+          {props.title} · {props.name}
+        </h1>
+      </div>
+      <div className="rounded-2xl bg-white/[0.05] p-4 text-center">
+        {over ? (
+          <>
+            <p className="mb-3 text-[14px] text-[#E8DAC6]">{challenger ? 'ما رد أو ما قبل هالمرة.' : 'انتهى التحدي.'}</p>
+            <div className="flex justify-center gap-2">
+              <button
+                type="button"
+                disabled={props.busy}
+                onClick={props.onRematch}
+                className="flex items-center gap-1 rounded-xl bg-[#D4AF37] px-4 py-2 text-[13px] font-extrabold text-[#1A110B] disabled:opacity-60"
+              >
+                <ArrowClockwise weight="bold" className="h-4 w-4" /> {challenger ? 'تحدّه مرة ثانية' : 'تحدّه أنت'}
+              </button>
+              <button type="button" onClick={props.onBack} className="rounded-xl border border-white/20 px-4 py-2 text-[13px] font-bold text-[#E8DAC6]">
+                رجوع
+              </button>
+            </div>
+          </>
+        ) : challenger ? (
+          <>
+            <p className="mb-1 text-[14px] text-[#E8DAC6]">وصله التحدي، ننتظره يقبل… وأول ما يقبل تبدأ المباراة عندكم الاثنين.</p>
+            <p className="mb-3 font-display text-[22px] font-black text-[#F3D98B]">{secs.toLocaleString('ar')}ث</p>
+            <button
+              type="button"
+              disabled={props.busy}
+              onClick={props.onCancel}
+              className="rounded-xl border border-white/20 px-4 py-2 text-[13px] font-bold text-[#E8DAC6] disabled:opacity-60"
+            >
+              إلغاء التحدي
+            </button>
+          </>
+        ) : (
+          <>
+            <p className="mb-3 text-[15px] font-bold text-[#F1E6D4]">
+              {props.name} يتحداك بـ {props.title} <span className="text-[13px] text-[#B9A68A]">· {secs.toLocaleString('ar')}ث</span>
+            </p>
+            <div className="flex gap-2">
+              <button type="button" disabled={props.busy} onClick={props.onAccept} className="flex-1 rounded-2xl bg-[#D4AF37] py-3 font-extrabold text-[#1A110B] disabled:opacity-60">
+                <Check weight="bold" className="ml-1 inline h-4 w-4" />
+                أقبل
+              </button>
+              <button type="button" disabled={props.busy} onClick={props.onDecline} className="flex-1 rounded-2xl border border-[#D4AF37]/40 py-3 font-bold text-[#E8DAC6] disabled:opacity-60">
+                <X className="ml-1 inline h-4 w-4" />
+                بعدين
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
