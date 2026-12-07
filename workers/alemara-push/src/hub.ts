@@ -8,6 +8,7 @@
  *   - «يكتب…»                                                           (typing)
  *   - which chat each member has open                                   (view)
  *   - «قرأ الرسالة»: how far each member has read each chat               (read)
+ *   - one-vs-one game shots (SE2D): kept per match so a phone can catch up (g:*)
  *
  * Free-plan friendly: SQLite-backed class, the WebSocket Hibernation API (an idle hub isn't billed),
  * and "ping"→"pong" answered by Cloudflare itself without waking the hub.
@@ -56,6 +57,16 @@ const threadPeer = (thread: string, uid: string): string | null => {
   if (thread.endsWith(`_${uid}`)) return thread.slice(0, thread.length - uid.length - 1) || null;
   return null;
 };
+
+/** A match's shots (one-vs-one games), kept so a phone that comes back can catch up. */
+interface GameLog {
+  players: [string, string];
+  shots: unknown[];
+  at: number;
+}
+const GAME_KEEP_MS = 12 * 3600 * 1000;
+const GAME_MAX_SHOTS = 400;
+const isGameId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(v);
 
 /** A ring is kept this long for a phone that opens the app from the push. */
 const RING_KEEP_MS = 45_000;
@@ -208,6 +219,12 @@ export class Hub extends DurableObject {
       return;
     }
 
+    /* ---- one-vs-one games: the match's shots ---- */
+    if (t === 'g:shot' || t === 'g:sync') {
+      await this.gameMsg(ws, me, m);
+      return;
+    }
+
     /* ---- relayed to one member: calls and majlis pairs ---- */
     if (!(t.startsWith('call:') || t.startsWith('mj:')) || !isUid(m.to)) return;
     const to = m.to;
@@ -319,6 +336,68 @@ export class Hub extends DurableObject {
 
   private broadcastMajlis(except?: WebSocket) {
     this.broadcast({ t: 'mj:state', list: this.majlis(except) }, except);
+  }
+
+  /**
+   * g:sync {gid}             → g:log {gid, shots}          (the whole list, to me)
+   * g:shot {gid, to, n, s}   → g:ok to me, g:shot to him   (only if n is the next number;
+   *                            otherwise g:log so I catch up)
+   * The first shot of a match sets its two players; nobody else can read or add to it.
+   */
+  private async gameMsg(ws: WebSocket, me: Att, m: Msg) {
+    if (!isGameId(m.gid)) return;
+    const gid = m.gid;
+    const key = `gm:${gid}`;
+    let rec = await this.ctx.storage.get<GameLog>(key);
+    if (rec && !rec.players.includes(me.uid)) return;
+    const reply = (shots: unknown[]) => {
+      try {
+        ws.send(JSON.stringify({ t: 'g:log', gid, shots }));
+      } catch {
+        // gone
+      }
+    };
+    if (m.t === 'g:sync') {
+      reply(rec?.shots || []);
+      return;
+    }
+    const to = m.to;
+    const n = m.n;
+    const shot = m.s;
+    if (!isUid(to) || to === me.uid || (rec && !rec.players.includes(to))) return;
+    if (typeof n !== 'number' || !shot || typeof shot !== 'object' || JSON.stringify(shot).length > 200) return;
+    if (!rec) {
+      await this.sweepGames();
+      rec = { players: [me.uid, to], shots: [], at: Date.now() };
+    }
+    if (n !== rec.shots.length || rec.shots.length >= GAME_MAX_SHOTS) {
+      reply(rec.shots);
+      return;
+    }
+    rec.shots.push(shot);
+    rec.at = Date.now();
+    await this.ctx.storage.put(key, rec);
+    try {
+      ws.send(JSON.stringify({ t: 'g:ok', gid, n }));
+    } catch {
+      // gone
+    }
+    const out = JSON.stringify({ t: 'g:shot', gid, n, s: shot, from: me.uid });
+    for (const s of [...this.ctx.getWebSockets(to), ...this.ctx.getWebSockets(me.uid)]) {
+      if (s === ws) continue;
+      try {
+        s.send(out);
+      } catch {
+        // closed under us
+      }
+    }
+  }
+
+  /** Old matches' shots go (checked when a new match starts). */
+  private async sweepGames() {
+    const all = await this.ctx.storage.list<GameLog>({ prefix: 'gm:' });
+    const old = [...all].filter(([, v]) => !v || Date.now() - v.at > GAME_KEEP_MS).map(([k]) => k);
+    if (old.length) await this.ctx.storage.delete(old);
   }
 
   private async pendingRings(uid: string): Promise<Ring[]> {
