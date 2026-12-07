@@ -93,6 +93,7 @@ interface Layout {
   step: number; // one row's height
   size: number; // the crate picture's size
   railH: number; // the rail zone above the board
+  lift: number; // how high the board stands off the floor
   width: number;
   height: number;
 }
@@ -100,6 +101,9 @@ interface Layout {
 /** The crate pictures are 192px with the crate ~176px wide, standing 4px off the bottom. */
 const CRATE_W = 176 / 192;
 const CRATE_FOOT = 4 / 192;
+/** The board stands one row above the floor line; the rail hangs three rows above the top row. */
+const LIFT_ROWS = 1;
+const RAIL_ROWS = 3;
 
 function useLayout(ref: React.RefObject<HTMLDivElement | null>, hudH: number) {
   const [box, setBox] = useState({ w: 360, h: 700 });
@@ -116,13 +120,14 @@ function useLayout(ref: React.RefObject<HTMLDivElement | null>, hudH: number) {
     const STEP = 0.8; // rows overlap a little: the box above sits on the one below
     const floor = box.h * 0.07;
     const byW = (box.w - 20) / COLS;
-    const byH = (box.h - hudH - 40 - floor - 24) / (ROWS * STEP + 1.9);
+    // + the board raised one row off the floor, and the rail three rows higher than the top row.
+    const byH = (box.h - hudH - 40 - floor - 24) / (ROWS * STEP + 1.9 + (LIFT_ROWS + RAIL_ROWS) * STEP);
     const cell = Math.max(26, Math.min(70, Math.floor(Math.min(byW, byH))));
     const size = cell / CRATE_W;
     const step = cell * STEP;
-    const railH = size * 1.25;
+    const railH = size * 1.25 + RAIL_ROWS * step;
     const boardH = ROWS * step + (size - step);
-    return { cell, step, size, railH, width: cell * COLS, height: railH + boardH };
+    return { cell, step, size, railH, lift: LIFT_ROWS * step, width: cell * COLS, height: railH + boardH };
   }, [box.w, box.h, hudH]);
 }
 
@@ -733,7 +738,7 @@ function Stage(props: StageProps) {
         <div className="flex-1" />
 
         {/* Rail + board */}
-        <div className="relative mx-auto shrink-0" style={{ width: L.width, height: L.height, marginBottom: '7vh' }} dir="ltr">
+        <div className="relative mx-auto shrink-0" style={{ width: L.width, height: L.height, marginBottom: `calc(7vh + ${L.lift}px)` }} dir="ltr">
           <div ref={boardRef} className="absolute inset-0">
             {/* The rail */}
             <div className="pointer-events-none absolute" style={{ left: -railH * 0.6, right: -railH * 0.6, top: hangFoot - L.size * 0.5 - railH / 2, height: railH, zIndex: 2 }}>
