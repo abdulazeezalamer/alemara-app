@@ -1,3 +1,5 @@
+import { playThroughSilentSwitch } from '../iosAudio';
+
 /**
  * Plot4 sounds, made on the phone with Web Audio (no files to download), plus the
  * vibration and the two switches (sound, screen shake) kept on this phone.
@@ -40,6 +42,7 @@ export const settings = {
 
 /** Call from a touch: phones only let sound start after the player touched the screen. */
 export function unlockAudio() {
+  playThroughSilentSwitch();
   try {
     if (!ctx) {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;

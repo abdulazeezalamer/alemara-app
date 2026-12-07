@@ -127,7 +127,29 @@
           post({ t: 'audio', locked: started && !paused && audioLocked() });
         }
         /* Called synchronously from a tap (here or in the app). */
+        /* iPhone on silent mutes game sound: mark this as playback (like a video) inside the tap. */
+        var silentEl = null;
+        function playThroughSilentSwitch() {
+          try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (err) {}
+          try {
+            if (!silentEl) {
+              var n = 4000, b = new Uint8Array(44 + n), dv = new DataView(b.buffer);
+              var w = function (o, s) { for (var i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+              w(0, 'RIFF'); dv.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); dv.setUint32(16, 16, true);
+              dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, 8000, true); dv.setUint32(28, 8000, true);
+              dv.setUint16(32, 1, true); dv.setUint16(34, 8, true); w(36, 'data'); dv.setUint32(40, n, true);
+              for (var i = 44; i < b.length; i++) b[i] = 128;
+              var bin = ''; for (var j = 0; j < b.length; j++) bin += String.fromCharCode(b[j]);
+              silentEl = document.createElement('audio');
+              silentEl.setAttribute('x-webkit-airplay', 'deny');
+              silentEl.loop = true;
+              silentEl.src = 'data:audio/wav;base64,' + btoa(bin);
+            }
+            if (silentEl.paused) { var p = silentEl.play(); if (p && p.catch) p.catch(function () {}); }
+          } catch (err) {}
+        }
         window.alemaraUnlockAudio = function () {
+          playThroughSilentSwitch();
           if (paused) return;
           audioContexts().forEach(function (c) {
             if (c.state !== 'running') c.resume().catch(function () {});
