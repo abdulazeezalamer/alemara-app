@@ -1233,6 +1233,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    // A photo or a clip picked from «ملف» goes as a photo / clip (Android galleries often go through here).
+    const name = file.name.toLowerCase();
+    if ((file.type.startsWith('image/') && !/svg|gif/.test(file.type)) || /\.(jpe?g|png|heic|heif|webp|bmp)$/.test(name)) return handleImagePick(e);
+    // A clip too big for the clip path still goes as a file (as before).
+    const isClip = file.type.startsWith('video/') || /\.(mp4|mov|m4v|3gp|webm)$/.test(name);
+    if (isClip && file.size * 1.4 < VALIDATION_LIMITS.MEDIA_DATA_URL_MAX) return handleVideoPick(e);
     setSending(true);
     setErrorNote('');
     try {
