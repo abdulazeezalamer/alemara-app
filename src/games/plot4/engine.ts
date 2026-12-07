@@ -74,14 +74,29 @@ function mix(seed: number, n: number): number {
 }
 
 /** Same box for both phones: chosen from the game's seed and the move number. */
-export function boxFor(seed: number, move: number): Kind {
-  if (move < 2) return 'n';
+function rawBox(seed: number, move: number): Kind {
   const r = mix(seed, move);
-  if (r < 0.07) return 'lock';
-  if (r < 0.15) return 'arrow';
-  if (r < 0.22) return 'bomb';
+  // About one special box in ten, the three kinds equally likely.
+  if (r < 0.1 / 3) return 'lock';
+  if (r < 0.2 / 3) return 'arrow';
+  if (r < 0.1) return 'bomb';
   return 'n';
 }
+
+/** The first two drops are plain, and a special box is never followed by another one. */
+export function boxFor(seed: number, move: number): Kind {
+  if (move < 2) return 'n';
+  let prev: Kind = 'n';
+  let k: Kind = 'n';
+  for (let m = 2; m <= move; m += 1) {
+    k = prev !== 'n' ? 'n' : rawBox(seed, m);
+    prev = k;
+  }
+  return k;
+}
+
+/** If the whole board fills up with no four, the player who started second (yellow) wins. */
+export const FULL_BOARD_WINNER: Side = 'y';
 
 /** Where the spin stops for this move (same on both phones). */
 export function turnFor(seed: number, move: number): Turn {

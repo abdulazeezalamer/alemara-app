@@ -14,7 +14,7 @@ import {
 import { db } from '../../firebaseConfig';
 import { createSafeId } from '../../utils/media';
 import { sendPush } from '../../utils/push';
-import { boxFor, decode, drop, encode, isFull, nearestOpen, other, turnFor, winnerAfter, type Side } from './engine';
+import { FULL_BOARD_WINNER, boxFor, decode, drop, encode, isFull, nearestOpen, other, turnFor, winnerAfter, type Side } from './engine';
 
 /**
  * plot4Games/{id}: one match between two members.
@@ -130,12 +130,12 @@ export async function play(gameId: string, uid: string, col: number): Promise<bo
       turn: other(side),
       lastCol: col,
       status: done ? 'done' : 'playing',
-      winner: w ? w.side : done ? 'draw' : '',
+      winner: w ? w.side : done ? FULL_BOARD_WINNER : '',
       reason: w ? 'four' : '',
       turnAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    ended = done ? { players: g.players, winnerUid: w ? g.players[w.side === 'r' ? 0 : 1] : null } : null;
+    ended = done ? { players: g.players, winnerUid: g.players[(w ? w.side : FULL_BOARD_WINNER) === 'r' ? 0 : 1] } : null;
     return true;
   });
   if (ok && ended) void bumpPair(ended);

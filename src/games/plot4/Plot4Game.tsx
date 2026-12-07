@@ -5,6 +5,7 @@ import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
 import {
   COLS,
+  FULL_BOARD_WINNER,
   ROWS,
   boxFor,
   botMove,
@@ -935,11 +936,11 @@ function BotMatch({ me, uid, level, onBack }: { me: Member | undefined; uid: str
     setBoard(res.board);
     setMoves(m + 1);
     const w = winnerAfter(res.board, side);
-    const r = w ? { winner: w.side, line: w.line } : isFull(res.board) ? { winner: 'draw' as const, line: null } : null;
+    const r = w ? { winner: w.side, line: w.line } : isFull(res.board) ? { winner: FULL_BOARD_WINNER, line: null } : null;
     if (r) {
       setResult(r);
-      if (r.winner !== 'draw') setScore((sc) => ({ ...sc, [r.winner as Side]: sc[r.winner as Side] + 1 }));
-      recordOnce(`bot:${s}`, uid, r.winner === 'draw' ? 'draw' : r.winner === 'r' ? 'win' : 'loss');
+      setScore((sc) => ({ ...sc, [r.winner]: sc[r.winner] + 1 }));
+      recordOnce(`bot:${s}`, uid, r.winner === 'r' ? 'win' : 'loss');
     }
     return true;
   };
@@ -988,7 +989,7 @@ function BotMatch({ me, uid, level, onBack }: { me: Member | undefined; uid: str
       ? { text: 'تعادل 🤝', mine: 'draw' }
       : result.winner === 'r'
         ? { text: 'فزت على الكمبيوتر 🏆', mine: 'win' }
-        : { text: 'غلبك الكمبيوتر هالمرة', mine: 'lose' }
+        : { text: result.line ? 'غلبك الكمبيوتر هالمرة' : 'امتلت اللوحة، ويفوز اللي بدأ ثاني', mine: 'lose' }
     : null;
 
   return (
@@ -1065,8 +1066,8 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
   if (g.status === 'done') {
     if (g.reason === 'abandoned') outcome = { text: 'ما كملت، طلعتوا الاثنين (نقطة لكل واحد)', mine: 'draw' };
     else if (g.winner === 'draw') outcome = { text: 'تعادل 🤝', mine: 'draw' };
-    else if (g.winner === mySide) outcome = { text: g.reason === 'left' ? 'فزت، خصمك طلع 🏆' : 'فزت 🏆', mine: 'win' };
-    else outcome = { text: g.reason === 'left' ? 'خسرت بالانسحاب' : 'خسرت هالمرة', mine: 'lose' };
+    else if (g.winner === mySide) outcome = { text: g.reason === 'left' ? 'فزت، خصمك طلع 🏆' : w ? 'فزت 🏆' : 'امتلت اللوحة، وفزت لأنك بديت ثاني 🏆', mine: 'win' };
+    else outcome = { text: g.reason === 'left' ? 'خسرت بالانسحاب' : w ? 'خسرت هالمرة' : 'امتلت اللوحة، ويفوز اللي بدأ ثاني', mine: 'lose' };
   } else if (g.status === 'declined') outcome = { text: 'ما قبل التحدي هالمرة', mine: 'draw' };
 
   const score = pair ? { r: pair[g.players[0]] ?? 0, y: pair[g.players[1]] ?? 0 } : null;
