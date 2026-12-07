@@ -41,7 +41,9 @@ export async function uploadToR2(
   blob: Blob,
   kind: string,
   mimeType: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** Seconds the file may live (a story). The Worker deletes it when the time is up. */
+  ttlSec?: number
 ): Promise<{ key: string; size: number } | null> {
   if (!r2Enabled()) return null;
   const user = auth.currentUser;
@@ -54,6 +56,7 @@ export async function uploadToR2(
         Authorization: `Bearer ${token}`,
         'Content-Type': (mimeType || 'application/octet-stream').slice(0, 64),
         'X-Media-Kind': kind,
+        ...(ttlSec && ttlSec > 0 ? { 'X-Media-Ttl': String(Math.round(ttlSec)) } : {}),
       },
       body: blob,
       signal,
@@ -70,6 +73,24 @@ export async function uploadToR2(
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') throw e;
     return null;
+  }
+}
+
+/** Deletes my own file from R2 for good. Best effort: never throws. */
+export async function deleteFromR2(key: string): Promise<void> {
+  if (!key || !r2Enabled()) return;
+  const user = auth.currentUser;
+  if (!user) return;
+  try {
+    const token = await user.getIdToken();
+    await fetch(`${MEDIA_BASE}/media/delete`, {
+      method: 'POST',
+      keepalive: true,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key }),
+    });
+  } catch {
+    // the Worker's hourly sweep still removes story files
   }
 }
 

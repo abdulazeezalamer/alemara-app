@@ -12,7 +12,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebaseConfig';
 import { VALIDATION_LIMITS } from '../types/diwaniya';
-import { cacheDelete, cacheGet, cachePut, disableR2, downloadFromR2, uploadToR2 } from './mediaStore';
+import { cacheDelete, cacheGet, cachePut, deleteFromR2, disableR2, downloadFromR2, uploadToR2 } from './mediaStore';
 
 const memoryMediaCache = new Map<string, string>();
 const memoryVoiceBlobUrlCache = new Map<string, string>();
@@ -252,6 +252,8 @@ export async function uploadMediaAsset(params: {
   kind: 'avatar' | 'portrait' | 'chat_image' | 'chat_voice' | 'chat_video' | 'chat_file';
   mimeType: string;
   dataUrl: string;
+  /** Seconds the file may live in R2 (a story); it is deleted for good after that. */
+  ttlSec?: number;
 }): Promise<string> {
   if (params.dataUrl.length > VALIDATION_LIMITS.MEDIA_DATA_URL_MAX) {
     throw new Error('حجم الملف يتجاوز الحد المسموح به');
@@ -260,7 +262,7 @@ export async function uploadMediaAsset(params: {
   const path = `media/${mediaId}`;
   try {
     const asBlob = dataUrlToBlob(params.dataUrl);
-    const r2 = asBlob ? await uploadToR2(asBlob, params.kind, params.mimeType) : null;
+    const r2 = asBlob ? await uploadToR2(asBlob, params.kind, params.mimeType, undefined, params.ttlSec) : null;
     if (await writeR2MediaDoc({ mediaId, ownerUid: params.ownerUid, kind: params.kind, mimeType: params.mimeType, r2 })) {
       memoryMediaCache.set(mediaId, params.dataUrl);
       void cachePut(mediaId, { dataUrl: params.dataUrl });
@@ -454,7 +456,7 @@ export async function fetchVoiceBlobUrl(
 /* ---------- Large media (stories): chunked upload, same free Firestore approach ---------- */
 
 /**
- * Uploads any blob (e.g. a 30-second story video) as a media doc + base64 chunks,
+ * Uploads any blob (e.g. a 40-second story video) as a media doc + base64 chunks,
  * like voice notes. Chunks are written a few at a time to stay under request limits.
  */
 export async function uploadChunkedBlobAsset(params: {
@@ -465,6 +467,8 @@ export async function uploadChunkedBlobAsset(params: {
   onProgress?: (fraction: number) => void;
   /** Stops between batches; what was written so far is deleted. */
   signal?: AbortSignal;
+  /** Seconds the file may live in R2 (a story); it is deleted for good after that. */
+  ttlSec?: number;
 }): Promise<string> {
   const aborted = () => {
     if (params.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
@@ -475,7 +479,7 @@ export async function uploadChunkedBlobAsset(params: {
   const parentPath = `media/${mediaId}`;
   try {
     params.onProgress?.(0.05);
-    const r2 = await uploadToR2(params.blob, params.kind, cleanMime, params.signal);
+    const r2 = await uploadToR2(params.blob, params.kind, cleanMime, params.signal, params.ttlSec);
     aborted();
     if (await writeR2MediaDoc({ mediaId, ownerUid: params.ownerUid, kind: params.kind, mimeType: cleanMime, r2 })) {
       params.onProgress?.(1);
@@ -568,6 +572,14 @@ export async function deleteMediaAsset(mediaId: string): Promise<void> {
     }
   } catch {
     // no chunks / no access
+  }
+  // A file kept in R2: take it out of there too (one read of the tiny media doc).
+  try {
+    const snap = await getDoc(doc(db, 'media', mediaId));
+    const r2Key = snap.exists() ? String(snap.data().r2Key || '') : '';
+    if (r2Key) await deleteFromR2(r2Key);
+  } catch {
+    // no access / offline: the doc still goes below
   }
   const { deleteDoc } = await import('firebase/firestore');
   await deleteDoc(doc(db, 'media', mediaId)).catch(() => {});
@@ -681,7 +693,7 @@ export async function compressVideoForStory(
 
   if (!canRecord || !mimeType) {
     if (fullDuration > opts.maxSec + 0.5) {
-      throw new Error('المقطع لازم ما يزيد عن ٣٠ ثانية');
+      throw new Error('المقطع لازم ما يزيد عن ٤٠ ثانية');
     }
     return { blob: file, mimeType: file.type || 'video/quicktime', durationSec: Math.round(want) };
   }
@@ -801,7 +813,7 @@ export async function compressVideoForStory(
     }
     throw new Error(
       fullDuration > opts.maxSec + 0.5
-        ? 'ما قدرنا نقص المقطع على هالجهاز، اختر مقطع ما يزيد عن ٣٠ ثانية'
+        ? 'ما قدرنا نقص المقطع على هالجهاز، اختر مقطع ما يزيد عن ٤٠ ثانية'
         : 'ما قدرنا نجهّز المقطع على هالجهاز، جرّب مقطع ثاني'
     );
   } finally {

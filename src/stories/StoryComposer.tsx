@@ -16,7 +16,9 @@ import { STORY_BACKGROUNDS } from './StoriesProvider';
 import { textStorySize } from './StoryViewer';
 
 const FONT: React.CSSProperties = { fontFamily: "'Tajawal', 'Cairo', sans-serif" };
-const MAX_VIDEO_SEC = 30;
+const MAX_VIDEO_SEC = 40;
+/** Story files live 24 h; R2 gets one more hour as a margin, then deletes them for good. */
+const STORY_FILE_TTL_SEC = 25 * 60 * 60;
 
 type Draft =
   | { kind: 'image'; file: File; url: string }
@@ -128,7 +130,7 @@ export const StoryComposer: React.FC<{
           duration: check.duration || out.durationSec,
           converted: out.blob !== file,
         });
-        if (probe.duration > MAX_VIDEO_SEC + 0.5) toast('المقطع أطول من ٣٠ ثانية، أخذنا أول ٣٠ ثانية');
+        if (probe.duration > MAX_VIDEO_SEC + 0.5) toast('المقطع أطول من ٤٠ ثانية، أخذنا أول ٤٠ ثانية');
       } else if (isImageFile(file)) {
         setDraft({ kind: 'image', file, url: URL.createObjectURL(file) });
       } else {
@@ -170,6 +172,7 @@ export const StoryComposer: React.FC<{
             kind: 'chat_image',
             mimeType,
             dataUrl: await blobToDataUrl(blob),
+            ttlSec: STORY_FILE_TTL_SEC,
           });
         } else {
           mediaRef = await uploadChunkedBlobAsset({
@@ -178,6 +181,7 @@ export const StoryComposer: React.FC<{
             mimeType,
             blob,
             onProgress: setProgress,
+            ttlSec: STORY_FILE_TTL_SEC,
           });
         }
         await onPublish({ type: 'image', mediaRef, mimeType, text: '', bg: '', caption: caption.trim(), durationSec: 6 });
@@ -203,6 +207,7 @@ export const StoryComposer: React.FC<{
             mimeType: out.mimeType,
             blob: out.blob,
             onProgress: (f) => setProgress(base + f * (1 - base)),
+            ttlSec: STORY_FILE_TTL_SEC,
           });
         } catch (err) {
           console.warn('[story] video upload failed', err);
@@ -293,7 +298,7 @@ export const StoryComposer: React.FC<{
                 )}
               </div>
             )}
-            <p className="mt-3 text-center text-[11.5px] text-[#8E7963]">يختفي بعد ٢٤ ساعة · المقطع لين ٣٠ ثانية</p>
+            <p className="mt-3 text-center text-[11.5px] text-[#8E7963]">يختفي بعد ٢٤ ساعة · المقطع لين ٤٠ ثانية</p>
             {inputs}
           </div>
         </div>
@@ -373,7 +378,7 @@ export const StoryComposer: React.FC<{
         <div className="space-y-2.5 px-3 pb-[calc(env(safe-area-inset-bottom)+14px)]">
           {tooLong && (
             <div className="rounded-2xl border border-[#D4AF37]/30 bg-[#1E130C] p-3">
-              <p className="text-[13px] font-bold text-[#F3D98B]">المقطع لازم ما يزيد عن ٣٠ ثانية — اختر من وين يبدأ:</p>
+              <p className="text-[13px] font-bold text-[#F3D98B]">المقطع لازم ما يزيد عن ٤٠ ثانية — اختر من وين يبدأ:</p>
               <input
                 type="range"
                 min={0}
