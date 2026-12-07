@@ -566,8 +566,9 @@ async function sendFcm(env: Env, token: string, p: PushPayload): Promise<FcmResu
         },
         webpush: {
           headers: {
-            Urgency: p.type === 'call' ? 'high' : 'normal',
-            TTL: p.type === 'call' ? '45' : String(24 * 3600),
+            // A challenge only matters for a minute or so: it goes out at once, and not a day late.
+            Urgency: p.type === 'call' || p.type === 'game' ? 'high' : 'normal',
+            TTL: p.type === 'call' ? '45' : p.type === 'game' ? '600' : String(24 * 3600),
           },
         },
       },

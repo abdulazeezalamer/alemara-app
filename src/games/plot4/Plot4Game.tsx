@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, Robot, SpeakerHigh, SpeakerSlash, Sword, Timer, Trophy, Vibrate, X } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowRight, Check, Flag, Robot, SpeakerHigh, SpeakerSlash, Sword, Timer, Trophy, Vibrate, X } from '@phosphor-icons/react';
 import type { Member } from '../../types/diwaniya';
 import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
@@ -31,6 +31,7 @@ import {
   claimAbandoned,
   closeIfStale,
   play,
+  rematch,
   resign,
   sideOf,
   watchGame,
@@ -39,6 +40,7 @@ import {
   type Plot4Game as OnlineGame,
 } from './online';
 import { buzz, settings, sfx, unlockAudio } from './sfx';
+import { INVITE_SECONDS } from '../invites';
 
 const toAr = (n: number) => n.toLocaleString('ar-EG');
 const sideOfMove = (move: number): Side => (move % 2 === 0 ? 'r' : 'y');
@@ -347,6 +349,10 @@ interface StageProps {
   onLeave?: () => void;
   againLabel?: string;
   onAgain?: () => void;
+  /** Online: end the match now (a loss) and stay to see the result. */
+  onEnd?: () => void;
+  /** Online: «إعادة التحدي» with the same one. */
+  onRematch?: () => Promise<void>;
   children?: React.ReactNode;
 }
 
@@ -368,7 +374,8 @@ function Stage(props: StageProps) {
   const [pending, setPending] = useState<{ moves: number; board: Board } | null>(null);
   const [readyAt, setReadyAt] = useState(Date.now());
   const [now, setNow] = useState(Date.now());
-  const [askLeave, setAskLeave] = useState(false);
+  const [askLeave, setAskLeave] = useState<false | 'back' | 'end'>(false);
+  const [rematching, setRematching] = useState(false);
   const [soundOn, setSoundOn] = useState(settings.sound);
   const [shakeOn, setShakeOn] = useState(settings.shake);
   const dragging = useRef(false);
@@ -703,14 +710,23 @@ function Stage(props: StageProps) {
         <div className="flex shrink-0 items-center justify-between px-2">
           <button
             type="button"
-            onClick={() => (props.onLeave ? setAskLeave(true) : props.onBack())}
+            onClick={() => (props.onLeave ? setAskLeave('back') : props.onBack())}
             aria-label="رجوع"
             className="flex h-10 w-10 items-center justify-center rounded-full text-[#E9E2D6] active:bg-white/10"
           >
             <ArrowRight weight="bold" className="h-5 w-5" />
           </button>
           <span className="truncate px-2 text-[12.5px] font-bold text-[#9C9284]">{props.title}</span>
-          <div className="flex">
+          <div className="flex items-center">
+            {props.playing && props.onLeave && (
+              <button
+                type="button"
+                onClick={() => setAskLeave('end')}
+                className="ml-1 flex items-center gap-1 rounded-full border border-white/15 px-2.5 py-1.5 text-[12px] font-bold text-[#E9E2D6] active:bg-white/10"
+              >
+                <Flag weight="fill" className="h-3.5 w-3.5 text-[#E07A6A]" /> إنهاء
+              </button>
+            )}
             <button
               type="button"
               aria-label={soundOn ? 'اكتم الصوت' : 'شغّل الصوت'}
@@ -845,28 +861,57 @@ function Stage(props: StageProps) {
             <Trophy weight="duotone" className="h-6 w-6 shrink-0" />
             {shownOutcome.text}
           </span>
-          <button type="button" onClick={props.onAgain || props.onBack} className="shrink-0 rounded-xl bg-[#D4AF37] px-4 py-2 text-[13px] font-extrabold text-[#1A110B]">
-            {props.againLabel || 'مرة ثانية'}
-          </button>
+          <div className="flex shrink-0 gap-2">
+            {props.onRematch && (
+              <button
+                type="button"
+                disabled={rematching}
+                onClick={() => {
+                  setRematching(true);
+                  props.onRematch!().finally(() => setRematching(false));
+                }}
+                className="flex items-center gap-1 rounded-xl bg-[#D4AF37] px-3 py-2 text-[13px] font-extrabold text-[#1A110B] disabled:opacity-60"
+              >
+                <ArrowClockwise weight="bold" className="h-4 w-4" /> {rematching ? '…' : 'إعادة التحدي'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={props.onAgain || props.onBack}
+              className={
+                props.onRematch
+                  ? 'rounded-xl border border-white/20 px-3 py-2 text-[13px] font-bold text-white/85'
+                  : 'rounded-xl bg-[#D4AF37] px-4 py-2 text-[13px] font-extrabold text-[#1A110B]'
+              }
+            >
+              {props.againLabel || 'مرة ثانية'}
+            </button>
+          </div>
         </div>
       )}
 
       {askLeave && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/60 p-6" style={{ zIndex: 99 }}>
           <div className="w-full max-w-sm rounded-2xl bg-[#1B1612] p-4 text-center">
-            <p className="mb-1 text-[15px] font-extrabold text-[#F1E6D4]">تطلع من المباراة؟</p>
+            <p className="mb-1 text-[15px] font-extrabold text-[#F1E6D4]">{askLeave === 'end' ? 'تنهي المباراة؟' : 'تطلع من المباراة؟'}</p>
             <p className="mb-4 text-[13px] text-[#B9A68A]">تنحسب عليك خسارة.</p>
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => {
+                  const mode = askLeave;
                   setAskLeave(false);
+                  if (mode === 'end' && props.onEnd) {
+                    // Online: the match ends here and the result shows, with «إعادة التحدي».
+                    props.onEnd();
+                    return;
+                  }
                   props.onLeave?.();
                   props.onBack();
                 }}
                 className="flex-1 rounded-xl bg-[#B3392C] py-2.5 text-[14px] font-extrabold text-white"
               >
-                أطلع
+                {askLeave === 'end' ? 'أنهيها' : 'أطلع'}
               </button>
               <button type="button" onClick={() => setAskLeave(false)} className="flex-1 rounded-xl border border-white/20 py-2.5 text-[14px] font-bold text-[#E8DAC6]">
                 أكمّل
@@ -1018,7 +1063,7 @@ function BotMatch({ me, uid, level, onBack }: { me: Member | undefined; uid: str
 
 /* ================= Online match ================= */
 
-function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack: () => void }) {
+function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack: () => void; onSwitch: (id: string) => void }) {
   const [g, setG] = useState<OnlineGame | null | undefined>(undefined);
   const [pair, setPair] = useState<Record<string, number> | null>(null);
   const claimed = useRef('');
@@ -1050,6 +1095,15 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
     if (g && g.status === 'done') recordOnline(g, props.uid);
   }, [g, props.uid]);
 
+  // My challenge nobody answered in a minute: it's taken back.
+  const createdMs = g?.createdAt?.toMillis() ?? 0;
+  useEffect(() => {
+    if (!g || g.status !== 'invite' || mySide !== 'r') return;
+    const start = createdMs || Date.now();
+    const t = window.setTimeout(() => void resign(g, props.uid), Math.max(0, start + INVITE_SECONDS * 1000 - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [g?.id, g?.status, createdMs, mySide, props.uid]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (g === undefined || g === null || !mySide) {
     return (
       <MatchFrame onBack={props.onBack} title="Plot4">
@@ -1068,7 +1122,14 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
     else if (g.winner === 'draw') outcome = { text: 'تعادل 🤝', mine: 'draw' };
     else if (g.winner === mySide) outcome = { text: g.reason === 'left' ? 'فزت، خصمك طلع 🏆' : w ? 'فزت 🏆' : 'امتلت اللوحة، وفزت لأنك بديت ثاني 🏆', mine: 'win' };
     else outcome = { text: g.reason === 'left' ? 'خسرت بالانسحاب' : w ? 'خسرت هالمرة' : 'امتلت اللوحة، ويفوز اللي بدأ ثاني', mine: 'lose' };
-  } else if (g.status === 'declined') outcome = { text: 'ما قبل التحدي هالمرة', mine: 'draw' };
+  } else if (g.status === 'declined') outcome = { text: mySide === 'r' ? 'ما رد أو ما قبل هالمرة' : 'انلغى التحدي', mine: 'draw' };
+
+  const oppIdx: 0 | 1 = mySide === 'r' ? 1 : 0;
+  const doRematch = async () => {
+    const meIdx: 0 | 1 = oppIdx === 1 ? 0 : 1;
+    const id = await rematch(g, { uid: props.uid, name: name(meIdx) }, { uid: g.players[oppIdx], name: name(oppIdx) });
+    props.onSwitch(id);
+  };
 
   const score = pair ? { r: pair[g.players[0]] ?? 0, y: pair[g.players[1]] ?? 0 } : null;
 
@@ -1098,6 +1159,11 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
             }
           : undefined
       }
+      onEnd={playing ? () => {
+        recordOnce(g.id, props.uid, 'loss');
+        void resign(g, props.uid);
+      } : undefined}
+      onRematch={g.status === 'done' || g.status === 'declined' ? doRematch : undefined}
       againLabel="رجوع"
       onAgain={props.onBack}
     >
@@ -1116,7 +1182,7 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
               </div>
             </>
           ) : (
-            <p className="text-[14px] text-[#E8DAC6]">وصله التحدي، ننتظره يقبل…</p>
+            <p className="text-[14px] text-[#E8DAC6]">وصله التحدي، ننتظره يقبل… لو ما رد خلال دقيقة ينلغى.</p>
           )}
         </div>
       )}
@@ -1171,7 +1237,17 @@ export function Plot4(props: {
   }, [games, props.uid]);
 
   if (screen.kind === 'bot') return <BotMatch me={me} uid={props.uid} level={screen.level} onBack={() => setScreen({ kind: 'lobby' })} />;
-  if (screen.kind === 'online') return <OnlineMatch id={screen.id} uid={props.uid} members={props.members} onBack={() => setScreen({ kind: 'lobby' })} />;
+  if (screen.kind === 'online')
+    return (
+      <OnlineMatch
+        key={screen.id}
+        id={screen.id}
+        uid={props.uid}
+        members={props.members}
+        onBack={() => setScreen({ kind: 'lobby' })}
+        onSwitch={(id) => setScreen({ kind: 'online', id })}
+      />
+    );
 
   const others = props.members.filter((m) => m.uid !== props.uid && m.approvalStatus === 'approved');
   const live = games.filter((g) => g.status === 'invite' || g.status === 'playing');

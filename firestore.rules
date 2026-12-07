@@ -1185,6 +1185,22 @@ service cloud.firestore {
         d.updatedAt == request.time;
     }
 
+    // gameInvites/{uid}: the last challenge sent to this member (one small doc), so the app
+    // can show «قبول / رفض» over any screen. The challenger writes it; the challenged reads and clears it.
+    match /gameInvites/{uid} {
+      allow get: if isValidId(uid) && request.auth != null && request.auth.uid == uid;
+      allow create, update: if isValidId(uid) && isApprovedMember() && request.auth.uid != uid &&
+        incoming().keys().hasOnly(['game', 'gameId', 'from', 'fromName', 'at']) &&
+        incoming().keys().hasAll(['game', 'gameId', 'from', 'fromName', 'at']) &&
+        incoming().game in ['plot4', 'arcane'] &&
+        incoming().gameId is string && isValidId(incoming().gameId) &&
+        incoming().from == request.auth.uid &&
+        isValidString(incoming().fromName, 0, 60) &&
+        incoming().at == request.time;
+      allow delete: if isValidId(uid) && request.auth != null &&
+        (request.auth.uid == uid || (isApprovedMember() && existing().from == request.auth.uid));
+    }
+
     match /arcaneGames/{gameId} {
       allow get: if isValidId(gameId) && isApprovedMember() && request.auth.uid in existing().players;
       allow list: if isApprovedMember() && request.query.limit <= 20 && request.auth.uid in resource.data.players;

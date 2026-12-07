@@ -720,13 +720,15 @@ export const GamesView: React.FC<{
   /** Approved member (reads/writes «لوحة الأبطال» and the shared shelf). */
   canPlay?: boolean;
   members?: Member[];
-  /** A Plot4 match to open (from a notification link), with a nonce so the same one reopens. */
-  openPlot4?: { id: string; nonce: number } | null;
-}> = ({ currentUid, isAdmin = false, canPlay = false, members = [], openPlot4 = null }) => {
-  const [activeGame, setActiveGame] = useState<ActiveGame>(openPlot4 ? 'plot4' : 'hub');
+  /** A match to open (from a notification or the challenge banner), with a nonce so the same one reopens. */
+  openGame?: { game: 'plot4' | 'arcane'; id: string; nonce: number } | null;
+}> = ({ currentUid, isAdmin = false, canPlay = false, members = [], openGame = null }) => {
+  const [activeGame, setActiveGame] = useState<ActiveGame>(openGame ? openGame.game : 'hub');
   useEffect(() => {
-    if (openPlot4) setActiveGame('plot4');
-  }, [openPlot4]);
+    if (openGame) setActiveGame(openGame.game);
+  }, [openGame]);
+  const openPlot4 = openGame?.game === 'plot4' ? openGame : null;
+  const openArcane = openGame?.game === 'arcane' ? openGame : null;
 
   if (activeGame === 'plot4' && currentUid) {
     return (
@@ -753,7 +755,13 @@ export const GamesView: React.FC<{
   if (activeGame === 'arcane' && currentUid) {
     return (
       <div className="pb-6 max-w-2xl mx-auto">
-        <ArcaneDecks uid={currentUid} members={members} onBack={() => setActiveGame('hub')} />
+        <ArcaneDecks
+          key={openArcane?.nonce ?? 0}
+          uid={currentUid}
+          members={members}
+          openGameId={openArcane?.id ?? null}
+          onBack={() => setActiveGame('hub')}
+        />
       </div>
     );
   }

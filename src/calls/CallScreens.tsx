@@ -357,9 +357,11 @@ export const InCallScreen: React.FC<{
               {CALL_FILTERS.map((f) => (
                 <button key={f.id} type="button" onClick={() => onPickFilter(f.id)} className="flex shrink-0 flex-col items-center gap-1">
                   <span
-                    className={`block h-12 w-12 rounded-full border-2 transition ${filterId === f.id ? 'scale-110 border-[#F3D98B]' : 'border-white/40'}`}
-                    style={{ background: `radial-gradient(circle at 35% 30%, #ffffffaa, ${f.swatch} 55%, #00000055)` }}
-                  />
+                    className={`block h-12 w-12 overflow-hidden rounded-full border-2 transition ${filterId === f.id ? 'scale-110 border-[#F3D98B]' : 'border-white/40'}`}
+                    style={{ background: f.swatch }}
+                  >
+                    <img src={`/filters/${f.id}.webp`} alt="" draggable={false} className="h-full w-full object-cover" loading="lazy" />
+                  </span>
                   <span className={`text-[11px] font-bold ${filterId === f.id ? 'text-[#F3D98B]' : 'text-white/80'}`}>{f.name}</span>
                 </button>
               ))}

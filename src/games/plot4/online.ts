@@ -2,6 +2,7 @@ import {
   Timestamp,
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
@@ -14,6 +15,7 @@ import {
 import { db } from '../../firebaseConfig';
 import { createSafeId } from '../../utils/media';
 import { sendPush } from '../../utils/push';
+import { clearInvite, freshInviteFrom, gameLink, sendInvite } from '../invites';
 import { FULL_BOARD_WINNER, boxFor, decode, drop, encode, isFull, nearestOpen, other, turnFor, winnerAfter, type Side } from './engine';
 
 /**
@@ -82,18 +84,39 @@ export async function challenge(me: { uid: string; name: string }, them: { uid: 
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
+  void sendInvite('plot4', id, me, them.uid);
   sendPush({
     type: 'game',
     title: 'تحدي Plot4 ⚔️',
     body: `${me.name} يتحداك، تقبل؟`,
-    url: `/?tab=games&plot4=${id}`,
+    url: gameLink('plot4', id),
     targets: [them.uid],
     tag: `plot4-${id}`,
   });
   return id;
 }
 
+export async function getGame(id: string): Promise<Plot4Game | null> {
+  const s = await getDoc(doc(db, 'plot4Games', id));
+  return s.exists() ? toGame(s.id, s.data()) : null;
+}
+
+/** «إعادة التحدي»: a new match with the same one. If he just challenged me, that one starts instead. */
+export async function rematch(g: Plot4Game, me: { uid: string; name: string }, them: { uid: string; name: string }): Promise<string> {
+  void g;
+  const theirs = await freshInviteFrom(me.uid, them.uid, 'plot4');
+  if (theirs) {
+    const fresh = await getGame(theirs).catch(() => null);
+    if (fresh && fresh.status === 'invite' && fresh.players[1] === me.uid) {
+      await answer(fresh, true);
+      return fresh.id;
+    }
+  }
+  return challenge(me, them);
+}
+
 export async function answer(g: Plot4Game, accept: boolean) {
+  void clearInvite(g.players[1]);
   await updateDoc(doc(db, 'plot4Games', g.id), {
     status: accept ? 'playing' : 'declined',
     turnAt: serverTimestamp(),
@@ -103,7 +126,7 @@ export async function answer(g: Plot4Game, accept: boolean) {
     type: 'game',
     title: accept ? 'قبل التحدي ⚔️' : 'رفض التحدي',
     body: accept ? `${g.names[1]} جاهز، دورك تبدأ` : `${g.names[1]} ما يقدر الحين`,
-    url: `/?tab=games&plot4=${g.id}`,
+    url: gameLink('plot4', g.id),
     targets: [g.players[0]],
     tag: `plot4-${g.id}`,
   });
@@ -174,7 +197,7 @@ async function bumpPair(e: { players: [string, string]; winnerUid: string | null
 }
 
 /** Ends a match (one left, or both) and adds it to the score between the two, once. */
-async function finish(gameId: string, uid: string, decide: (g: Plot4Game, side: Side) => { winner: Side | 'draw'; reason: Plot4Game['reason'] } | null) {
+async function finish(gameId: string, uid: string, decide: (g: Plot4Game, side: Side) => { winner: Side | 'draw'; reason: Plot4Game['reason'] } | null): Promise<boolean> {
   let ended: { players: [string, string]; winnerUid: string | null } | null = null;
   try {
     await runTransaction(db, async (tx) => {
@@ -190,8 +213,10 @@ async function finish(gameId: string, uid: string, decide: (g: Plot4Game, side: 
       ended = { players: g.players, winnerUid: out.winner === 'draw' ? null : g.players[out.winner === 'r' ? 0 : 1] };
     });
     if (ended) void bumpPair(ended);
+    return Boolean(ended);
   } catch {
     /* offline: try again next time */
+    return false;
   }
 }
 
@@ -231,9 +256,21 @@ export async function resign(g: Plot4Game, uid: string) {
     const side = sideOf(g, uid);
     if (!side) return;
     await updateDoc(doc(db, 'plot4Games', g.id), { status: 'declined', updatedAt: serverTimestamp() });
+    if (side === 'r') void clearInvite(g.players[1]);
     return;
   }
-  await finish(g.id, uid, (_fresh, side) => ({ winner: other(side), reason: 'left' }));
+  const ok = await finish(g.id, uid, (_fresh, side) => ({ winner: other(side), reason: 'left' }));
+  const i = g.players[0] === uid ? 0 : 1;
+  if (ok) {
+    sendPush({
+      type: 'game',
+      title: 'فزت بـ Plot4 🏆',
+      body: `${g.names[i] || 'خصمك'} انسحب من المباراة`,
+      url: gameLink('plot4', g.id),
+      targets: [g.players[1 - i]],
+      tag: `plot4-${g.id}`,
+    });
+  }
 }
 
 /** Nobody has moved for a long time (both left): it ends with a point each. */

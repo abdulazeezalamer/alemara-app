@@ -549,6 +549,16 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('arcane: going back up denied', assertFails(updateDoc(doc(A, 'arcaneGames/a1'), { left: [15, 15], updatedAt: serverTimestamp() })));
   await t('arcane: players read it', assertSucceeds(getDoc(doc(B, 'arcaneGames/a1'))));
 
+  // Challenge inbox: the challenger writes it, the challenged reads and clears it.
+  const inv = (extra: Record<string, unknown> = {}) => ({ game: 'arcane', gameId: 'a1', from: 'alice', fromName: 'A', at: serverTimestamp(), ...extra });
+  await t('invite: send', assertSucceeds(setDoc(doc(A, 'gameInvites/bob'), inv())));
+  await t('invite: in someone else\'s name denied', assertFails(setDoc(doc(B, 'gameInvites/carl'), inv())));
+  await t('invite: to myself denied', assertFails(setDoc(doc(A, 'gameInvites/alice'), inv())));
+  await t('invite: unknown game denied', assertFails(setDoc(doc(A, 'gameInvites/bob'), inv({ game: 'chess' }))));
+  await t('invite: the challenged reads it', assertSucceeds(getDoc(doc(B, 'gameInvites/bob'))));
+  await t('invite: others can\'t read it', assertFails(getDoc(doc(A, 'gameInvites/bob'))));
+  await t('invite: the challenged clears it', assertSucceeds(deleteDoc(doc(B, 'gameInvites/bob'))));
+
   // Plot4 score between two members.
   const pair = (extra: Record<string, unknown> = {}) => ({ players: ['alice', 'bob'], aWins: 1, bWins: 0, draws: 0, updatedAt: serverTimestamp(), ...extra });
   await t('plot4 pair: read before it exists', assertSucceeds(getDoc(doc(A, 'plot4Pairs/alice_bob'))));

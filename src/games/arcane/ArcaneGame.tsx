@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Lightning, Robot, SpeakerHigh, SpeakerSlash, Trophy } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowRight, Flag, Lightning, Robot, SpeakerHigh, SpeakerSlash, Trophy } from '@phosphor-icons/react';
 import type { Member } from '../../types/diwaniya';
 import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
 import { buzz, settings, sfx, unlockAudio } from '../plot4/sfx';
-import { answer, challenge, indexOf, leave, reportLeft, sendAttack, watchGame, watchMyGames, type ArcaneGame } from './online';
+import { answer, challenge, indexOf, leave, rematch, reportLeft, sendAttack, watchGame, watchMyGames, type ArcaneGame } from './online';
+import { INVITE_SECONDS } from '../invites';
 import { Check, Sword, X } from '@phosphor-icons/react';
 
 /**
@@ -173,6 +174,8 @@ interface Opponent {
   onLeft: (left: number) => void;
   onAttack: () => void;
   onLeave: () => void;
+  onEnd: () => void;
+  onRematch: () => Promise<void>;
 }
 
 function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; members: Member[]; level: 'easy' | 'normal'; onBack: () => void; opponent?: Opponent }) {
@@ -192,7 +195,8 @@ function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; m
   const [pops, setPops] = useState<Pop[]>([]);
   const [hitFlash, setHitFlash] = useState(0);
   const [result, setResult] = useState<'win' | 'lose' | null>(null);
-  const [askLeave, setAskLeave] = useState(false);
+  const [askLeave, setAskLeave] = useState<false | 'back' | 'end'>(false);
+  const [rematching, setRematching] = useState(false);
   const [soundOn, setSoundOn] = useState(settings.sound);
   const mineRef = useRef(mine);
   mineRef.current = mine;
@@ -405,7 +409,7 @@ function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; m
       <div ref={shakeRef} className="mx-auto flex h-full max-w-md flex-col px-3">
         {/* Top: pairs left, the attack charge, back and sound */}
         <div className="flex items-center justify-between gap-2 py-2">
-          <button type="button" onClick={() => (result ? onBack() : setAskLeave(true))} aria-label="رجوع" className="flex h-9 w-9 items-center justify-center rounded-full text-[#E9E2D6] active:bg-white/10">
+          <button type="button" onClick={() => (result ? onBack() : setAskLeave('back'))} aria-label="رجوع" className="flex h-9 w-9 items-center justify-center rounded-full text-[#E9E2D6] active:bg-white/10">
             <ArrowRight weight="bold" className="h-5 w-5" />
           </button>
           <div className="flex items-baseline gap-1.5 font-display font-extrabold" dir="ltr">
@@ -413,6 +417,16 @@ function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; m
             <span className="text-[13px] text-white/50">vs</span>
             <span className="text-[20px] leading-none text-white/60">{opponent ? opponent.left : botLeft}</span>
           </div>
+          <div className="flex items-center gap-1">
+          {!result && (
+            <button
+              type="button"
+              onClick={() => setAskLeave('end')}
+              className="flex items-center gap-1 rounded-full border border-white/15 px-2.5 py-1.5 text-[12px] font-bold text-[#E9E2D6] active:bg-white/10"
+            >
+              <Flag weight="fill" className="h-3.5 w-3.5 text-[#E07A6A]" /> إنهاء
+            </button>
+          )}
           <button
             type="button"
             aria-label={soundOn ? 'اكتم الصوت' : 'شغّل الصوت'}
@@ -424,6 +438,7 @@ function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; m
           >
             {soundOn ? <SpeakerHigh weight="bold" className="h-5 w-5" /> : <SpeakerSlash weight="bold" className="h-5 w-5 opacity-60" />}
           </button>
+          </div>
         </div>
         <div className="flex items-center justify-between text-[11.5px] font-bold text-white/55">
           <span className="flex items-center gap-1">
@@ -514,6 +529,19 @@ function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; m
                 مرة ثانية
               </button>
             )}
+            {opponent && (
+              <button
+                type="button"
+                disabled={rematching}
+                onClick={() => {
+                  setRematching(true);
+                  opponent.onRematch().finally(() => setRematching(false));
+                }}
+                className="flex items-center gap-1 rounded-xl bg-[#D4AF37] px-3 py-2 text-[13px] font-extrabold text-[#1A110B] disabled:opacity-60"
+              >
+                <ArrowClockwise weight="bold" className="h-4 w-4" /> {rematching ? '…' : 'إعادة التحدي'}
+              </button>
+            )}
             <button type="button" onClick={onBack} className="rounded-xl border border-white/20 px-3 py-2 text-[13px] font-bold text-white/85">
               رجوع
             </button>
@@ -524,19 +552,25 @@ function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; m
       {askLeave && (
         <div className="absolute inset-0 z-[99] flex items-center justify-center bg-black/60 p-6">
           <div className="w-full max-w-sm rounded-2xl bg-[#1B1612] p-4 text-center">
-            <p className="mb-1 text-[15px] font-extrabold text-[#F1E6D4]">تطلع من المباراة؟</p>
+            <p className="mb-1 text-[15px] font-extrabold text-[#F1E6D4]">{askLeave === 'end' ? 'تنهي المباراة؟' : 'تطلع من المباراة؟'}</p>
             <p className="mb-4 text-[13px] text-[#B9A68A]">تنحسب عليك خسارة.</p>
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => {
                   recordOnce(recKey, uid, false);
+                  if (askLeave === 'end' && opponent) {
+                    // Online: the match ends here and the result shows, with «إعادة التحدي».
+                    setAskLeave(false);
+                    opponent.onEnd();
+                    return;
+                  }
                   opponent?.onLeave();
                   onBack();
                 }}
                 className="flex-1 rounded-xl bg-[#B3392C] py-2.5 text-[14px] font-extrabold text-white"
               >
-                أطلع
+                {askLeave === 'end' ? 'أنهيها' : 'أطلع'}
               </button>
               <button type="button" onClick={() => setAskLeave(false)} className="flex-1 rounded-xl border border-white/20 py-2.5 text-[14px] font-bold text-[#E8DAC6]">
                 أكمّل
@@ -551,9 +585,35 @@ function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; m
 
 /* ================= Online match ================= */
 
-function OnlineArcane({ id, uid, members, onBack }: { id: string; uid: string; members: Member[]; onBack: () => void }) {
+function OnlineArcane({ id, uid, members, onBack, onSwitch }: { id: string; uid: string; members: Member[]; onBack: () => void; onSwitch: (id: string) => void }) {
   const [g, setG] = useState<ArcaneGame | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
   useEffect(() => watchGame(id, setG), [id]);
+
+  // My challenge nobody answered in a minute: it's taken back.
+  const createdMs = g?.createdAt?.toMillis() ?? 0;
+  useEffect(() => {
+    if (!g || g.status !== 'invite' || g.players[0] !== uid) return;
+    const start = createdMs || Date.now();
+    const t = window.setTimeout(() => void leave(g, uid), Math.max(0, start + INVITE_SECONDS * 1000 - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [g?.id, g?.status, createdMs, uid]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const doRematch = async () => {
+    if (!g) return;
+    const i = indexOf(g, uid);
+    if (i < 0) return;
+    const j = i === 0 ? 1 : 0;
+    const meName = members.find((x) => x.uid === uid)?.displayName || g.names[i as 0 | 1] || 'واحد';
+    const themName = members.find((x) => x.uid === g.players[j])?.displayName || g.names[j] || '…';
+    setBusy(true);
+    try {
+      onSwitch(await rematch({ uid, name: meName }, { uid: g.players[j], name: themName }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (g === undefined || g === null) {
     return (
       <div dir="rtl" className="py-10 text-center text-[#B9A68A]">
@@ -581,7 +641,17 @@ function OnlineArcane({ id, uid, members, onBack }: { id: string; uid: string; m
         </div>
         <div className="rounded-2xl bg-white/[0.05] p-4 text-center">
           {g.status === 'declined' ? (
-            <p className="text-[14px] text-[#E8DAC6]">ما قبل التحدي هالمرة.</p>
+            <>
+              <p className="mb-3 text-[14px] text-[#E8DAC6]">{me === 0 ? 'ما رد أو ما قبل هالمرة.' : 'انلغى التحدي.'}</p>
+              <div className="flex justify-center gap-2">
+                <button type="button" disabled={busy} onClick={() => void doRematch()} className="flex items-center gap-1 rounded-xl bg-[#D4AF37] px-4 py-2 text-[13px] font-extrabold text-[#1A110B] disabled:opacity-60">
+                  <ArrowClockwise weight="bold" className="h-4 w-4" /> تحدّه مرة ثانية
+                </button>
+                <button type="button" onClick={onBack} className="rounded-xl border border-white/20 px-4 py-2 text-[13px] font-bold text-[#E8DAC6]">
+                  رجوع
+                </button>
+              </div>
+            </>
           ) : me === 1 ? (
             <>
               <p className="mb-3 text-[15px] font-bold text-[#F1E6D4]">{name} يتحداك بـ Arcane Decks 🃏</p>
@@ -596,7 +666,7 @@ function OnlineArcane({ id, uid, members, onBack }: { id: string; uid: string; m
             </>
           ) : (
             <>
-              <p className="mb-3 text-[14px] text-[#E8DAC6]">وصله التحدي، ننتظره يقبل… وأول ما يقبل تبدأ المباراة عندكم الاثنين.</p>
+              <p className="mb-3 text-[14px] text-[#E8DAC6]">وصله التحدي، ننتظره يقبل… وأول ما يقبل تبدأ المباراة عندكم الاثنين. لو ما رد خلال دقيقة ينلغى.</p>
               <button type="button" onClick={() => void leave(g, uid).then(onBack)} className="rounded-xl border border-white/20 px-4 py-2 text-[13px] font-bold text-[#E8DAC6]">
                 إلغاء التحدي
               </button>
@@ -627,6 +697,8 @@ function OnlineArcane({ id, uid, members, onBack }: { id: string; uid: string; m
         onLeft: (left) => void reportLeft(g.id, me as 0 | 1, left),
         onAttack: () => void sendAttack(g.id, me as 0 | 1),
         onLeave: () => void leave(g, uid),
+        onEnd: () => void leave(g, uid),
+        onRematch: doRematch,
       }}
     />
   );
@@ -634,9 +706,9 @@ function OnlineArcane({ id, uid, members, onBack }: { id: string; uid: string; m
 
 /* ================= Lobby ================= */
 
-export function ArcaneDecks(props: { uid: string; members: Member[]; onBack: () => void }) {
+export function ArcaneDecks(props: { uid: string; members: Member[]; openGameId?: string | null; onBack: () => void }) {
   const [level, setLevel] = useState<'easy' | 'normal' | null>(null);
-  const [gameId, setGameId] = useState<string | null>(null);
+  const [gameId, setGameId] = useState<string | null>(props.openGameId ?? null);
   const [games, setGames] = useState<ArcaneGame[]>([]);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -644,7 +716,7 @@ export function ArcaneDecks(props: { uid: string; members: Member[]; onBack: () 
   useEffect(() => (level || gameId ? undefined : watchMyGames(props.uid, setGames)), [level, gameId, props.uid]);
 
   if (level) return <ArcaneMatch uid={props.uid} members={props.members} level={level} onBack={() => setLevel(null)} />;
-  if (gameId) return <OnlineArcane id={gameId} uid={props.uid} members={props.members} onBack={() => setGameId(null)} />;
+  if (gameId) return <OnlineArcane key={gameId} id={gameId} uid={props.uid} members={props.members} onBack={() => setGameId(null)} onSwitch={setGameId} />;
 
   const others = props.members.filter((m) => m.uid !== props.uid && m.approvalStatus === 'approved');
   const live = games.filter((g) => g.status === 'invite' || g.status === 'playing');

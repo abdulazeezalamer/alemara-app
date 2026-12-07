@@ -114,6 +114,35 @@ export const videoConstraints = (facing: 'user' | 'environment'): MediaTrackCons
   facingMode: facing,
 });
 
+/** Mic/camera, with one retry when another app (or a call that just ended) still holds them. */
+async function openMedia(type: CallType, face: 'user' | 'environment'): Promise<MediaStream> {
+  const ask = (video: MediaTrackConstraints | boolean) =>
+    navigator.mediaDevices.getUserMedia({ audio: AUDIO_CONSTRAINTS, video: type === 'video' ? video : false });
+  try {
+    return await ask(videoConstraints(face));
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : '';
+    if (name === 'NotAllowedError' || name === 'SecurityError') throw err;
+    if (name === 'OverconstrainedError') return ask(true);
+    await new Promise((r) => window.setTimeout(r, 1000));
+    return ask(videoConstraints(face));
+  }
+}
+
+/** What to tell the person when a call can't start: the real reason, in words. */
+export function callErrorNote(err: unknown, type: CallType, fallback: string): string {
+  const name = err instanceof DOMException ? err.name : (err as { code?: string })?.code || (err as Error)?.name || '';
+  const video = type === 'video';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'لازم تسمح للمايك' + (video ? ' والكاميرا' : '');
+  if (name === 'NotReadableError' || name === 'AbortError' || name === 'TrackStartError')
+    return (video ? 'الكاميرا أو المايك' : 'المايك') + ' ماسكه تطبيق ثاني، سكّره وجرّب';
+  if (name === 'NotFoundError') return video ? 'ما لقينا كاميرا أو مايك بجوالك' : 'ما لقينا مايك بجوالك';
+  if (name === 'permission-denied') return 'السيرفر ما قبل المكالمة، حدّث التطبيق وجرّب';
+  if (name === 'resource-exhausted') return 'خلص نصيب اليوم من Firebase، جرّب بعد الساعة ١١ الصبح';
+  if (name === 'unavailable' || !navigator.onLine) return 'النت ضعيف، جرّب مرة ثانية';
+  return `${fallback} (${String(name || (err as Error)?.message || 'خطأ').slice(0, 40)})`;
+}
+
 export function formatCallDuration(sec: number): string {
   const s = Math.max(0, Math.round(sec));
   const m = Math.floor(s / 60);
@@ -370,22 +399,30 @@ export const CallProvider: React.FC<{
   };
 
   const getMedia = async (type: CallType, face: 'user' | 'environment' = 'user') => {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: AUDIO_CONSTRAINTS,
-      video: type === 'video' ? videoConstraints(face) : false,
-    });
+    const stream = await openMedia(type, face);
     rawVideoRef.current = stream.getVideoTracks()[0] || null;
     // The last filter this phone used goes on from the first frame.
+    // If the filter can't start, the call goes on without it.
     const saved = savedFilterId();
     if (rawVideoRef.current && saved !== 'none' && FilterPipeline.supported()) {
+      let p: FilterPipeline | null = null;
       try {
-        const p = new FilterPipeline(rawVideoRef.current);
+        p = new FilterPipeline(rawVideoRef.current);
         p.setFilter(CALL_FILTERS.find((x) => x.id === saved) || CALL_FILTERS[0]);
+        const out = p.output;
+        if (!out || out.readyState !== 'live') throw new Error('filter output not live');
         stream.removeTrack(rawVideoRef.current);
-        stream.addTrack(p.output);
+        stream.addTrack(out);
         pipelineRef.current = p;
-      } catch {
+      } catch (err) {
+        console.warn('[calls] filter failed, going on without it', err);
+        try {
+          p?.stop();
+        } catch {
+          // ignore
+        }
         pipelineRef.current = null;
+        if (!stream.getVideoTracks().includes(rawVideoRef.current)) stream.addTrack(rawVideoRef.current);
       }
     }
     localRef.current = stream;
@@ -564,10 +601,10 @@ export const CallProvider: React.FC<{
           }
         }, RING_TIMEOUT_MS);
       } catch (err) {
-        const denied = err instanceof DOMException && err.name === 'NotAllowedError';
+        console.warn('[calls] start failed', err);
         teardownMedia();
         setCall(null);
-        toast(denied ? 'لازم تسمح للمايك' + (type === 'video' ? ' والكاميرا' : '') : 'ما قدرنا نبدأ المكالمة');
+        toast(callErrorNote(err, type, 'ما قدرنا نبدأ المكالمة'));
       }
     },
     [enabled, currentUid, currentName, currentAvatarKey, makePeer, watchCallDoc, endCall, teardownMedia, toast]
@@ -668,8 +705,8 @@ export const CallProvider: React.FC<{
         acceptedAt: serverTimestamp(),
       });
     } catch (err) {
-      const denied = err instanceof DOMException && err.name === 'NotAllowedError';
-      endCall(denied ? 'لازم تسمح للمايك' : 'ما قدرنا نرد');
+      console.warn('[calls] answer failed', err);
+      endCall(callErrorNote(err, cur.type, 'ما قدرنا نرد'));
     }
   }, [makePeer, endCall]);
 
