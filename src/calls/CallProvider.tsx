@@ -34,6 +34,7 @@ import { getSharedAudioContext, installAudioUnlock, playEndTone, RingHandle, sta
 import { IncomingCallScreen, InCallScreen } from './CallScreens';
 import { stopAllMedia } from '../utils/mediaPlayback';
 import { MajlisSheet } from './MajlisSheet';
+import { CALL_FILTERS, FilterPipeline, saveFilterId, savedFilterId } from './videoFilter';
 
 /* ============================================================================
  * Free voice/video calls: WebRTC peer-to-peer with Firestore signaling.
@@ -185,6 +186,10 @@ export const CallProvider: React.FC<{
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localRef = useRef<MediaStream | null>(null);
+  /** The camera itself (before any filter) and the filter that sits between it and the call. */
+  const rawVideoRef = useRef<MediaStreamTrack | null>(null);
+  const pipelineRef = useRef<FilterPipeline | null>(null);
+  const [filterId, setFilterId] = useState<string>(savedFilterId());
   const unsubsRef = useRef<(() => void)[]>([]);
   const ringRef = useRef<RingHandle | null>(null);
   const ringTimerRef = useRef<number>(0);
@@ -220,6 +225,10 @@ export const CallProvider: React.FC<{
     pcRef.current = null;
     localRef.current?.getTracks().forEach((t) => t.stop());
     localRef.current = null;
+    pipelineRef.current?.stop();
+    pipelineRef.current = null;
+    rawVideoRef.current?.stop();
+    rawVideoRef.current = null;
     pendingCandidatesRef.current = [];
     startSignalingRef.current = null;
     setNet(EMPTY_NET);
@@ -364,6 +373,20 @@ export const CallProvider: React.FC<{
       audio: AUDIO_CONSTRAINTS,
       video: type === 'video' ? videoConstraints(face) : false,
     });
+    rawVideoRef.current = stream.getVideoTracks()[0] || null;
+    // The last filter this phone used goes on from the first frame.
+    const saved = savedFilterId();
+    if (rawVideoRef.current && saved !== 'none' && FilterPipeline.supported()) {
+      try {
+        const p = new FilterPipeline(rawVideoRef.current);
+        p.setFilter(CALL_FILTERS.find((x) => x.id === saved) || CALL_FILTERS[0]);
+        stream.removeTrack(rawVideoRef.current);
+        stream.addTrack(p.output);
+        pipelineRef.current = p;
+      } catch {
+        pipelineRef.current = null;
+      }
+    }
     localRef.current = stream;
     setLocalStream(stream);
     return stream;
@@ -663,17 +686,74 @@ export const CallProvider: React.FC<{
     setCameraOff(next);
   };
 
+  /** Picks a filter: the camera goes through it, and the others see the filtered picture. */
+  const pickFilter = async (id: string) => {
+    const stream = localRef.current;
+    const raw = rawVideoRef.current;
+    if (!stream || !raw) return;
+    const filter = CALL_FILTERS.find((x) => x.id === id) || CALL_FILTERS[0];
+    const sender = pcRef.current?.getSenders().find((s) => s.track?.kind === 'video');
+    setFilterId(filter.id);
+    saveFilterId(filter.id);
+    if (filter.id === 'none') {
+      const p = pipelineRef.current;
+      if (!p) return;
+      raw.enabled = !cameraOff;
+      await sender?.replaceTrack(raw).catch(() => {});
+      stream.removeTrack(p.output);
+      stream.addTrack(raw);
+      p.stop();
+      pipelineRef.current = null;
+      setLocalStream(new MediaStream(stream.getTracks()));
+      return;
+    }
+    if (!pipelineRef.current) {
+      if (!FilterPipeline.supported()) {
+        toast('جوالك ما يدعم الفلاتر');
+        setFilterId('none');
+        return;
+      }
+      try {
+        const p = new FilterPipeline(raw);
+        p.output.enabled = !cameraOff;
+        raw.enabled = true;
+        await sender?.replaceTrack(p.output).catch(() => {});
+        stream.removeTrack(raw);
+        stream.addTrack(p.output);
+        pipelineRef.current = p;
+        setLocalStream(new MediaStream(stream.getTracks()));
+      } catch {
+        toast('ما قدرنا نشغّل الفلتر');
+        setFilterId('none');
+        return;
+      }
+    }
+    pipelineRef.current.setFilter(filter);
+  };
+
   const flipCamera = async () => {
     const pc = pcRef.current;
     const stream = localRef.current;
     if (!pc || !stream) return;
     const nextFacing = facing === 'user' ? 'environment' : 'user';
     try {
+      if (pipelineRef.current) {
+        // With a filter on, only the camera under it changes.
+        rawVideoRef.current?.stop();
+        const fresh = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(nextFacing) });
+        const track = fresh.getVideoTracks()[0];
+        if (!track) return;
+        rawVideoRef.current = track;
+        pipelineRef.current.setSource(track);
+        setFacing(nextFacing);
+        return;
+      }
       const old = stream.getVideoTracks()[0];
       old?.stop();
       const fresh = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(nextFacing) });
       const track = fresh.getVideoTracks()[0];
       if (!track) return;
+      rawVideoRef.current = track;
       track.enabled = !cameraOff;
       const sender = pc.getSenders().find((s) => s.track?.kind === 'video' || (!s.track && old));
       await sender?.replaceTrack(track);
@@ -1102,6 +1182,8 @@ export const CallProvider: React.FC<{
           onToggleMute={toggleMute}
           onToggleCamera={toggleCamera}
           onFlipCamera={flipCamera}
+          filterId={filterId}
+          onPickFilter={(id) => void pickFilter(id)}
           onEnd={() => endCall(null)}
         />
       )}

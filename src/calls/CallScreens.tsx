@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   CameraRotate,
+  MagicWand,
   Microphone,
   MicrophoneSlash,
   Phone,
@@ -13,6 +14,7 @@ import {
 import { FaceCircle } from '../components/FaceCircle';
 import { SheetPortal } from '../components/SheetPortal';
 import type { ActiveCall, CallNetInfo } from './CallProvider';
+import { CALL_FILTERS } from './videoFilter';
 import { formatCallDuration } from './CallProvider';
 import { useMemberNames } from '../utils/memberNames';
 
@@ -144,9 +146,12 @@ export const InCallScreen: React.FC<{
   onToggleMute: () => void;
   onToggleCamera: () => void;
   onFlipCamera: () => void;
+  filterId: string;
+  onPickFilter: (id: string) => void;
   onEnd: () => void;
-}> = ({ call, localStream, remoteStream, net, muted, cameraOff, onToggleMute, onToggleCamera, onFlipCamera, onEnd }) => {
+}> = ({ call, localStream, remoteStream, net, muted, cameraOff, onToggleMute, onToggleCamera, onFlipCamera, filterId, onPickFilter, onEnd }) => {
   const isVideo = call.type === 'video';
+  const [showFilters, setShowFilters] = useState(false);
   const peerName = useMemberNames().getFirstName(call.peerUid, call.peerName);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -309,6 +314,19 @@ export const InCallScreen: React.FC<{
 
         {/* Controls */}
         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent px-4 pb-[calc(env(safe-area-inset-bottom)+28px)] pt-12">
+          {isVideo && showFilters && (
+            <div className="mb-4 flex gap-3 overflow-x-auto px-1 pb-1" dir="rtl" style={{ scrollbarWidth: 'none' }}>
+              {CALL_FILTERS.map((f) => (
+                <button key={f.id} type="button" onClick={() => onPickFilter(f.id)} className="flex shrink-0 flex-col items-center gap-1">
+                  <span
+                    className={`block h-12 w-12 rounded-full border-2 transition ${filterId === f.id ? 'scale-110 border-[#F3D98B]' : 'border-white/40'}`}
+                    style={{ background: `radial-gradient(circle at 35% 30%, #ffffffaa, ${f.swatch} 55%, #00000055)` }}
+                  />
+                  <span className={`text-[11px] font-bold ${filterId === f.id ? 'text-[#F3D98B]' : 'text-white/80'}`}>{f.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="mx-auto flex max-w-sm flex-wrap items-start justify-center gap-x-5 gap-y-4">
             <RoundBtn onClick={onToggleMute} label={muted ? 'مكتوم' : 'المايك'} tone={muted ? 'on' : 'glass'} size={58}>
               {muted ? <MicrophoneSlash weight="duotone" className="h-6 w-6" /> : <Microphone weight="duotone" className="h-6 w-6" />}
@@ -327,6 +345,9 @@ export const InCallScreen: React.FC<{
                 </RoundBtn>
                 <RoundBtn onClick={onFlipCamera} label="اقلب" size={58}>
                   <CameraRotate weight="duotone" className="h-6 w-6" />
+                </RoundBtn>
+                <RoundBtn onClick={() => setShowFilters((v) => !v)} label="فلاتر" tone={showFilters || filterId !== 'none' ? 'on' : 'glass'} size={58}>
+                  <MagicWand weight="duotone" className="h-6 w-6" />
                 </RoundBtn>
               </>
             )}
