@@ -127,6 +127,38 @@ export function resetSide(s: TableState, side: 0 | 1) {
 /** Which way the turn's shooter is and the other two (the gate it must go through). */
 export const sideDiscs = (side: 0 | 1) => [side * 3, side * 3 + 1, side * 3 + 2];
 
+/** About how far a push of this power slides on its own (63/64 a step: speed × 63). */
+export const travelFor = (p: number) => speedFor(p) * 63;
+
+/**
+ * Would disc k of this side, pushed straight along `angle` for `dist`, cross its gate (the line
+ * between its two partners)? Straight line only — a bounce off a wall or a disc may still make it.
+ */
+export function aimPasses(s: TableState, side: 0 | 1, k: number, angle: number, dist: number): boolean {
+  const i = side * 3 + k;
+  const d = s.discs[i];
+  const [p, o] = sideDiscs(side).filter((j) => j !== i);
+  const ex = d.x + Math.cos(angle) * dist;
+  const ey = d.y + Math.sin(angle) * dist;
+  return crosses(d.x, d.y, ex, ey, s.discs[p].x, s.discs[p].y, s.discs[o].x, s.discs[o].y);
+}
+
+/** The disc to start a turn with: one that can go straight to the manhole through its gate. */
+export function bestDisc(s: TableState, side: 0 | 1): number {
+  let best = -1;
+  let bestD = Infinity;
+  for (let k = 0; k < 3; k += 1) {
+    const d = s.discs[side * 3 + k];
+    const dist = Math.hypot(TX - d.x, TY - d.y);
+    if (dist < 1 || !aimPasses(s, side, k, Math.atan2(TY - d.y, TX - d.x), dist)) continue;
+    if (dist < bestD) {
+      bestD = dist;
+      best = k;
+    }
+  }
+  return best;
+}
+
 /* ---------------- one shot, step by step ---------------- */
 
 export interface Sim {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowClockwise, ArrowRight, Check, Flag, Robot, SpeakerHigh, SpeakerSlash, Sword, Trophy, WifiSlash, X } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowRight, Check, Flag, Question, Robot, SpeakerHigh, SpeakerSlash, Sword, Trophy, WifiSlash, X } from '@phosphor-icons/react';
 import type { Member } from '../../types/diwaniya';
 import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
@@ -16,13 +16,17 @@ import {
   TY,
   W,
   WIN_POINTS,
+  aimPasses,
   beginShot,
+  bestDisc,
   finishTurn,
   makeShot,
   newTable,
   replay,
   sideDiscs,
+  startPos,
   stepSim,
+  travelFor,
   type Shot,
   type Sim,
   type TableState,
@@ -133,6 +137,13 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
   const deadline = useRef(0);
   const lastTick = useRef(0);
   const line = useRef<ReturnType<typeof joinShots> | null>(null);
+  /** The gate of the shot on the table: which disc, and a green/red flash. */
+  const shotOf = useRef<{ side: 0 | 1; k: number } | null>(null);
+  const gateFx = useRef<{ color: 'g' | 'r'; until: number } | null>(null);
+  /** Discs sliding back to their corner after a shot that didn't pass. */
+  const slide = useRef<{ side: 0 | 1; from: Array<[number, number]>; start: number } | null>(null);
+  /** The other side's discs that sat in the manhole before the shot (to tell «طيّرت…»). */
+  const beforeIn = useRef<number[]>([]);
   const timers = useRef<number[]>([]);
 
   const [, setHud] = useState(0);
@@ -147,13 +158,24 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
   const [soundOn, setSoundOn] = useState(settings.sound);
   const [lineOpen, setLineOpen] = useState(true);
   const [lever, setLever] = useState({ dx: 0, dy: 0, power: 0, holding: false });
-  const [showHelp, setShowHelp] = useState(() => {
+  // The rules (with the gate drawn) open by themselves the first time, and from «؟» any time.
+  const [rulesOpen, setRulesOpen] = useState(() => {
     try {
-      return !localStorage.getItem('alemara:se2d:helped');
+      return !localStorage.getItem('alemara:se2d:rules');
     } catch {
-      return true;
+      return false;
     }
   });
+  const rulesRef = useRef(rulesOpen);
+  rulesRef.current = rulesOpen;
+  const closeRules = () => {
+    setRulesOpen(false);
+    try {
+      localStorage.setItem('alemara:se2d:rules', '1');
+    } catch {
+      /* ignore */
+    }
+  };
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -224,7 +246,9 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
     lastTick.current = 0;
     if (t.turn === mySide) {
       phase.current = 'mine';
-      if (sel.current < 0 || sel.current > 2) sel.current = 0;
+      // Start on a disc that can go straight to the manhole through its gate.
+      const best = bestDisc(t, mySide);
+      sel.current = best >= 0 ? best : sel.current >= 0 && sel.current <= 2 ? sel.current : 0;
       aimAtMiddle(sel.current);
       aim.current.power = 0;
     } else {
@@ -232,7 +256,8 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
       botAim.current = null;
       if (!online) {
         const myTable = t;
-        later(() => {
+        const go = () => {
+          if (rulesRef.current) return later(go, 400); // waits while the rules are open
           void thinkShot(myTable, level).then((pick) => {
             if (table.current !== myTable || phase.current !== 'theirs') return;
             botAim.current = { d: pick.d, angle: pick.angle, power: pick.power };
@@ -242,7 +267,8 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
               play(pick.shot, false);
             }, 650);
           });
-        }, 500);
+        };
+        later(go, 500);
       }
     }
     redraw();
@@ -256,6 +282,10 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
     applied.current += 1;
     if (fromMe && online) line.current?.send(n, shot);
     aim.current.power = 0;
+    const other: 0 | 1 = t.turn === 0 ? 1 : 0;
+    beforeIn.current = sideDiscs(other).filter((i) => t.discs[i].inT);
+    shotOf.current = 'skip' in shot ? null : { side: t.turn, k: Math.max(0, Math.min(2, Math.floor(shot.d))) };
+    gateFx.current = null;
     sim.current = beginShot(t, shot);
     phase.current = 'moving';
     if (!('skip' in shot)) se2dSfx.launch(Math.min(1, Math.hypot(shot.vx, shot.vy) / 12.5));
@@ -264,23 +294,28 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
 
   const afterTurn = (r: TurnResult) => {
     const mine = r.side === mySide;
-    if (r.skipped) pop(mine ? 'خلص وقتك ⏱️' : 'خلص وقته ⏱️', '#FFB86B');
+    const knocked = beforeIn.current.filter((i) => !table.current.discs[i].inT).length;
+    if (r.skipped) pop(mine ? 'خلص وقتك ⏱️ رجعت عملاتك' : 'خلص وقته ⏱️', '#FFB86B');
     else if (!r.passed) {
-      pop(mine ? 'ما عدّت بين عملاتك!' : 'ما عدّت، رجعت عملاته', '#FF8A7A');
+      pop(mine ? 'ما عدّت من البوابة، رجعت عملاتك' : 'ما عدّت من بوابته، رجعت عملاته', '#FF8A7A');
       se2dSfx.noPass();
       if (mine) buzz([30, 40, 30]);
+    }
+    if (knocked > 0 && !r.skipped) pop(mine ? `طيّرت ${knocked} من عملاته 💥` : `طيّر ${knocked} من عملاتك 💥`, mine ? '#8CE99A' : '#FF9B8A');
+    if (r.skipped || !r.passed) {
+      /* said above */
     } else if (r.gained > 0) {
       pop(`+${r.gained}`, mine ? '#FFE27A' : '#FF9B8A');
       se2dSfx.score(r.gained);
       if (mine) buzz(20);
-    } else pop('ما فيه نقاط', '#D8CFC2');
+    } else if (knocked === 0) pop('ما فيه نقاط', '#D8CFC2');
     blink.current = r.gained > 0 ? { side: r.side, until: performance.now() + AFTER_MS } : null;
     phase.current = 'after';
     redraw();
     later(() => {
       blink.current = null;
       startTurn();
-    }, r.skipped || !r.passed ? 900 : AFTER_MS);
+    }, r.skipped || !r.passed ? 1100 : AFTER_MS);
   };
 
   /* ---------- online: shots from the hub ---------- */
@@ -407,6 +442,7 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
     let raf = 0;
     let last = performance.now();
     let acc = 0;
+    let passFlashed = false;
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
       const dt = Math.min(100, now - last);
@@ -429,10 +465,25 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
           if (hit > 5) shake(3);
         }
         if (wall > 0.6) se2dSfx.wall(wall);
+        // Through the gate: a green flash and a click, right when it happens.
+        if (s.passes > 0 && !passFlashed) {
+          passFlashed = true;
+          gateFx.current = { color: 'g', until: now + 900 };
+          se2dSfx.pass();
+        }
         if (s.done) {
           sim.current = null;
           acc = 0;
-          afterTurn(finishTurn(table.current, s));
+          passFlashed = false;
+          const side = table.current.turn;
+          const from = sideDiscs(side).map((i) => [table.current.discs[i].x, table.current.discs[i].y] as [number, number]);
+          const r = finishTurn(table.current, s);
+          if (!r.passed) {
+            // Back to the corner, sliding, while the gate flashes red.
+            slide.current = { side, from, start: now };
+            if (!r.skipped) gateFx.current = { color: 'r', until: now + 1100 };
+          }
+          afterTurn(r);
         }
       } else acc = 0;
       draw(now);
@@ -490,17 +541,46 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
       arrow = { from: toScreen(d.x, d.y), angle: flip ? b.angle + Math.PI : b.angle, power: b.power, mine: false };
     }
 
-    // The gate: the line between the shooter's other two discs.
+    // The gate: the line between the shooter's other two discs. While aiming it says (green / red)
+    // whether the arrow goes straight through it; while the disc slides it flashes when it does.
+    let gate: { side: 0 | 1; k: number; color: string } | null = null;
+    const fx = gateFx.current && now < gateFx.current.until ? gateFx.current : null;
+    const blinkOn = Math.floor(now / 140) % 2 === 0;
     if (arrow) {
       const side = arrow.mine ? mySide : theirSide;
       const k3 = arrow.mine ? sel.current : botAim.current!.d;
-      const [i1, i2] = sideDiscs(side).filter((i) => i !== side * 3 + k3);
-      const [ax, ay] = toScreen(t.discs[i1].x, t.discs[i1].y);
-      const [bx, by] = toScreen(t.discs[i2].x, t.discs[i2].y);
+      const wa = arrow.mine ? worldAngle(arrow.angle) : botAim.current!.angle;
+      const dist = arrow.power > 0 ? travelFor(arrow.power) : 900;
+      const ok = aimPasses(t, side, k3, wa, dist);
+      gate = { side, k: k3, color: ok ? 'rgba(80,230,110,0.95)' : 'rgba(255,80,60,0.95)' };
+    } else if ((p === 'moving' || p === 'after') && shotOf.current) {
+      const c = fx ? (fx.color === 'g' ? (blinkOn ? 'rgba(80,230,110,1)' : 'rgba(80,230,110,0.35)') : blinkOn ? 'rgba(255,80,60,1)' : 'rgba(255,80,60,0.35)') : sim.current && sim.current.passes > 0 ? 'rgba(80,230,110,0.8)' : 'rgba(255,255,255,0.45)';
+      if (p === 'moving' || fx) gate = { side: shotOf.current.side, k: shotOf.current.k, color: c };
+    }
+    if (gate) {
+      const sl = slide.current;
+      const posOf = (i: number): [number, number] => {
+        const d = t.discs[i];
+        if (sl && d.side === sl.side) {
+          // Use the spot it slid from, so the red line stays where the shot was.
+          const f = sl.from[i - sl.side * 3];
+          return toScreen(f[0], f[1]);
+        }
+        return toScreen(d.x, d.y);
+      };
+      const [i1, i2] = sideDiscs(gate.side).filter((i) => i !== gate!.side * 3 + gate!.k);
+      const [ax, ay] = posOf(i1);
+      const [bx, by] = posOf(i2);
       ctx.save();
-      ctx.setLineDash([7, 7]);
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = arrow.mine ? 'rgba(255,255,255,0.55)' : 'rgba(255,190,180,0.45)';
+      ctx.setLineDash([9, 6]);
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(ax, ay + 1.5);
+      ctx.lineTo(bx, by + 1.5);
+      ctx.stroke();
+      ctx.strokeStyle = gate.color;
       ctx.beginPath();
       ctx.moveTo(ax, ay);
       ctx.lineTo(bx, by);
@@ -514,6 +594,15 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
     for (let i = 0; i < 6; i += 1) {
       const d = t.discs[i];
       let [x, y] = toScreen(d.x, d.y);
+      const sl = slide.current;
+      if (sl && d.side === sl.side) {
+        const u = Math.min(1, (now - sl.start - 350) / 550);
+        if (u >= 1 && i === sl.side * 3 + 2) slide.current = null;
+        const e = u <= 0 ? 0 : 1 - (1 - u) * (1 - u);
+        const f = sl.from[i - sl.side * 3];
+        const [tx0, ty0] = startPos(sl.side, i - sl.side * 3);
+        [x, y] = toScreen(f[0] + (tx0 - f[0]) * e, f[1] + (ty0 - f[1]) * e);
+      }
       if (arrow?.mine && i === mySide * 3 + sel.current && aim.current.holding) {
         // Pulled back a little while the lever is held.
         x -= Math.cos(arrow.angle) * arrow.power * 7;
@@ -595,6 +684,7 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
     if (best >= 0 && best !== sel.current) {
       sel.current = best;
       aimAtMiddle(best);
+      redraw();
       se2dSfx.select();
       buzz(8);
     }
@@ -610,14 +700,6 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
     grab.current = { x: e.clientX, y: e.clientY, a0: aim.current.angle, id: e.pointerId };
     aim.current.holding = true;
     setLever({ dx: 0, dy: 0, power: 0, holding: true });
-    if (showHelp) {
-      setShowHelp(false);
-      try {
-        localStorage.setItem('alemara:se2d:helped', '1');
-      } catch {
-        /* ignore */
-      }
-    }
   };
   const lastBuzzMax = useRef(false);
   const leverMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -661,6 +743,7 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
   const theirTurn = ph === 'theirs';
   const meName = me?.displayName || 'أنت';
   const themName = online ? online.name : level === 'easy' ? 'الكمبيوتر (سهل)' : 'الكمبيوتر';
+  const gateOk = myTurn ? aimPasses(t, mySide, sel.current, worldAngle(aim.current.angle), aim.current.power > 0 ? travelFor(aim.current.power) : 900) : null;
   const knob = { x: Math.max(-46, Math.min(46, lever.dx * 0.5)), y: Math.max(0, Math.min(92, lever.power * 92)) };
 
   const clock = (on: boolean) =>
@@ -697,6 +780,9 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
             {clock(theirTurn && Boolean(online))}
           </div>
           <div className="flex items-center gap-1">
+            <button type="button" aria-label="القوانين" onClick={() => setRulesOpen(true)} className="flex h-9 w-9 items-center justify-center rounded-full text-[#E9E2D6] active:bg-white/10">
+              <Question weight="bold" className="h-5 w-5" />
+            </button>
             {online && !lineOpen && <WifiSlash weight="bold" className="h-5 w-5 text-[#FFB86B]" aria-label="الخط مقطوع" />}
             {!result && (
               <button type="button" onClick={() => setAskLeave('end')} className="flex items-center gap-1 rounded-full border border-white/15 px-2.5 py-1.5 text-[12px] font-bold text-[#E9E2D6] active:bg-white/10">
@@ -722,7 +808,7 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
           <canvas ref={canvasRef} onPointerDown={onTable} className="block rounded-lg shadow-[0_8px_30px_rgba(0,0,0,0.6)]" style={{ touchAction: 'none' }} />
           <div className="pointer-events-none absolute inset-x-0 top-[38%] flex flex-col items-center">
             {pops.map((p) => (
-              <span key={p.id} className="colorize-word font-display text-[26px] font-black" style={{ color: p.color, textShadow: '0 2px 0 #000, 0 0 12px rgba(0,0,0,0.9)' }}>
+              <span key={p.id} className={`colorize-word max-w-[92%] text-center font-display font-black leading-tight ${p.text.length > 8 ? 'text-[19px]' : 'text-[28px]'}`} style={{ color: p.color, textShadow: '0 2px 0 #000, 0 0 12px rgba(0,0,0,0.9)' }}>
                 {p.text}
               </span>
             ))}
@@ -740,6 +826,11 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
           <span className="font-display text-[26px] font-black leading-none text-[#FFD23F]">{t.score[mySide]}</span>
           <span className="text-[11px] font-bold text-white/40">/ {WIN_POINTS}</span>
         </div>
+
+        {/* Does the arrow go through the gate? */}
+        <p className={`h-5 text-center text-[12px] font-extrabold ${gateOk === null ? 'text-transparent' : gateOk ? 'text-[#5BE07A]' : 'text-[#FF7A66]'}`}>
+          {gateOk === null ? '.' : gateOk ? '✓ تعدّي من البوابة' : '✗ ما تعدّي مباشرة، عملاتك بترجع'}
+        </p>
 
         {/* The lever and the power gauge */}
         <div dir="ltr" className="relative flex h-[150px] items-stretch justify-center gap-5 pb-2 pt-1">
@@ -775,11 +866,6 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
             </div>
           </div>
           <div className="flex w-[22px] items-end" />
-          {showHelp && myTurn && (
-            <p dir="rtl" className="pointer-events-none absolute inset-x-0 -top-1 mx-auto max-w-[300px] rounded-xl bg-black/75 px-3 py-1.5 text-center text-[11.5px] font-bold leading-5 text-[#F1E6D4]">
-              اختر عملتك، وامسك المقبض: يمين ويسار للاتجاه، ولتحت للقوة، وفكّه تنطلق
-            </p>
-          )}
         </div>
       </div>
 
@@ -818,6 +904,44 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
             )}
             <button type="button" onClick={onBack} className="rounded-xl border border-white/20 px-3 py-2 text-[13px] font-bold text-white/85">
               رجوع
+            </button>
+          </div>
+        </div>
+      )}
+
+      {rulesOpen && (
+        <div className="absolute inset-0 z-[98] flex items-center justify-center bg-black/70 p-4" onClick={closeRules}>
+          <div className="w-full max-w-sm rounded-2xl bg-[#1B1612] p-4" onClick={(e) => e.stopPropagation()}>
+            <p className="mb-2 text-center text-[16px] font-extrabold text-[#F3D98B]">قانون البوابة 🚪</p>
+            <svg viewBox="0 0 340 190" className="mb-2 w-full" role="img" aria-label="العملة اللي ترميها لازم تعدّي بين عملتيك الثانيتين">
+              <rect x="4" y="4" width="160" height="150" rx="10" fill="#8f8f8b" />
+              <rect x="176" y="4" width="160" height="150" rx="10" fill="#8f8f8b" />
+              <circle cx="136" cy="34" r="22" fill="#5b4532" stroke="#3a2b1f" strokeWidth="3" />
+              <circle cx="308" cy="34" r="22" fill="#5b4532" stroke="#3a2b1f" strokeWidth="3" />
+              <line x1="44" y1="78" x2="96" y2="134" stroke="#3DDC84" strokeWidth="4" strokeDasharray="7 5" strokeLinecap="round" />
+              <line x1="34" y1="128" x2="112" y2="52" stroke="#3DDC84" strokeWidth="3" />
+              <path d="M112 52 l-12 2 l8 8 z" fill="#3DDC84" />
+              <line x1="214" y1="128" x2="270" y2="134" stroke="#FF5A3C" strokeWidth="4" strokeDasharray="7 5" strokeLinecap="round" />
+              <line x1="222" y1="78" x2="286" y2="44" stroke="#FF5A3C" strokeWidth="3" />
+              <path d="M286 44 l-12 -1 l5 10 z" fill="#FF5A3C" />
+              {[[44, 78], [96, 134], [214, 128], [270, 134]].map(([x, y]) => (
+                <circle key={`${x}-${y}`} cx={x} cy={y} r="11" fill="#F2B01E" stroke="#9A6A00" strokeWidth="2" />
+              ))}
+              <circle cx="34" cy="128" r="11" fill="#F2B01E" stroke="#fff" strokeWidth="3" />
+              <circle cx="222" cy="78" r="11" fill="#F2B01E" stroke="#fff" strokeWidth="3" />
+              <text x="84" y="178" textAnchor="middle" fill="#5BE07A" fontSize="15" fontWeight="800">تعدّي ✓</text>
+              <text x="256" y="178" textAnchor="middle" fill="#FF7A66" fontSize="15" fontWeight="800">ما تعدّي ✗</text>
+            </svg>
+            <ul className="mb-3 space-y-1.5 text-[13px] leading-6 text-[#E8DAC6]">
+              <li>• <b className="text-[#F3D98B]">التحكم:</b> المس عملتك، وامسك المقبض اللي تحت: يمين ويسار يلف السهم، ولتحت تزيد القوة، وفكّه تنطلق. بالأحمر أقوى بس السهم يرجف.</li>
+              <li>• العملة اللي ترميها لازم تعدّي من <b className="text-[#F3D98B]">البوابة</b>: الخط المنقّط بين عملتيك الثانيتين.</li>
+              <li>• إذا ما عدّت، ترجع عملاتك الثلاث لمكانها وما تاخذ نقاط. بس عملات خصمك اللي طيّرتها تبقى مكانها.</li>
+              <li>• وأنت تصوّب: البوابة <b className="text-[#5BE07A]">خضرا</b> يعني تعدّي، و<b className="text-[#FF7A66]">حمرا</b> يعني ما تعدّي مباشرة (الارتداد ممكن يعدّيها).</li>
+              <li>• كل عملة لك بالمنهولة بعد ضربتك بنقطة. أول من يوصل {WIN_POINTS} أو يدخّل الثلاث كلها يفوز.</li>
+              <li>• أول ضربة: ارمِ اللي بالزاوية.</li>
+            </ul>
+            <button type="button" onClick={closeRules} className="w-full rounded-xl bg-[#D4AF37] py-2.5 text-[14px] font-extrabold text-[#1A110B]">
+              فهمت
             </button>
           </div>
         </div>

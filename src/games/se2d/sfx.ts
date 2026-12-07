@@ -36,6 +36,11 @@ export const se2dSfx = {
   noPass() {
     tone('sawtooth', 220, 110, 0.35, 0.09);
   },
+  /** Went through the gate. */
+  pass() {
+    tone('square', 1500, 1900, 0.05, 0.05);
+    tone('square', 1900, 2300, 0.05, 0.05, 0.06);
+  },
   select() {
     tone('square', 1400, 1200, 0.03, 0.04);
   },
