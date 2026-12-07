@@ -132,7 +132,17 @@ export const GamesView: React.FC<{
 
       <ChampionsBoard enabled={canPlay} />
 
-      <GamesSection emoji="🃏" title="الورق" hint="قريب: الهاند" />
+      <GamesSection emoji="🃏" title="الورق">
+        {/* Not playable yet: the cover with «قريباً… جار العمل». */}
+        <div className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg" aria-label="هاند ٧٥، قريباً">
+          <img src="/hand/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" />
+          <div className="flex items-center justify-between gap-2 p-4">
+            <h2 className="sr-only">هاند 75</h2>
+            <p className="text-xs leading-relaxed text-[#E8DAC6]">الهاند على قوانينا: النزول بـ٧٥، اثنين أو أربعة، ضد الربع أو الكمبيوتر.</p>
+            <span className="shrink-0 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1 text-xs font-extrabold text-[#D4AF37]">قريباً… جار العمل</span>
+          </div>
+        </div>
+      </GamesSection>
 
       <GamesSection emoji="⚔️" title="التحديات">
         {canPlay && (
