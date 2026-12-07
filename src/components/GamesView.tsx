@@ -867,18 +867,16 @@ export const GamesView: React.FC<{
           <button
             type="button"
             onClick={() => setActiveGame('arcane')}
-            className="rounded-3xl border border-[#D4AF37]/30 bg-gradient-to-l from-[#3A1E12] via-[#1E130C] to-[#2E0B52] p-5 text-right space-y-3 shadow-lg hover:border-[#D4AF37] transition-colors"
+            className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg hover:border-[#D4AF37] transition-colors"
           >
-            <span className="flex gap-1" aria-hidden>
-              {['#7B2CBF', '#D98A1E', '#1E9E6A', '#C2410C', '#2563EB'].map((c) => (
-                <span key={c} className="h-8 w-6 rounded-md shadow-inner ring-1 ring-white/30" style={{ background: c }} />
-              ))}
-            </span>
-            <h2 className="font-display text-base font-extrabold text-[#F7EFE4]">Arcane Decks</h2>
-            <p className="text-xs leading-relaxed text-[#E8DAC6]">
-              سباق ذاكرة بوجوه الشباب وأغراض الديوانية. طابق الـ١٥ زوج قبل خصمك، وخربط أوراقه بالهجمة.
-            </p>
-            <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
+            <img src="/arcane/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" />
+            <div className="space-y-1.5 p-4">
+              <h2 className="sr-only">Arcane Decks</h2>
+              <p className="text-xs leading-relaxed text-[#E8DAC6]">
+                سباق ذاكرة بوجوه الشباب وأغراض الديوانية. طابق الـ١٥ زوج قبل خصمك، وخربط أوراقه بالهجمة.
+              </p>
+              <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
+            </div>
           </button>
         )}
         <button
