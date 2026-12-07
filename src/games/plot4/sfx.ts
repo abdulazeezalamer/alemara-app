@@ -72,7 +72,7 @@ function noise(c: AudioContext) {
   return n;
 }
 
-function tone(type: OscillatorType, f0: number, f1: number, dur: number, vol: number, delay = 0) {
+export function tone(type: OscillatorType, f0: number, f1: number, dur: number, vol: number, delay = 0) {
   const c = ac();
   if (!c) return;
   const t = c.currentTime + delay;
@@ -89,7 +89,7 @@ function tone(type: OscillatorType, f0: number, f1: number, dur: number, vol: nu
   o.stop(t + dur + 0.02);
 }
 
-function hiss(dur: number, vol: number, freq: number, q = 0.8, delay = 0, type: BiquadFilterType = 'lowpass') {
+export function hiss(dur: number, vol: number, freq: number, q = 0.8, delay = 0, type: BiquadFilterType = 'lowpass') {
   const c = ac();
   if (!c) return;
   const t = c.currentTime + delay;

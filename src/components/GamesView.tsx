@@ -4,6 +4,7 @@ import { recordGameResult } from '../games/gameStats';
 import { Plot4 } from '../games/plot4/Plot4Game';
 import { Colorize } from '../games/colorize/ColorizeGame';
 import { ArcaneDecks } from '../games/arcane/ArcaneGame';
+import { Se2d } from '../games/se2d/Se2dGame';
 import type { Member } from '../types/diwaniya';
 
 const RetroLauncher = React.lazy(() => import('../retro/RetroLauncher'));
@@ -27,7 +28,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 
-type ActiveGame = 'hub' | 'quiz' | 'xo' | 'memory' | 'retro' | 'plot4' | 'colorize' | 'arcane';
+type ActiveGame = 'hub' | 'quiz' | 'xo' | 'memory' | 'retro' | 'plot4' | 'colorize' | 'arcane' | 'se2d';
 
 interface QuizQuestion {
   id: string;
@@ -721,7 +722,7 @@ export const GamesView: React.FC<{
   canPlay?: boolean;
   members?: Member[];
   /** A match to open (from a notification or the challenge banner), with a nonce so the same one reopens. */
-  openGame?: { game: 'plot4' | 'arcane'; id: string; nonce: number } | null;
+  openGame?: { game: 'plot4' | 'arcane' | 'se2d'; id: string; nonce: number } | null;
 }> = ({ currentUid, isAdmin = false, canPlay = false, members = [], openGame = null }) => {
   const [activeGame, setActiveGame] = useState<ActiveGame>(openGame ? openGame.game : 'hub');
   useEffect(() => {
@@ -729,6 +730,7 @@ export const GamesView: React.FC<{
   }, [openGame]);
   const openPlot4 = openGame?.game === 'plot4' ? openGame : null;
   const openArcane = openGame?.game === 'arcane' ? openGame : null;
+  const openSe2d = openGame?.game === 'se2d' ? openGame : null;
 
   if (activeGame === 'plot4' && currentUid) {
     return (
@@ -760,6 +762,20 @@ export const GamesView: React.FC<{
           uid={currentUid}
           members={members}
           openGameId={openArcane?.id ?? null}
+          onBack={() => setActiveGame('hub')}
+        />
+      </div>
+    );
+  }
+
+  if (activeGame === 'se2d' && currentUid) {
+    return (
+      <div className="pb-6 max-w-2xl mx-auto">
+        <Se2d
+          key={openSe2d?.nonce ?? 0}
+          uid={currentUid}
+          members={members}
+          openGameId={openSe2d?.id ?? null}
           onBack={() => setActiveGame('hub')}
         />
       </div>
@@ -882,6 +898,22 @@ export const GamesView: React.FC<{
               <h2 className="sr-only">Arcane Decks</h2>
               <p className="text-xs leading-relaxed text-[#E8DAC6]">
                 سباق ذاكرة بوجوه الشباب وأغراض الديوانية. طابق الـ١٥ زوج قبل خصمك، وخربط أوراقه بالهجمة.
+              </p>
+              <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
+            </div>
+          </button>
+        )}
+        {canPlay && (
+          <button
+            type="button"
+            onClick={() => setActiveGame('se2d')}
+            className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#15171A] text-right shadow-lg hover:border-[#D4AF37] transition-colors"
+          >
+            <img src="/se2d/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" />
+            <div className="space-y-1.5 p-4">
+              <h2 className="sr-only">SE2D</h2>
+              <p className="text-xs leading-relaxed text-[#E8DAC6]">
+                ٣ عملات لك و٣ لخصمك، والمنهولة بالنص. صوّب بالمقبض ودخّل عملاتك وطيّر عملاته. تحدّى الربع أو الكمبيوتر.
               </p>
               <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
             </div>

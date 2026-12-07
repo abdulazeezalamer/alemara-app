@@ -549,6 +549,21 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('arcane: going back up denied', assertFails(updateDoc(doc(A, 'arcaneGames/a1'), { left: [15, 15], updatedAt: serverTimestamp() })));
   await t('arcane: players read it', assertSucceeds(getDoc(doc(B, 'arcaneGames/a1'))));
 
+  // SE2D between two members (the shots go through the hub, not here).
+  const se = (extra: Record<string, unknown> = {}) => ({ players: ['alice', 'bob'], names: ['A', 'B'], status: 'invite', seed: 8, winner: '', reason: '', createdAt: serverTimestamp(), updatedAt: serverTimestamp(), ...extra });
+  await t('se2d: challenge', assertSucceeds(setDoc(doc(A, 'se2dGames/s1'), se())));
+  await t('se2d: challenge in his name denied', assertFails(setDoc(doc(B, 'se2dGames/s2'), se())));
+  await t('se2d: challenger accepts his own denied', assertFails(updateDoc(doc(A, 'se2dGames/s1'), { status: 'playing', updatedAt: serverTimestamp() })));
+  await t('se2d: winner while invite denied', assertFails(updateDoc(doc(B, 'se2dGames/s1'), { winner: 'p1', updatedAt: serverTimestamp() })));
+  await t('se2d: the challenged accepts', assertSucceeds(updateDoc(doc(B, 'se2dGames/s1'), { status: 'playing', updatedAt: serverTimestamp() })));
+  await t('se2d: seed change denied', assertFails(updateDoc(doc(A, 'se2dGames/s1'), { seed: 1, updatedAt: serverTimestamp() })));
+  await t('se2d: back to invite denied', assertFails(updateDoc(doc(A, 'se2dGames/s1'), { status: 'invite', updatedAt: serverTimestamp() })));
+  await t('se2d: players read it', assertSucceeds(getDoc(doc(B, 'se2dGames/s1'))));
+  await t('se2d: outsider reads denied', assertFails(getDoc(doc(C, 'se2dGames/s1'))));
+  await t('se2d: the end', assertSucceeds(updateDoc(doc(A, 'se2dGames/s1'), { status: 'done', winner: 'p0', reason: 'ten', updatedAt: serverTimestamp() })));
+  await t('se2d: after the end denied', assertFails(updateDoc(doc(B, 'se2dGames/s1'), { winner: 'p1', updatedAt: serverTimestamp() })));
+  await t('se2d: invite to the inbox', assertSucceeds(setDoc(doc(A, 'gameInvites/bob'), { game: 'se2d', gameId: 's1', from: 'alice', fromName: 'A', at: serverTimestamp() })));
+
   // Challenge inbox: the challenger writes it, the challenged reads and clears it.
   const inv = (extra: Record<string, unknown> = {}) => ({ game: 'arcane', gameId: 'a1', from: 'alice', fromName: 'A', at: serverTimestamp(), ...extra });
   await t('invite: send', assertSucceeds(setDoc(doc(A, 'gameInvites/bob'), inv())));

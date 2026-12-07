@@ -21,6 +21,7 @@ export const CHAMPION_GAMES: Array<{ id: string; title: string; emoji: string }>
   { id: 'plot4', title: 'Plot4', emoji: '🟥' },
   { id: 'colorize', title: 'Colorize', emoji: '🔵' },
   { id: 'arcane', title: 'Arcane Decks', emoji: '🃏' },
+  { id: 'se2d', title: 'SE2D', emoji: '🪙' },
   { id: 'quiz', title: 'ألغاز وأمثال', emoji: '🧠' },
   { id: 'xo', title: 'إكس أو', emoji: '❌' },
   { id: 'memory', title: 'ذاكرة الديوانية', emoji: '🃏' },
