@@ -86,6 +86,7 @@ export default {
       if (!claims) return json({ error: 'auth' }, 401, cors);
 
       if (url.pathname === '/media') return await handleMediaUpload(req, env, claims, cors);
+      if (url.pathname === '/media/delete') return await handleMediaDelete(req, env, claims, cors);
       if (url.pathname === '/preview') return await handlePreview(req, claims, cors, ctx);
       if (url.pathname === '/push') return await handlePush(req, env, ctx, claims, cors);
       if (url.pathname === '/turn') return await handleTurn(env, claims, cors);
@@ -102,6 +103,7 @@ export default {
     // The cron runs every minute for the adhan; the reminders run once an hour (fewer Firestore reads).
     if (new Date(at).getUTCMinutes() === 0) {
       ctx.waitUntil(runReminders(env).catch((e) => console.error('reminders failed', e)));
+      ctx.waitUntil(sweepTempMedia(env).catch((e) => console.error('media sweep failed', e)));
     }
   },
 };
@@ -121,7 +123,7 @@ function isAllowedOrigin(env: Env, origin: string) {
 function corsHeaders(env: Env, origin: string): Record<string, string> {
   const h: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Media-Kind',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Media-Kind, X-Media-Ttl',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -246,12 +248,63 @@ async function handleMediaUpload(req: Request, env: Env, claims: Claims, cors: R
   if (body.byteLength === 0) return json({ error: 'empty' }, 400, cors);
   if (body.byteLength > max) return json({ error: 'too big' }, 413, cors);
   const type = (req.headers.get('Content-Type') || 'application/octet-stream').slice(0, 64);
-  const key = `${kind}/${crypto.randomUUID()}${crypto.randomUUID().slice(0, 8)}`;
+  // A file that must not live forever (a story): the app says for how long. The Worker removes
+  // it itself when the time is up (hourly sweep), and the owner's app can remove it earlier.
+  const ttl = Math.floor(Number(req.headers.get('X-Media-Ttl') || '0'));
+  const temp = Number.isFinite(ttl) && ttl >= 60;
+  const keep = temp ? Math.min(ttl, 172_800) : 0;
+  const key = `${temp ? 'tmp_' : ''}${kind}/${crypto.randomUUID()}${crypto.randomUUID().slice(0, 8)}`;
   await env.MEDIA.put(key, body, {
     httpMetadata: { contentType: type, cacheControl: 'public, max-age=31536000, immutable' },
-    customMetadata: { owner: claims.uid },
+    customMetadata: temp ? { owner: claims.uid, expires: String(Date.now() + keep * 1000) } : { owner: claims.uid },
   });
   return json({ key, size: body.byteLength }, 200, cors);
+}
+
+const MEDIA_KEY_RE = /^[a-z_]+\/[0-9a-f-]{36,60}$/;
+
+/** The owner deletes one of their files for good (R2 and this edge's cached copy). */
+async function handleMediaDelete(req: Request, env: Env, claims: Claims, cors: Record<string, string>) {
+  if (!env.MEDIA) return json({ error: 'media off' }, 503, cors);
+  let key = '';
+  try {
+    key = String(((await req.json()) as { key?: unknown }).key || '');
+  } catch {
+    return json({ error: 'bad' }, 400, cors);
+  }
+  if (!MEDIA_KEY_RE.test(key)) return json({ error: 'key' }, 400, cors);
+  const head = await env.MEDIA.head(key);
+  if (!head) return json({ ok: true, gone: true }, 200, cors);
+  if (head.customMetadata?.owner !== claims.uid) return json({ error: 'forbidden' }, 403, cors);
+  await env.MEDIA.delete(key);
+  try {
+    const cache = (caches as unknown as { default: Cache }).default;
+    await cache.delete(new Request(new URL(`/media/${key}`, req.url).toString(), { method: 'GET' }));
+  } catch {
+    // the cached copy expires by itself
+  }
+  return json({ ok: true }, 200, cors);
+}
+
+/** Hourly: removes files whose time is up (stories), even if their owner never opens the app again. */
+async function sweepTempMedia(env: Env) {
+  if (!env.MEDIA) return;
+  const now = Date.now();
+  let cursor: string | undefined;
+  for (let page = 0; page < 5; page += 1) {
+    // `include` is needed for R2 to send the metadata back (older type packages don't list it).
+    const opts = { prefix: 'tmp_', limit: 1000, cursor, include: ['customMetadata'] } as R2ListOptions & { include: string[] };
+    const l = await env.MEDIA.list(opts);
+    const dead = l.objects
+      .filter((o) => {
+        const at = Number(o.customMetadata?.expires || 0);
+        return at > 0 && at < now;
+      })
+      .map((o) => o.key);
+    if (dead.length > 0) await env.MEDIA.delete(dead);
+    if (!l.truncated) break;
+    cursor = l.cursor;
+  }
 }
 
 async function serveMedia(req: Request, env: Env, url: URL, ctx: ExecutionContext): Promise<Response> {
@@ -261,7 +314,7 @@ async function serveMedia(req: Request, env: Env, url: URL, ctx: ExecutionContex
   };
   if (!env.MEDIA) return new Response('media off', { status: 503, headers: open });
   const key = decodeURIComponent(url.pathname.slice('/media/'.length));
-  if (!/^[a-z_]+\/[0-9a-f-]{36,60}$/.test(key)) return new Response('not found', { status: 404, headers: open });
+  if (!MEDIA_KEY_RE.test(key)) return new Response('not found', { status: 404, headers: open });
 
   // Whole files come from Cloudflare's edge cache after the first view; ranges go to R2.
   const range = req.headers.get('Range');
