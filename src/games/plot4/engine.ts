@@ -2,7 +2,7 @@
  * Plot4 — «أربعة على خط» with special boxes (like the old Gedda-Headz game, our own art):
  *   🔒 lock  : dropped on a column, it clears the whole column (itself too).
  *   ⬇️ arrow : blows up the bottom box of its column; the column drops one place.
- *   💣 bomb  : blows up the boxes touching it (sides, above, below, corners).
+ *   ◎ bomb   : (the box with the circles) blows up the boxes touching it (sides, above, below, corners).
  * Four of your colour in a row (across, down or slanting) wins.
  */
 export const COLS = 7;
@@ -42,6 +42,22 @@ export const other = (s: Side): Side => (s === 'r' ? 'y' : 'r');
 export const canDrop = (b: Board, c: number) => c >= 0 && c < COLS && b[c].length < ROWS;
 export const validCols = (b: Board) => Array.from({ length: COLS }, (_, c) => c).filter((c) => canDrop(b, c));
 export const isFull = (b: Board) => validCols(b).length === 0;
+
+/** The open column closest to `c` (itself if it's open), or -1 when the board is full. */
+export function nearestOpen(b: Board, c: number): number {
+  for (let d = 0; d < COLS; d += 1) {
+    if (canDrop(b, c - d)) return c - d;
+    if (canDrop(b, c + d)) return c + d;
+  }
+  return -1;
+}
+
+/** The board right after the box lands, before its effect (for showing what it hits). */
+export function landed(b0: Board, c: number, side: Side, kind: Kind): Board {
+  const b: Board = b0.map((col) => col.slice());
+  if (canDrop(b, c)) b[c].push({ p: side, k: kind });
+  return b;
+}
 
 /** Same box for both phones: chosen from the game's seed and the move number. */
 export function boxFor(seed: number, move: number): Kind {

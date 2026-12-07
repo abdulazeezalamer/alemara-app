@@ -14,7 +14,7 @@ import {
 import { db } from '../../firebaseConfig';
 import { createSafeId } from '../../utils/media';
 import { sendPush } from '../../utils/push';
-import { boxFor, decode, drop, encode, isFull, other, validCols, winnerAfter, type Side } from './engine';
+import { boxFor, decode, drop, encode, isFull, nearestOpen, other, winnerAfter, type Side } from './engine';
 
 /**
  * plot4Games/{id}: one match between two members.
@@ -37,7 +37,7 @@ export interface Plot4Game {
   updatedAt: Timestamp | null;
 }
 
-export const TURN_SECONDS = 15;
+export const TURN_SECONDS = 6;
 /** The other player may claim the win if the one whose turn it is has been gone this long. */
 export const ABANDON_SECONDS = 45;
 
@@ -137,11 +137,11 @@ export async function play(gameId: string, uid: string, col: number): Promise<bo
   });
 }
 
-/** When the turn's time runs out: a random column for whoever's turn it is. */
-export async function autoPlay(g: Plot4Game, uid: string) {
-  const cols = validCols(decode(g.cols));
-  if (cols.length === 0) return false;
-  return play(g.id, uid, cols[Math.floor(Math.random() * cols.length)]);
+/** When the turn's time runs out: the box drops where it hangs on the rail (or the nearest open column). */
+export async function autoPlay(g: Plot4Game, uid: string, aim: number) {
+  const c = nearestOpen(decode(g.cols), aim);
+  if (c < 0) return false;
+  return play(g.id, uid, c);
 }
 
 /** The other player left: the one waiting takes the win. */

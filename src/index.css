@@ -503,6 +503,15 @@ select {
 .plot4-drop {
   animation: plot4Drop 0.38s cubic-bezier(0.3, 0, 0.6, 1);
 }
+/* Plot4: a box that a special box hit blinks, then goes. */
+@keyframes plot4Blink {
+  0%, 24%, 52%, 80% { opacity: 1; filter: brightness(1.6); }
+  12%, 38%, 66%, 100% { opacity: 0.15; filter: brightness(0.6); }
+}
+.plot4-blink {
+  animation: plot4Blink 0.95s steps(1, end) forwards;
+}
 @media (prefers-reduced-motion: reduce) {
   .plot4-drop { animation: none; }
+  .plot4-blink { animation: none; opacity: 0.35; }
 }
