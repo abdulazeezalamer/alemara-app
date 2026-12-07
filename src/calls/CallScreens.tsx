@@ -238,7 +238,7 @@ export const InCallScreen: React.FC<{
             ? 'المسار: مباشر'
             : ''
         : net.ice || net.conn
-          ? `ice: ${net.ice || '—'} · conn: ${net.conn || '—'}`
+          ? `ice: ${net.ice || '—'} · conn: ${net.conn || '—'}${net.sent !== undefined ? ` · ↑${net.sent} ↓${net.got}` : ''}`
           : '';
 
   const hasRemoteVideo = isVideo && Boolean(remoteStream?.getVideoTracks().some((t) => t.readyState === 'live'));

@@ -1,3 +1,4 @@
+import { hubOnline, hubStatus, onHubOnline, onHubStatus } from './realtime/hub';
 import { GameInviteBanner } from './games/GameInviteBanner';
 import { toGroupMessage } from './utils/systemMessages';
 import { SharedStickerHost } from './stickers/SharedStickerHost';
@@ -102,7 +103,25 @@ function DiwaniyaAppShell() {
   const [memberError, setMemberError] = useState<string | null>(null);
   const [memberRetry, setMemberRetry] = useState(0);
 
-  const [members, setMembers] = useState<Member[]>([]);
+  const [rawMembers, setMembers] = useState<Member[]>([]);
+  // Who's online comes from the live hub (Cloudflare), not from Firestore writes.
+  const [hubOnlineUids, setHubOnlineUids] = useState<string[] | null>(null);
+  useEffect(() => {
+    const offOnline = onHubOnline((uids) => setHubOnlineUids(hubStatus() === 'open' ? uids : null));
+    const offStatus = onHubStatus((st) => setHubOnlineUids(st === 'open' ? hubOnline() : null));
+    return () => {
+      offOnline();
+      offStatus();
+    };
+  }, []);
+  const members = useMemo<Member[]>(() => {
+    if (!hubOnlineUids) return rawMembers;
+    const on = new Set(hubOnlineUids);
+    return rawMembers.map((m) => {
+      const presence: Member['presence'] = on.has(m.uid) ? 'online' : 'offline';
+      return m.presence === presence ? m : { ...m, presence };
+    });
+  }, [rawMembers, hubOnlineUids]);
   const [guestSessions, setGuestSessions] = useState<GuestSession[]>([]);
   const [settings, setSettings] = useState<DiwaniyaSettings>(DEFAULT_SETTINGS);
   const [events, setEvents] = useState<FamilyEvent[]>([]);
@@ -350,14 +369,18 @@ function DiwaniyaAppShell() {
       updateDoc(doc(db, targetPath), payload).catch(() => {});
     };
 
-    // Status from location (home / work / on the road) is handled by LocationSharingProvider.
-    setPresence('online');
+    // Members: "online" now comes from the live hub, so only going away is written (for «آخر ظهور»).
+    // Guests aren't on the hub and keep both writes.
+    const writesOnline = !isApproved;
+    if (writesOnline) setPresence('online');
 
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
         setPresence('offline');
-      } else {
+      } else if (writesOnline) {
         setPresence('online');
+      } else {
+        lastPresence = 'online';
       }
     };
     const onPageHide = () => setPresence('offline');

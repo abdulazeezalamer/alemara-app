@@ -123,6 +123,7 @@ import { STICKER_CHAT_PX, parseStickerKey } from '../stickers/stickerKeys';
 import { StickerPanel } from '../stickers/StickerPanel';
 import { StickerPreview } from '../stickers/StickerPreview';
 import { pushRecentSticker, toggleFavoriteSticker, useStickerPrefs, type Sticker as StickerDoc } from '../stickers/stickerStore';
+import { hubSend, onHub } from '../realtime/hub';
 
 interface ChatViewProps {
   currentUid: string;
@@ -510,6 +511,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [privateThreads, setPrivateThreads] = useState<PrivateThread[]>([]);
   const [privateMessages, setPrivateMessages] = useState<ChatMessage[]>([]);
   const [typingList, setTypingList] = useState<TypingIndicator[]>([]);
+  /** «يكتب…» from the live hub (no Firestore writes); kept 8 s after the last signal. */
+  const [hubTyping, setHubTyping] = useState<Array<{ uid: string; name: string; targetId: string; at: number }>>([]);
 
   const [draftText, setDraftText] = useState('');
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
@@ -701,6 +704,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return unsub;
   }, [currentUid]);
 
+  useEffect(
+    () =>
+      onHub('typing', (m) => {
+        const uid = String(m.from || '');
+        if (!uid || uid === currentUid) return;
+        setHubTyping((list) => {
+          const rest = list.filter((t) => t.uid !== uid);
+          return m.isTyping ? [...rest, { uid, name: String(m.name || m.fromName || ''), targetId: String(m.targetId || ''), at: Date.now() }] : rest;
+        });
+      }),
+    [currentUid]
+  );
+  useEffect(() => {
+    if (hubTyping.length === 0) return;
+    const t = window.setInterval(() => setHubTyping((list) => list.filter((x) => Date.now() - x.at < 8000)), 2000);
+    return () => window.clearInterval(t);
+  }, [hubTyping.length]);
+
   const displayedMessages = mode === 'group' ? groupMessages : privateMessages;
 
   // Unread badge: mark the open conversation read on open, on new messages, and on return.
@@ -814,6 +835,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // Every write here is read by everyone in the chat: at most one every 4 s.
     if (isTyping && now - lastTypingSentRef.current < 4000) return;
     lastTypingSentRef.current = now;
+    // Over the live hub when it's up (free); Firestore only as a fallback.
+    if (hubSend({ t: 'typing', targetId: activeThreadId, isTyping })) return;
     setDoc(doc(db, 'typingIndicators', currentUid), {
       uid: currentUid,
       name: currentName,
@@ -1297,7 +1320,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  const activeTypers = typingList.filter((t) => t.targetId === activeThreadId);
+  const activeTypers = [
+    ...typingList.filter((t) => t.targetId === activeThreadId && !hubTyping.some((h) => h.uid === t.uid)),
+    ...hubTyping
+      .filter((t) => t.targetId === activeThreadId)
+      .map((t) => ({ uid: t.uid, name: t.name, targetId: t.targetId, isTyping: true, updatedAt: null }) as TypingIndicator),
+  ];
   const approvedPeers = members.filter(
     (m) => m.approvalStatus === 'approved' && m.uid !== currentUid
   );
