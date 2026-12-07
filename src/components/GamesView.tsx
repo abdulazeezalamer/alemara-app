@@ -826,37 +826,32 @@ export const GamesView: React.FC<{
           <button
             type="button"
             onClick={() => setActiveGame('plot4')}
-            className="relative overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-gradient-to-l from-[#5B0B12] via-[#1E130C] to-[#5B4300] p-5 text-right space-y-3 shadow-lg hover:border-[#D4AF37] transition-colors"
+            className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#0E0B09] text-right shadow-lg hover:border-[#D4AF37] transition-colors"
           >
-            <span className="flex gap-1" aria-hidden>
-              <span className="h-7 w-7 rounded-md bg-gradient-to-br from-[#E2463A] to-[#A3171A] shadow-inner" />
-              <span className="h-7 w-7 rounded-md bg-gradient-to-br from-[#FFD54A] to-[#E09A0B] shadow-inner" />
-              <span className="h-7 w-7 rounded-md bg-gradient-to-br from-[#E2463A] to-[#A3171A] shadow-inner" />
-              <span className="h-7 w-7 rounded-md bg-gradient-to-br from-[#FFD54A] to-[#E09A0B] shadow-inner" />
-            </span>
-            <h2 className="font-display text-base font-extrabold text-[#F7EFE4]">Plot4</h2>
-            <p className="text-xs leading-relaxed text-[#E8DAC6]">
-              أربعة على خط بصناديق حمرا وصفرا، فيها قفل وسهم وقنبلة. تحدّى الربع أو الكمبيوتر.
-            </p>
-            <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
+            <img src="/plot4/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" />
+            <div className="space-y-1.5 p-4">
+              <h2 className="sr-only">Plot4</h2>
+              <p className="text-xs leading-relaxed text-[#E8DAC6]">
+                أربعة على خط بصناديق حمرا وصفرا، فيها قفل وسهم ودوائر. تحدّى الربع أو الكمبيوتر.
+              </p>
+              <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
+            </div>
           </button>
         )}
         {canPlay && (
           <button
             type="button"
             onClick={() => setActiveGame('colorize')}
-            className="relative overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-gradient-to-l from-[#0A1A3D] via-[#120E1E] to-[#0E2A12] p-5 text-right space-y-3 shadow-lg hover:border-[#D4AF37] transition-colors"
+            className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#070B16] text-right shadow-lg hover:border-[#D4AF37] transition-colors"
           >
-            <span className="flex gap-1" aria-hidden>
-              {['#36B437', '#E2342F', '#1F6FE5', '#8C3FD8', '#F2BE12', '#DADDE3'].map((c) => (
-                <span key={c} className="h-6 w-6 rounded-full shadow-inner" style={{ background: `radial-gradient(circle at 35% 30%, #fff8 0%, ${c} 45%, #0006 100%)` }} />
-              ))}
-            </span>
-            <h2 className="font-display text-base font-extrabold text-[#F7EFE4]">Colorize</h2>
-            <p className="text-xs leading-relaxed text-[#E8DAC6]">
-              لوّن الكرات، امسح صفوفك العشرين، وحاوط وجوه الشباب قبل ما يطيحون. ضد الكمبيوتر.
-            </p>
-            <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
+            <img src="/colorize/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" />
+            <div className="space-y-1.5 p-4">
+              <h2 className="sr-only">Colorize</h2>
+              <p className="text-xs leading-relaxed text-[#E8DAC6]">
+                لوّن الكرات، امسح صفوفك العشرين، وحاوط وجوه الشباب قبل ما يطيحون. ضد الكمبيوتر.
+              </p>
+              <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
+            </div>
           </button>
         )}
         <button
