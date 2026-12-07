@@ -70,7 +70,7 @@ import {
 } from '../types/diwaniya';
 import { formatRelativeArabic, formatTimeArabic } from '../utils/arabicTime';
 import { useLockBodyScroll, useViewport } from '../utils/viewport';
-import { pauseVoice, playVoice, registerVoice, seekVoice, stopVoice, useVoiceView } from '../utils/mediaPlayback';
+import { cycleVoiceRate, pauseVoice, playVoice, registerVoice, seekVoice, stopVoice, useVoiceRate, useVoiceView } from '../utils/mediaPlayback';
 import {
   blobToDataUrl,
   prepareChatImage,
@@ -363,6 +363,7 @@ const VoiceWaveformPlayer: React.FC<{
   isOwn: boolean;
 }> = ({ messageId, nextVoiceId, mediaId, durationSec, voiceMimeType, waveform, isOwn }) => {
   const v = useVoiceView(messageId);
+  const rate = useVoiceRate();
   const playing = v.playing;
   const loadingAudio = v.loading;
   const loadFailed = v.failed;
@@ -447,13 +448,27 @@ const VoiceWaveformPlayer: React.FC<{
           />
         </div>
 
-        <span
-          className={`w-9 shrink-0 text-center text-[11px] font-bold tabular-nums ${
-            isOwn ? 'text-white/75' : 'text-[#B9A68A]'
-          }`}
-        >
-          {formatClockSec(playing || currentTime > 0 ? currentTime : effectiveDuration)}
-        </span>
+        <div className="flex w-9 shrink-0 flex-col items-center gap-0.5">
+          {v.active && (
+            <button
+              type="button"
+              onClick={cycleVoiceRate}
+              aria-label="سرعة التشغيل"
+              className={`h-[15px] rounded-full px-1.5 text-[10px] font-black leading-none tabular-nums active:scale-90 ${
+                isOwn ? 'bg-white/20 text-white' : 'bg-black/30 text-[#F0CF7C]'
+              }`}
+            >
+              {rate === 1.5 ? '١٫٥×' : rate === 2 ? '٢×' : '١×'}
+            </button>
+          )}
+          <span
+            className={`text-center text-[11px] font-bold tabular-nums ${
+              isOwn ? 'text-white/75' : 'text-[#B9A68A]'
+            }`}
+          >
+            {formatClockSec(playing || currentTime > 0 ? currentTime : effectiveDuration)}
+          </span>
+        </div>
       </div>
       {loadFailed && (
         <p className="mt-1 text-[10.5px] font-bold text-red-300">ما تحمّل الفويس، جرّب مرة ثانية</p>
@@ -529,6 +544,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const recordStartRef = useRef<number>(0);
   const recordTimerRef = useRef<number | null>(null);
   const cancelledRef = useRef<boolean>(false);
+  // The mic takes a moment to open; Delete/Send pressed meanwhile is remembered and done after.
+  const startingRef = useRef(false);
+  const stopAskRef = useRef<'send' | 'cancel' | null>(null);
+  // A tap on the mic/send button counts as "send" only if it began while recording was already on.
+  const downWhileRecRef = useRef(false);
+  const trashDownRef = useRef(false);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
@@ -888,6 +909,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  const sendPayloadRef = useRef<((p: Parameters<typeof sendMessagePayload>[0]) => Promise<void>) | null>(null);
   const sendMessagePayload = async (payload: {
     type: ChatMessageType;
     text: string;
@@ -1033,6 +1055,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setSending(false);
     }
   };
+  sendPayloadRef.current = sendMessagePayload;
 
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1203,11 +1226,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  // Hold-to-record Voice Note (48kHz, Opus 64kbps / AAC 96kbps, chunked lossless storage up to 3 mins)
+  // Voice note (48kHz, Opus 64kbps / AAC 96kbps, chunked lossless storage up to 3 mins).
+  // Press starts at once; lifting the finger keeps recording; the bar then has Delete and Send.
   const startVoiceRecording = async () => {
-    if (recording || sending) return;
+    if (recording || sending || startingRef.current) return;
+    startingRef.current = true;
+    stopAskRef.current = null;
     setErrorNote('');
     cancelledRef.current = false;
+    // The bar shows at once; the mic itself takes a moment to open.
+    setRecordSeconds(0);
+    setRecording(true);
+    try {
+      navigator.vibrate?.(12);
+    } catch {
+      // no vibration on this phone
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -1248,8 +1282,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       recordChunksRef.current = [];
       recordStartRef.current = Date.now();
-      setRecordSeconds(0);
-      setRecording(true);
 
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
@@ -1269,6 +1301,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         setRecordSeconds(0);
 
         if (cancelledRef.current || durationSec < 1 || recordChunksRef.current.length === 0) {
+          if (!cancelledRef.current) setErrorNote('الفويس قصير مرة، سجّل مرة ثانية.');
           return;
         }
 
@@ -1281,7 +1314,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             mimeType,
             blob,
           });
-          await sendMessagePayload({
+          // The newest sender: it knows the reply and the chat as they are when Send is pressed.
+          await sendPayloadRef.current?.({
             type: 'voice',
             text: '',
             mediaId,
@@ -1297,6 +1331,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       recorder.start(250);
       mediaRecorderRef.current = recorder;
+      startingRef.current = false;
       recordTimerRef.current = window.setInterval(() => {
         const secs = Math.floor((Date.now() - recordStartRef.current) / 1000);
         setRecordSeconds(secs);
@@ -1307,7 +1342,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
           mediaRecorderRef.current.stop();
         }
       }, 300);
+      // Delete or Send was pressed while the mic was still opening.
+      if (stopAskRef.current) {
+        cancelledRef.current = stopAskRef.current === 'cancel';
+        stopAskRef.current = null;
+        recorder.stop();
+      }
     } catch {
+      startingRef.current = false;
+      stopAskRef.current = null;
       setErrorNote('عطنا إذن المايك عشان تسجّل فويس.');
       setRecording(false);
     }
@@ -1315,10 +1358,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const stopVoiceRecording = (cancel = false) => {
     cancelledRef.current = cancel;
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-      mediaRecorderRef.current.stop();
-    }
+    const r = mediaRecorderRef.current;
+    if (r && r.state === 'recording') r.stop();
+    else if (startingRef.current) stopAskRef.current = cancel ? 'cancel' : 'send';
   };
+
+  // Leaving the chat (or going back to the list) with a recording open: drop it, so the mic never stays on.
+  useEffect(
+    () => () => {
+      cancelledRef.current = true;
+      const r = mediaRecorderRef.current;
+      if (r && r.state === 'recording') r.stop();
+      else if (startingRef.current) stopAskRef.current = 'cancel';
+    },
+    [activeThreadId, view]
+  );
 
   const activeTypers = [
     ...typingList.filter((t) => t.targetId === activeThreadId && !hubTyping.some((h) => h.uid === t.uid)),
@@ -2701,19 +2755,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <input ref={fileInputRef} type="file" className="hidden" onChange={handleFilePick} />
 
               {recording ? (
-                <div className="flex h-[46px] flex-1 items-center justify-between rounded-full border border-red-500/40 bg-[#2B1D13] px-4">
+                <div className="flex h-[46px] flex-1 items-center justify-between rounded-full border border-red-500/40 bg-[#2B1D13] px-1.5">
+                  <button
+                    type="button"
+                    onPointerDown={() => {
+                      trashDownRef.current = true;
+                    }}
+                    onClick={(e) => {
+                      // Only a tap that began on this button deletes (not the click after lifting from the mic).
+                      if (trashDownRef.current || e.detail === 0) stopVoiceRecording(true);
+                      trashDownRef.current = false;
+                    }}
+                    aria-label="احذف التسجيل"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-red-300 transition-transform active:scale-90"
+                  >
+                    <Trash weight="duotone" className="h-[22px] w-[22px]" />
+                  </button>
                   <div className="flex items-center gap-2 text-[14px] font-bold text-[#F1E6D4]">
                     <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.8)]" />
                     <span className="tabular-nums">{formatClockSec(recordSeconds)}</span>
                     <span className="text-[12px] font-medium text-[#B9A68A]">/ 3:00</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => stopVoiceRecording(true)}
-                    className="text-[12.5px] font-bold text-red-300"
-                  >
-                    إلغاء
-                  </button>
+                  <span className="w-9 shrink-0" aria-hidden="true" />
                 </div>
               ) : (
                 <div className="flex h-[46px] min-w-0 flex-1 items-center rounded-full border border-[#D4AF37]/20 bg-[#2B1D13] px-1 transition-colors focus-within:border-[#D4AF37]/50">
@@ -2798,18 +2861,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   disabled={sending}
-                  onPointerDown={startVoiceRecording}
-                  onPointerUp={() => stopVoiceRecording(false)}
-                  onPointerCancel={() => stopVoiceRecording(true)}
-                  aria-label="اضغط مطوّل وسجّل فويس"
-                  style={{
-                    background: recording ? 'linear-gradient(145deg,#EF4444,#B91C1C)' : GOLD_BUTTON_BG,
+                  onPointerDown={() => {
+                    // Press: start at once. A press while already recording is the Send tap.
+                    downWhileRecRef.current = recording;
+                    if (!recording) void startVoiceRecording();
                   }}
-                  className={`flex h-[46px] w-[46px] shrink-0 select-none touch-none items-center justify-center rounded-full shadow-[0_4px_12px_rgba(201,154,58,0.35)] transition-transform disabled:opacity-70 ${
-                    recording ? 'scale-110 text-white' : 'text-[#1A110B]'
-                  }`}
+                  onClick={(e) => {
+                    const keyboard = e.detail === 0;
+                    if (recording && (downWhileRecRef.current || keyboard)) stopVoiceRecording(false);
+                    else if (!recording && keyboard) void startVoiceRecording();
+                    downWhileRecRef.current = false;
+                  }}
+                  aria-label={recording ? 'أرسل الفويس' : 'اضغط وسجّل فويس'}
+                  style={{ background: GOLD_BUTTON_BG }}
+                  className="flex h-[46px] w-[46px] shrink-0 select-none touch-none items-center justify-center rounded-full text-[#1A110B] shadow-[0_4px_12px_rgba(201,154,58,0.35)] transition-transform active:scale-90 disabled:opacity-70"
                 >
-                  <Microphone weight="duotone" className="h-[22px] w-[22px]" />
+                  {recording ? (
+                    /* mirrored so the plane points the way RTL text flows */
+                    <PaperPlaneRight weight="duotone" className="h-[22px] w-[22px] -scale-x-100" />
+                  ) : (
+                    <Microphone weight="duotone" className="h-[22px] w-[22px]" />
+                  )}
                 </button>
               )}
             </form>

@@ -36,6 +36,49 @@ export interface VoiceState {
 const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
 
 let state: VoiceState = { id: null, playing: false, loading: false, failedId: null, time: 0, duration: 0 };
+
+/* Playback speed of voice notes (1× / 1.5× / 2×): kept on this phone only, nothing is saved online. */
+export const VOICE_RATES = [1, 1.5, 2] as const;
+const RATE_KEY = 'alemara:voiceRate';
+let voiceRate: number = (() => {
+  try {
+    const r = Number(typeof localStorage !== 'undefined' ? localStorage.getItem(RATE_KEY) : 1);
+    return (VOICE_RATES as readonly number[]).includes(r) ? r : 1;
+  } catch {
+    return 1;
+  }
+})();
+const rateListeners = new Set<() => void>();
+
+function applyRate(el: HTMLAudioElement) {
+  // A new source resets playbackRate to defaultPlaybackRate, so both are set, and again on play.
+  el.defaultPlaybackRate = voiceRate;
+  el.playbackRate = voiceRate;
+  const p = el as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean };
+  p.preservesPitch = true;
+  p.webkitPreservesPitch = true;
+}
+
+/** 1× → 1.5× → 2× → 1×, for the voice note that is playing and the ones after it. */
+export function cycleVoiceRate() {
+  const i = (VOICE_RATES as readonly number[]).indexOf(voiceRate);
+  voiceRate = VOICE_RATES[(i + 1) % VOICE_RATES.length];
+  try {
+    localStorage.setItem(RATE_KEY, String(voiceRate));
+  } catch {
+    // private mode: the speed just isn't remembered
+  }
+  if (audio) applyRate(audio);
+  rateListeners.forEach((l) => l());
+}
+
+const subscribeRate = (l: () => void) => {
+  rateListeners.add(l);
+  return () => {
+    rateListeners.delete(l);
+  };
+};
+export const useVoiceRate = () => useSyncExternalStore(subscribeRate, () => voiceRate, () => 1);
 const listeners = new Set<() => void>();
 const sources = new Map<string, VoiceSource>();
 const urlCache = new Map<string, string>();
@@ -74,6 +117,7 @@ function getAudio(): HTMLAudioElement {
   el.setAttribute('playsinline', '');
   el.addEventListener('play', () => {
     if (el.src === SILENT_WAV) return;
+    applyRate(el);
     gameInterrupt?.();
     pausePageMedia();
     set({ playing: true });
@@ -89,6 +133,7 @@ function getAudio(): HTMLAudioElement {
   el.addEventListener('loadedmetadata', () => {
     const d = el.duration;
     if (el.src !== SILENT_WAV && d && Number.isFinite(d) && d > 0) set({ duration: d });
+    if (el.src !== SILENT_WAV) applyRate(el);
   });
   el.addEventListener('ended', () => {
     if (el.src === SILENT_WAV) return;
@@ -98,6 +143,7 @@ function getAudio(): HTMLAudioElement {
     else set({ id: null });
     syncRadioSoon();
   });
+  applyRate(el);
   audio = el;
   return el;
 }
