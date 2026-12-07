@@ -111,7 +111,7 @@ export const StickerPreview: React.FC<{
                   style={{ background: 'linear-gradient(145deg,#F3D98B,#C99A3A)' }}
                   className="flex h-12 flex-1 items-center justify-center gap-1.5 rounded-2xl text-[14.5px] font-extrabold text-[#1A110B]"
                 >
-                  <PaperPlaneRight weight="duotone" className="h-5 w-5 -scale-x-100" />
+                  <PaperPlaneRight weight="duotone" className="h-5 w-5" />
                   أرسله
                 </button>
               )}

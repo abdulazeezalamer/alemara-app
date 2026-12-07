@@ -199,7 +199,7 @@ const LocationPickerSheet: React.FC<{
               onClick={() => center && send(center.lat, center.lng, centerName)}
               className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-[#F0CF7C] to-[#C99A3A] text-[15px] font-extrabold text-[#1A110B] disabled:opacity-60"
             >
-              <PaperPlaneRight weight="fill" className="h-5 w-5 -scale-x-100" />
+              <PaperPlaneRight weight="fill" className="h-5 w-5" />
               {sending ? 'نرسل…' : 'أكّد وأرسل الموقع'}
             </button>
           </div>
@@ -278,7 +278,7 @@ const LocationPickerSheet: React.FC<{
                   onClick={() => fix && send(fix.lat, fix.lng, fixName)}
                   className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-[#F0CF7C] to-[#C99A3A] text-[15px] font-extrabold text-[#1A110B] disabled:opacity-50"
                 >
-                  <PaperPlaneRight weight="fill" className="h-5 w-5 -scale-x-100" />
+                  <PaperPlaneRight weight="fill" className="h-5 w-5" />
                   {sending ? 'نرسل…' : 'أرسل'}
                 </button>
                 <button

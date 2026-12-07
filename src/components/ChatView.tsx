@@ -363,7 +363,6 @@ const VoiceWaveformPlayer: React.FC<{
   isOwn: boolean;
 }> = ({ messageId, nextVoiceId, mediaId, durationSec, voiceMimeType, waveform, isOwn }) => {
   const v = useVoiceView(messageId);
-  const rate = useVoiceRate();
   const playing = v.playing;
   const loadingAudio = v.loading;
   const loadFailed = v.failed;
@@ -448,30 +447,56 @@ const VoiceWaveformPlayer: React.FC<{
           />
         </div>
 
-        <div className="flex w-9 shrink-0 flex-col items-center gap-0.5">
-          {v.active && (
-            <button
-              type="button"
-              onClick={cycleVoiceRate}
-              aria-label="سرعة التشغيل"
-              className={`h-[15px] rounded-full px-1.5 text-[10px] font-black leading-none tabular-nums active:scale-90 ${
-                isOwn ? 'bg-white/20 text-white' : 'bg-black/30 text-[#F0CF7C]'
-              }`}
-            >
-              {rate === 1.5 ? '١٫٥×' : rate === 2 ? '٢×' : '١×'}
-            </button>
-          )}
-          <span
-            className={`text-center text-[11px] font-bold tabular-nums ${
-              isOwn ? 'text-white/75' : 'text-[#B9A68A]'
-            }`}
-          >
-            {formatClockSec(playing || currentTime > 0 ? currentTime : effectiveDuration)}
-          </span>
-        </div>
+        <span
+          className={`w-9 shrink-0 text-center text-[11px] font-bold tabular-nums ${
+            isOwn ? 'text-white/75' : 'text-[#B9A68A]'
+          }`}
+        >
+          {formatClockSec(playing || currentTime > 0 ? currentTime : effectiveDuration)}
+        </span>
       </div>
       {loadFailed && (
         <p className="mt-1 text-[10.5px] font-bold text-red-300">ما تحمّل الفويس، جرّب مرة ثانية</p>
+      )}
+    </div>
+  );
+};
+
+/** Beside a voice note, outside its bubble: speed while it plays, and the mic for a voice reply to a friend's. */
+const VoiceSideButtons: React.FC<{
+  messageId: string;
+  isOwn: boolean;
+  micDisabled: boolean;
+  onReply: () => void;
+}> = ({ messageId, isOwn, micDisabled, onReply }) => {
+  const v = useVoiceView(messageId);
+  const rate = useVoiceRate();
+  if (isOwn && !v.active) return null;
+  return (
+    <div data-noswipe className="mb-1 flex shrink-0 flex-col items-center gap-1">
+      {v.active && (
+        <button
+          type="button"
+          data-noswipe
+          onClick={cycleVoiceRate}
+          aria-label="سرعة التشغيل"
+          dir="ltr"
+          className="flex h-7 min-w-8 items-center justify-center rounded-full bg-white/10 px-1.5 text-[10.5px] font-black leading-none tabular-nums text-[#F0CF7C] transition-transform active:scale-90"
+        >
+          {rate === 1.5 ? '١.٥×' : rate === 2 ? '٢×' : '١×'}
+        </button>
+      )}
+      {!isOwn && (
+        <button
+          type="button"
+          data-noswipe
+          disabled={micDisabled}
+          onClick={onReply}
+          aria-label="رد عليه بفويس"
+          className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-[#F0CF7C] transition-transform active:scale-90 disabled:opacity-40"
+        >
+          <Microphone weight="duotone" className="h-[18px] w-[18px]" />
+        </button>
       )}
     </div>
   );
@@ -2695,17 +2720,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </div>
                     )}
 
-                    {!isOwn && msg.type === 'voice' && !isDeleted && (
-                      <button
-                        type="button"
-                        data-noswipe
-                        disabled={recording || sending || Boolean(editingMsg)}
-                        onClick={() => replyWithVoice(msg)}
-                        aria-label="رد عليه بفويس"
-                        className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-[#F0CF7C] transition-transform active:scale-90 disabled:opacity-40"
-                      >
-                        <Microphone weight="duotone" className="h-[19px] w-[19px]" />
-                      </button>
+                    {msg.type === 'voice' && !isDeleted && (
+                      <VoiceSideButtons
+                        messageId={msg.id}
+                        isOwn={isOwn}
+                        micDisabled={recording || sending || Boolean(editingMsg)}
+                        onReply={() => replyWithVoice(msg)}
+                      />
                     )}
                   </div>
                 </React.Fragment>
@@ -2971,8 +2992,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {editingMsg ? (
                     <Check weight="bold" className="h-[22px] w-[22px]" />
                   ) : (
-                    /* mirrored so the plane points the way RTL text flows */
-                    <PaperPlaneRight weight="duotone" className="h-[22px] w-[22px] -scale-x-100" />
+                    /* points right */
+                    <PaperPlaneRight weight="duotone" className="h-[22px] w-[22px]" />
                   )}
                 </button>
               ) : (
@@ -2995,8 +3016,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   className="flex h-[46px] w-[46px] shrink-0 select-none touch-none items-center justify-center rounded-full text-[#1A110B] shadow-[0_4px_12px_rgba(201,154,58,0.35)] transition-transform active:scale-90 disabled:opacity-70"
                 >
                   {recording ? (
-                    /* mirrored so the plane points the way RTL text flows */
-                    <PaperPlaneRight weight="duotone" className="h-[22px] w-[22px] -scale-x-100" />
+                    /* points right */
+                    <PaperPlaneRight weight="duotone" className="h-[22px] w-[22px]" />
                   ) : (
                     <Microphone weight="duotone" className="h-[22px] w-[22px]" />
                   )}

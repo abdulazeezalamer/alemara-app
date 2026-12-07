@@ -426,7 +426,7 @@ export const StoryViewer: React.FC<{
                 />
                 {reply.trim() && (
                   <button type="submit" className="flex h-11 w-11 items-center justify-center rounded-full bg-[#D4AF37]" aria-label="أرسل">
-                    <PaperPlaneRight weight="fill" className="h-5 w-5 -scale-x-100 text-[#1A110B]" />
+                    <PaperPlaneRight weight="fill" className="h-5 w-5 text-[#1A110B]" />
                   </button>
                 )}
               </form>

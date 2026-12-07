@@ -413,7 +413,7 @@ export const StoryComposer: React.FC<{
                 draft.kind === 'text' ? 'flex-1' : ''
               }`}
             >
-              <PaperPlaneRight weight="fill" className="h-5 w-5 -scale-x-100" />
+              <PaperPlaneRight weight="fill" className="h-5 w-5" />
               نزّله
             </button>
           </div>
