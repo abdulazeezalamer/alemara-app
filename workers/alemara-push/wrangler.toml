@@ -23,3 +23,12 @@ TZ_OFFSET_MINUTES = "180"
 #   FIREBASE_SERVICE_ACCOUNT  – the whole service-account JSON from Firebase
 #   TURN_KEY_ID               – Cloudflare Realtime → TURN key id
 #   TURN_KEY_API_TOKEN        – that TURN key's API token
+
+# The live hub (calls, voice majlis, who's online): one SQLite-backed Durable Object (free plan).
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1-hub"
+new_sqlite_classes = ["Hub"]

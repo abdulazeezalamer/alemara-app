@@ -1,0 +1,248 @@
+/**
+ * Hub — one Durable Object ("family") that every open app connects to with a WebSocket.
+ *
+ * It carries what must be fast and doesn't need keeping, so none of it touches Firestore:
+ *   - calls:  ring / answer / ICE candidates / decline / end            (call:*)
+ *   - majlis: who's inside (join / leave / mute) and each pair's offer, answer, candidates (mj:*)
+ *   - who's online right now                                            (online)
+ *   - «يكتب…»                                                           (typing)
+ *
+ * Free-plan friendly: SQLite-backed class, the WebSocket Hibernation API (an idle hub isn't billed),
+ * and "ping"→"pong" answered by Cloudflare itself without waking the hub.
+ * Who is who comes from the Worker, which checked the Firebase ID token before handing the socket over.
+ */
+import { DurableObject } from 'cloudflare:workers';
+
+interface Majlis {
+  session: string;
+  name: string;
+  avatarKey: string;
+  muted: boolean;
+  joinedAt: number;
+}
+
+interface Att {
+  uid: string;
+  name: string;
+  mj?: Majlis;
+}
+
+interface Ring {
+  callId: string;
+  from: string;
+  at: number;
+  msg: Record<string, unknown>;
+}
+
+type Msg = Record<string, unknown> & { t?: unknown; to?: unknown };
+
+/** A ring is kept this long for a phone that opens the app from the push. */
+const RING_KEEP_MS = 45_000;
+const MAJLIS_MAX = 6;
+const MAX_MSG = 64 * 1024;
+
+const isUid = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
+
+export class Hub extends DurableObject {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    // Keep-alive pings are answered here without waking the object (no duration billed).
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
+    const uid = req.headers.get('X-Hub-Uid') || '';
+    let name = '';
+    try {
+      name = decodeURIComponent(req.headers.get('X-Hub-Name') || '').slice(0, 60);
+    } catch {
+      // keep it empty
+    }
+    if (!isUid(uid)) return new Response('who', { status: 400 });
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server, [uid]);
+    server.serializeAttachment({ uid, name } satisfies Att);
+
+    const rings = (await this.pendingRings(uid)).map((r) => ({ ...r.msg, queued: true }));
+    server.send(JSON.stringify({ t: 'hello', uid, online: this.online(), majlis: this.majlis(), rings }));
+    this.broadcast({ t: 'online', uids: this.online() }, server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
+    if (typeof data !== 'string' || data.length > MAX_MSG) return;
+    let m: Msg;
+    try {
+      m = JSON.parse(data) as Msg;
+    } catch {
+      return;
+    }
+    const me = ws.deserializeAttachment() as Att | null;
+    if (!me || typeof m.t !== 'string') return;
+    const t = m.t;
+
+    /* ---- majlis room ---- */
+    if (t === 'mj:join') {
+      const inside = this.majlis();
+      if (!inside.some((p) => p.uid === me.uid) && inside.length >= MAJLIS_MAX) {
+        ws.send(JSON.stringify({ t: 'mj:full' }));
+        return;
+      }
+      const session = typeof m.session === 'string' ? m.session.slice(0, 80) : '';
+      if (!session) return;
+      // One seat per member: an older socket of mine leaves the room.
+      for (const s of this.ctx.getWebSockets(me.uid)) {
+        const a = s.deserializeAttachment() as Att | null;
+        if (s !== ws && a?.mj) {
+          delete a.mj;
+          s.serializeAttachment(a);
+        }
+      }
+      me.mj = {
+        session,
+        name: String(m.name || me.name).slice(0, 60),
+        avatarKey: String(m.avatarKey || '').slice(0, 128),
+        muted: Boolean(m.muted),
+        joinedAt: Date.now(),
+      };
+      ws.serializeAttachment(me);
+      this.broadcastMajlis();
+      return;
+    }
+    if (t === 'mj:leave') {
+      if (me.mj) {
+        delete me.mj;
+        ws.serializeAttachment(me);
+        this.broadcastMajlis();
+      }
+      return;
+    }
+    if (t === 'mj:mute') {
+      if (me.mj) {
+        me.mj.muted = Boolean(m.muted);
+        ws.serializeAttachment(me);
+        this.broadcastMajlis();
+      }
+      return;
+    }
+
+    /* ---- «يكتب…»: to everyone else ---- */
+    if (t === 'typing') {
+      this.broadcast(
+        { t: 'typing', from: me.uid, name: me.name, targetId: String(m.targetId || '').slice(0, 160), isTyping: Boolean(m.isTyping) },
+        ws
+      );
+      return;
+    }
+
+    /* ---- relayed to one member: calls and majlis pairs ---- */
+    if (!(t.startsWith('call:') || t.startsWith('mj:')) || !isUid(m.to)) return;
+    const to = m.to;
+    const out = { ...m, from: me.uid, fromName: me.name };
+    delete (out as Msg).to;
+    const text = JSON.stringify(out);
+
+    const callId = typeof m.callId === 'string' ? m.callId.slice(0, 80) : '';
+    if (t === 'call:ring' && callId) {
+      // Kept for a phone whose socket is gone or half-dead: it gets the ring when the app opens.
+      await this.keepRing(to, { callId, from: me.uid, at: Date.now(), msg: out });
+    } else if (callId && (t === 'call:end' || t === 'call:answer' || t === 'call:decline')) {
+      await this.dropRing(to, callId);
+      await this.dropRing(me.uid, callId);
+    }
+
+    let delivered = 0;
+    for (const s of this.ctx.getWebSockets(to)) {
+      if (s === ws) continue;
+      try {
+        s.send(text);
+        delivered += 1;
+      } catch {
+        // closed under us
+      }
+    }
+    if (t === 'call:ring') ws.send(JSON.stringify({ t: 'call:sent', callId, delivered }));
+  }
+
+  async webSocketClose(ws: WebSocket, code: number) {
+    this.gone(ws);
+    try {
+      ws.close(code === 1005 ? 1000 : code, 'bye');
+    } catch {
+      // already closed
+    }
+  }
+
+  async webSocketError(ws: WebSocket) {
+    this.gone(ws);
+  }
+
+  /* ---------------- helpers ---------------- */
+
+  private gone(ws: WebSocket) {
+    const a = ws.deserializeAttachment() as Att | null;
+    this.broadcast({ t: 'online', uids: this.online(ws) }, ws);
+    if (a?.mj) this.broadcastMajlis(ws);
+  }
+
+  private sockets(except?: WebSocket) {
+    return this.ctx.getWebSockets().filter((s) => s !== except && s.readyState === WebSocket.OPEN);
+  }
+
+  private online(except?: WebSocket): string[] {
+    const set = new Set<string>();
+    for (const s of this.sockets(except)) {
+      const a = s.deserializeAttachment() as Att | null;
+      if (a) set.add(a.uid);
+    }
+    return [...set];
+  }
+
+  private majlis(except?: WebSocket) {
+    const byUid = new Map<string, Majlis & { uid: string }>();
+    for (const s of this.sockets(except)) {
+      const a = s.deserializeAttachment() as Att | null;
+      if (!a?.mj) continue;
+      const prev = byUid.get(a.uid);
+      if (!prev || prev.joinedAt < a.mj.joinedAt) byUid.set(a.uid, { uid: a.uid, ...a.mj });
+    }
+    return [...byUid.values()].sort((x, y) => x.joinedAt - y.joinedAt);
+  }
+
+  private broadcast(m: unknown, except?: WebSocket) {
+    const text = JSON.stringify(m);
+    for (const s of this.sockets(except)) {
+      try {
+        s.send(text);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private broadcastMajlis(except?: WebSocket) {
+    this.broadcast({ t: 'mj:state', list: this.majlis(except) }, except);
+  }
+
+  private async pendingRings(uid: string): Promise<Ring[]> {
+    const list = ((await this.ctx.storage.get<Ring[]>(`ring:${uid}`)) || []).filter((r) => Date.now() - r.at < RING_KEEP_MS);
+    return list;
+  }
+
+  private async keepRing(uid: string, ring: Ring) {
+    const list = (await this.pendingRings(uid)).filter((r) => r.callId !== ring.callId).slice(-2);
+    list.push(ring);
+    await this.ctx.storage.put(`ring:${uid}`, list);
+  }
+
+  private async dropRing(uid: string, callId: string) {
+    const all = (await this.ctx.storage.get<Ring[]>(`ring:${uid}`)) || [];
+    if (all.length === 0) return;
+    const left = all.filter((r) => r.callId !== callId && Date.now() - r.at < RING_KEEP_MS);
+    if (left.length) await this.ctx.storage.put(`ring:${uid}`, left);
+    else await this.ctx.storage.delete(`ring:${uid}`);
+  }
+}

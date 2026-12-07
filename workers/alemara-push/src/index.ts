@@ -3,6 +3,7 @@
  *
  *   POST /push   send a push (FCM HTTP v1) to members, honouring each one's notifyPref / mutes
  *   POST /turn   short-lived Cloudflare TURN credentials for WebRTC calls  → { iceServers }
+ *   GET  /hub    WebSocket to the live hub (calls, voice majlis, who's online), ?t=<Firebase ID token>
  *   cron         every minute: the adhan (push + a line in the group), see runAdhan;
  *                every hour: event reminders (a day before + two hours before) and jamia deadlines
  *
@@ -27,7 +28,11 @@ export interface Env {
   ALEMARA_KV?: KVNamespace;
   /** R2 (free tier, 10 GB): the app's pictures, voice notes, clips, stickers… (see /media). */
   MEDIA?: R2Bucket;
+  /** The live hub (Durable Object): calls, the voice majlis and who's online (see hub.ts). */
+  HUB?: DurableObjectNamespace;
 }
+
+export { Hub } from './hub';
 
 type PushType = 'message' | 'mention' | 'call' | 'majlis' | 'event' | 'jamia' | 'approval' | 'story' | 'game' | 'test' | 'adhan';
 const PUSH_TYPES: PushType[] = ['message', 'mention', 'call', 'majlis', 'event', 'jamia', 'approval', 'story', 'game', 'test'];
@@ -72,6 +77,7 @@ export default {
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/media/')) {
         return await serveMedia(req, env, url, ctx);
       }
+      if (url.pathname === '/hub') return await handleHub(req, env, url, origin, cors);
       if (req.method !== 'POST') return json({ error: 'method' }, 405, cors);
       if (origin && !isAllowedOrigin(env, origin)) return json({ error: 'origin' }, 403, cors);
 
@@ -121,6 +127,24 @@ function corsHeaders(env: Env, origin: string): Record<string, string> {
   };
   if (origin && isAllowedOrigin(env, origin)) h['Access-Control-Allow-Origin'] = origin;
   return h;
+}
+
+/* ============================== /hub (WebSocket) ============================== */
+
+async function handleHub(req: Request, env: Env, url: URL, origin: string, cors: Record<string, string>) {
+  if (!env.HUB) return json({ error: 'hub off' }, 503, cors);
+  if (req.headers.get('Upgrade') !== 'websocket') return json({ error: 'websocket only' }, 426, cors);
+  if (origin && !isAllowedOrigin(env, origin)) return json({ error: 'origin' }, 403, cors);
+  // A browser WebSocket can't send headers, so the ID token comes in the query.
+  const claims = await verifyIdToken(url.searchParams.get('t') || '', env);
+  if (!claims) return json({ error: 'auth' }, 401, cors);
+  const caller = await loadCaller(env, claims);
+  if (!caller.approved) return json({ error: 'not a member' }, 403, cors);
+  const headers = new Headers(req.headers);
+  headers.set('X-Hub-Uid', caller.uid);
+  headers.set('X-Hub-Name', encodeURIComponent(caller.name.slice(0, 60)));
+  const stub = env.HUB.get(env.HUB.idFromName('family'));
+  return stub.fetch(new Request(`${url.origin}/hub`, { method: 'GET', headers }));
 }
 
 /* ============================== Caller ============================== */
