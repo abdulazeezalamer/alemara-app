@@ -6,8 +6,8 @@ import {
   MicrophoneSlash,
   Phone,
   PhoneDisconnect,
+  Ear,
   SpeakerHigh,
-  SpeakerLow,
   VideoCamera,
   VideoCameraSlash,
 } from '@phosphor-icons/react';
@@ -16,6 +16,7 @@ import { SheetPortal } from '../components/SheetPortal';
 import type { ActiveCall, CallNetInfo } from './CallProvider';
 import { CALL_FILTERS } from './videoFilter';
 import { formatCallDuration } from './CallProvider';
+import { applyCallRoute, resetCallRoute, type CallRoute, type RouteResult } from './audioRoute';
 import { useMemberNames } from '../utils/memberNames';
 
 const FONT: React.CSSProperties = { fontFamily: "'Tajawal', 'Cairo', sans-serif" };
@@ -159,7 +160,8 @@ export const InCallScreen: React.FC<{
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const [speaker, setSpeaker] = useState(isVideo);
+  const [route, setRoute] = useState<CallRoute>('loud');
+  const [routeResult, setRouteResult] = useState<RouteResult>('loud');
   const now = useTicker(call.phase === 'active');
 
   useEffect(() => {
@@ -177,24 +179,21 @@ export const InCallScreen: React.FC<{
     }
   }, [localStream]);
 
-  // Speaker: route output where the browser allows choosing it; otherwise loudness.
+  // Where the voice comes out: loudspeaker or earpiece (best effort per phone, see audioRoute.ts).
   useEffect(() => {
-    const el = (isVideo ? remoteVideoRef.current : remoteAudioRef.current) as SinkEl | null;
-    if (!el) return;
-    el.volume = speaker ? 1 : 0.55;
-    if (typeof el.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
-      navigator.mediaDevices
-        .enumerateDevices()
-        .then((devs) => {
-          const outs = devs.filter((d) => d.kind === 'audiooutput');
-          const speakerDev = outs.find((d) => /speaker|سماعة/i.test(d.label)) || outs.find((d) => d.deviceId === 'default');
-          const earpiece = outs.find((d) => /earpiece|receiver|communications/i.test(d.label + d.deviceId));
-          const target = speaker ? speakerDev : earpiece || speakerDev;
-          if (target) el.setSinkId!(target.deviceId).catch(() => {});
-        })
-        .catch(() => {});
-    }
-  }, [speaker, isVideo, remoteStream]);
+    const el = (isVideo ? remoteVideoRef.current : remoteAudioRef.current) as HTMLMediaElement | null;
+    let alive = true;
+    void applyCallRoute(el, route).then((r) => alive && setRouteResult(r));
+    return () => {
+      alive = false;
+    };
+  }, [route, isVideo, remoteStream]);
+
+  // Call over: give the browser its own route back.
+  useEffect(
+    () => () => resetCallRoute(),
+    []
+  );
 
   /* Draggable local preview */
   const [pos, setPos] = useState<{ x: number; y: number }>({ x: 16, y: 96 });
@@ -414,8 +413,11 @@ export const InCallScreen: React.FC<{
             <RoundBtn onClick={onToggleMute} label={muted ? 'مكتوم' : 'المايك'} tone={muted ? 'on' : 'glass'} size={58}>
               {muted ? <MicrophoneSlash weight="duotone" className="h-6 w-6" /> : <Microphone weight="duotone" className="h-6 w-6" />}
             </RoundBtn>
-            <RoundBtn onClick={() => setSpeaker((s) => !s)} label="السماعة" tone={speaker ? 'on' : 'glass'} size={58}>
-              {speaker ? <SpeakerHigh weight="duotone" className="h-6 w-6" /> : <SpeakerLow weight="duotone" className="h-6 w-6" />}
+            <RoundBtn onClick={() => setRoute('loud')} label="خارجي" tone={route === 'loud' ? 'on' : 'glass'} size={58}>
+              <SpeakerHigh weight="duotone" className="h-6 w-6" />
+            </RoundBtn>
+            <RoundBtn onClick={() => setRoute('ear')} label="أذن (هادي)" tone={route === 'ear' ? 'on' : 'glass'} size={58}>
+              <Ear weight="duotone" className="h-6 w-6" />
             </RoundBtn>
             {isVideo && (
               <>
@@ -438,6 +440,11 @@ export const InCallScreen: React.FC<{
               <PhoneDisconnect weight="fill" className="h-6 w-6" />
             </RoundBtn>
           </div>
+          {route === 'ear' && routeResult === 'quieter' && (
+            <p className="mx-auto mt-3 max-w-xs text-center text-[11.5px] font-bold text-[#E8DAC6]/80">
+              جوالك ما يخلّي المتصفح يحوّل لسماعة الأذن، فنزّلنا الصوت بس.
+            </p>
+          )}
         </div>
       </div>
     </SheetPortal>
