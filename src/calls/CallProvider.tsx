@@ -227,6 +227,7 @@ export const CallProvider: React.FC<{
     localRef.current = null;
     pipelineRef.current?.stop();
     pipelineRef.current = null;
+    setShape((s) => ({ ...s, status: 'off' }));
     rawVideoRef.current?.stop();
     rawVideoRef.current = null;
     pendingCandidatesRef.current = [];
@@ -686,49 +687,103 @@ export const CallProvider: React.FC<{
     setCameraOff(next);
   };
 
-  /** Picks a filter: the camera goes through it, and the others see the filtered picture. */
-  const pickFilter = async (id: string) => {
+  /* ---------- filters and «تجميل» ---------- */
+  const [shape, setShape] = useState<{ status: 'off' | 'loading' | 'on'; progress: number; strength: number }>({ status: 'off', progress: 0, strength: 0.6 });
+  const shapeRef = useRef(shape);
+  shapeRef.current = shape;
+
+  /** Puts the filter step between the camera and the call (once). */
+  const ensurePipeline = async (): Promise<FilterPipeline | null> => {
+    if (pipelineRef.current) return pipelineRef.current;
     const stream = localRef.current;
     const raw = rawVideoRef.current;
-    if (!stream || !raw) return;
-    const filter = CALL_FILTERS.find((x) => x.id === id) || CALL_FILTERS[0];
+    if (!stream || !raw) return null;
+    if (!FilterPipeline.supported()) {
+      toast('جوالك ما يدعم الفلاتر');
+      return null;
+    }
+    try {
+      const p = new FilterPipeline(raw);
+      p.output.enabled = !cameraOff;
+      raw.enabled = true;
+      const sender = pcRef.current?.getSenders().find((s) => s.track?.kind === 'video');
+      await sender?.replaceTrack(p.output).catch(() => {});
+      stream.removeTrack(raw);
+      stream.addTrack(p.output);
+      pipelineRef.current = p;
+      setLocalStream(new MediaStream(stream.getTracks()));
+      return p;
+    } catch {
+      toast('ما قدرنا نشغّل الفلتر');
+      return null;
+    }
+  };
+
+  /** Back to the plain camera when no filter and no «تجميل» are on. */
+  const releasePipelineIfIdle = async () => {
+    const p = pipelineRef.current;
+    const stream = localRef.current;
+    const raw = rawVideoRef.current;
+    if (!p || p.active || !stream || !raw) return;
+    raw.enabled = !cameraOff;
     const sender = pcRef.current?.getSenders().find((s) => s.track?.kind === 'video');
+    await sender?.replaceTrack(raw).catch(() => {});
+    stream.removeTrack(p.output);
+    stream.addTrack(raw);
+    p.stop();
+    pipelineRef.current = null;
+    setLocalStream(new MediaStream(stream.getTracks()));
+  };
+
+  /** Picks a colour filter: the others see the filtered picture too. */
+  const pickFilter = async (id: string) => {
+    const filter = CALL_FILTERS.find((x) => x.id === id) || CALL_FILTERS[0];
     setFilterId(filter.id);
     saveFilterId(filter.id);
     if (filter.id === 'none') {
-      const p = pipelineRef.current;
-      if (!p) return;
-      raw.enabled = !cameraOff;
-      await sender?.replaceTrack(raw).catch(() => {});
-      stream.removeTrack(p.output);
-      stream.addTrack(raw);
-      p.stop();
-      pipelineRef.current = null;
-      setLocalStream(new MediaStream(stream.getTracks()));
+      pipelineRef.current?.setFilter(filter);
+      await releasePipelineIfIdle();
       return;
     }
-    if (!pipelineRef.current) {
-      if (!FilterPipeline.supported()) {
-        toast('جوالك ما يدعم الفلاتر');
-        setFilterId('none');
-        return;
-      }
-      try {
-        const p = new FilterPipeline(raw);
-        p.output.enabled = !cameraOff;
-        raw.enabled = true;
-        await sender?.replaceTrack(p.output).catch(() => {});
-        stream.removeTrack(raw);
-        stream.addTrack(p.output);
-        pipelineRef.current = p;
-        setLocalStream(new MediaStream(stream.getTracks()));
-      } catch {
-        toast('ما قدرنا نشغّل الفلتر');
-        setFilterId('none');
-        return;
-      }
+    const p = await ensurePipeline();
+    if (!p) return setFilterId('none');
+    p.setFilter(filter);
+  };
+
+  /** «تجميل» on (downloads the face finder the first time, with progress) or off. */
+  const pickShape = async (on: boolean, strength = shapeRef.current.strength) => {
+    if (!on) {
+      setShape((s) => ({ ...s, status: 'off' }));
+      pipelineRef.current?.setShape(null, 0);
+      await releasePipelineIfIdle();
+      return;
     }
-    pipelineRef.current.setFilter(filter);
+    if (shapeRef.current.status === 'loading') return;
+    setShape((s) => ({ ...s, status: 'loading', progress: 0, strength }));
+    try {
+      const { loadLandmarker } = await import('./faceShape');
+      const lm = await loadLandmarker((progress) => setShape((s) => (s.status === 'loading' ? { ...s, progress } : s)));
+      if ((shapeRef.current.status as string) !== 'loading') return; // turned off while it downloaded
+      const p = await ensurePipeline();
+      if (!p) {
+        setShape((s) => ({ ...s, status: 'off' }));
+        return;
+      }
+      p.onTooSlow = () => {
+        setShape((s) => ({ ...s, status: 'off' }));
+        toast('جوالك ما لحق على «تجميل»، طفيناه عشان ما يقطّع الفيديو');
+      };
+      p.setShape(lm, strength);
+      setShape((s) => ({ ...s, status: 'on', progress: 1, strength }));
+    } catch {
+      setShape((s) => ({ ...s, status: 'off' }));
+      toast('ما قدرنا ننزّل «تجميل»، جرّب بعدين');
+    }
+  };
+
+  const setShapeStrength = (strength: number) => {
+    setShape((s) => ({ ...s, strength }));
+    if (shapeRef.current.status === 'on') pipelineRef.current?.setStrength(strength);
   };
 
   const flipCamera = async () => {
@@ -1184,6 +1239,9 @@ export const CallProvider: React.FC<{
           onFlipCamera={flipCamera}
           filterId={filterId}
           onPickFilter={(id) => void pickFilter(id)}
+          shape={shape}
+          onShape={(on) => void pickShape(on)}
+          onShapeStrength={setShapeStrength}
           onEnd={() => endCall(null)}
         />
       )}

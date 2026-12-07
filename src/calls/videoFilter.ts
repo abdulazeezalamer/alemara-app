@@ -1,3 +1,4 @@
+import { warpFrom, type Landmarker, type Warp } from './faceShape';
 /**
  * Video-call filters: the camera goes through a small WebGL shader (smoothing + colour) on the
  * phone itself, and the filtered picture is what's sent — so the others see it too.
@@ -62,14 +63,30 @@ export const CALL_FILTERS: CallFilter[] = [
 const VS = `attribute vec2 p; varying vec2 uv; void main(){ uv = vec2((p.x+1.0)*0.5, 1.0-(p.y+1.0)*0.5); gl_Position = vec4(p,0.0,1.0); }`;
 const FS = `precision mediump float;
 uniform sampler2D t; uniform vec2 px; uniform float beauty; uniform mat3 m; uniform vec3 off; uniform float contrast; uniform float vig;
+uniform float shape; uniform float aspect;
+uniform vec2 noseC; uniform float noseR; uniform float noseS;
+uniform vec2 eyeL; uniform vec2 eyeR; uniform float eyeRad; uniform float eyeS;
+uniform vec2 jawL; uniform vec2 jawR; uniform float jawRad; uniform vec2 jawVL; uniform vec2 jawVR;
 varying vec2 uv;
+float fall(vec2 p, vec2 c, float r){ vec2 d = (p - c) * vec2(aspect, 1.0); float x = length(d) / r; return x < 1.0 ? 1.0 - x * x : 0.0; }
+vec2 bend(vec2 p){
+  if (shape <= 0.0) return p;
+  vec2 q = p;
+  float k = fall(p, noseC, noseR); q = noseC + (q - noseC) * (1.0 + noseS * k);
+  k = fall(p, eyeL, eyeRad); q = eyeL + (q - eyeL) * (1.0 - eyeS * k);
+  k = fall(p, eyeR, eyeRad); q = eyeR + (q - eyeR) * (1.0 - eyeS * k);
+  k = fall(p, jawL, jawRad); q -= jawVL * k * shape;
+  k = fall(p, jawR, jawRad); q -= jawVR * k * shape;
+  return q;
+}
 void main(){
-  vec3 c = texture2D(t, uv).rgb;
+  vec2 st = bend(uv);
+  vec3 c = texture2D(t, st).rgb;
   if (beauty > 0.0) {
     vec3 sum = c; float w = 1.0;
     for (int i = -2; i <= 2; i++) {
       for (int j = -2; j <= 2; j++) {
-        vec3 s = texture2D(t, uv + vec2(float(i), float(j)) * px * 2.0).rgb;
+        vec3 s = texture2D(t, st + vec2(float(i), float(j)) * px * 2.0).rgb;
         float d = distance(s, c);
         float k = exp(-d * d * 45.0);
         sum += s * k; w += k;
@@ -93,6 +110,13 @@ export class FilterPipeline {
   private prog: WebGLProgram;
   private tex: WebGLTexture;
   private filter: CallFilter = CALL_FILTERS[0];
+  private landmarker: Landmarker | null = null;
+  private shapeStrength = 0;
+  private warp: Warp | null = null;
+  private frameNo = 0;
+  private slowMs = 0;
+  /** Called once if «تجميل» is too heavy for this phone (it switches itself off). */
+  onTooSlow: (() => void) | null = null;
   private running = true;
   private raf = 0;
   private timer = 0;
@@ -160,6 +184,22 @@ export class FilterPipeline {
     this.filter = filter;
   }
 
+  /** «تجميل»: 0 = off, up to 1 = strongest. */
+  setShape(landmarker: Landmarker | null, strength: number) {
+    this.landmarker = landmarker;
+    this.shapeStrength = landmarker ? strength : 0;
+    if (!landmarker) this.warp = null;
+    this.slowMs = 0;
+  }
+
+  setStrength(strength: number) {
+    if (this.landmarker) this.shapeStrength = strength;
+  }
+
+  get active() {
+    return this.filter.id !== 'none' || this.shapeStrength > 0;
+  }
+
   private draw() {
     const v = this.video;
     if (v.readyState < 2 || !v.videoWidth) return;
@@ -173,6 +213,46 @@ export class FilterPipeline {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, v);
     const u = (n: string) => gl.getUniformLocation(this.prog, n);
     const F = this.filter;
+    const aspect = v.videoWidth / v.videoHeight;
+    if (this.landmarker && this.shapeStrength > 0) {
+      const t0 = performance.now();
+      // Find the face every other frame; in between the last place is reused.
+      if (this.frameNo++ % 2 === 0) {
+        try {
+          const r = this.landmarker.detectForVideo(v, t0);
+          const pts = r.faceLandmarks?.[0];
+          this.warp = pts ? warpFrom(pts, aspect, this.warp) : null;
+        } catch {
+          this.warp = null;
+        }
+      }
+      const took = performance.now() - t0;
+      this.slowMs = this.slowMs * 0.95 + took * 0.05;
+      if (this.slowMs > 60 && this.onTooSlow) {
+        const cb = this.onTooSlow;
+        this.onTooSlow = null;
+        this.setShape(null, 0);
+        cb();
+      }
+    }
+    const W = this.warp;
+    const S = this.shapeStrength;
+    gl.uniform1f(u('shape'), W && S > 0 ? S : 0);
+    gl.uniform1f(u('aspect'), aspect);
+    if (W && S > 0) {
+      gl.uniform2f(u('noseC'), W.nose[0], W.nose[1]);
+      gl.uniform1f(u('noseR'), W.noseR);
+      gl.uniform1f(u('noseS'), 0.32 * S);
+      gl.uniform2f(u('eyeL'), W.eyeL[0], W.eyeL[1]);
+      gl.uniform2f(u('eyeR'), W.eyeR[0], W.eyeR[1]);
+      gl.uniform1f(u('eyeRad'), W.eyeRad);
+      gl.uniform1f(u('eyeS'), 0.22 * S);
+      gl.uniform2f(u('jawL'), W.jawL[0], W.jawL[1]);
+      gl.uniform2f(u('jawR'), W.jawR[0], W.jawR[1]);
+      gl.uniform1f(u('jawRad'), W.jawRad);
+      gl.uniform2f(u('jawVL'), W.jawVL[0] * 0.2, W.jawVL[1] * 0.2);
+      gl.uniform2f(u('jawVR'), W.jawVR[0] * 0.2, W.jawVR[1] * 0.2);
+    }
     gl.uniform2f(u('px'), 1 / v.videoWidth, 1 / v.videoHeight);
     gl.uniform1f(u('beauty'), F.beauty);
     gl.uniformMatrix3fv(u('m'), false, new Float32Array(F.m));

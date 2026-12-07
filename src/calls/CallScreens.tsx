@@ -148,8 +148,11 @@ export const InCallScreen: React.FC<{
   onFlipCamera: () => void;
   filterId: string;
   onPickFilter: (id: string) => void;
+  shape: { status: 'off' | 'loading' | 'on'; progress: number; strength: number };
+  onShape: (on: boolean) => void;
+  onShapeStrength: (n: number) => void;
   onEnd: () => void;
-}> = ({ call, localStream, remoteStream, net, muted, cameraOff, onToggleMute, onToggleCamera, onFlipCamera, filterId, onPickFilter, onEnd }) => {
+}> = ({ call, localStream, remoteStream, net, muted, cameraOff, onToggleMute, onToggleCamera, onFlipCamera, filterId, onPickFilter, shape, onShape, onShapeStrength, onEnd }) => {
   const isVideo = call.type === 'video';
   const [showFilters, setShowFilters] = useState(false);
   const peerName = useMemberNames().getFirstName(call.peerUid, call.peerName);
@@ -315,7 +318,42 @@ export const InCallScreen: React.FC<{
         {/* Controls */}
         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent px-4 pb-[calc(env(safe-area-inset-bottom)+28px)] pt-12">
           {isVideo && showFilters && (
+            <>
+            {shape.status === 'on' && (
+              <div className="mx-auto mb-3 flex max-w-xs items-center gap-3 rounded-full bg-black/45 px-4 py-2" dir="rtl">
+                <span className="text-[12px] font-bold text-[#F3D98B]">تجميل</span>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={1}
+                  step={0.05}
+                  value={shape.strength}
+                  onChange={(e) => onShapeStrength(Number(e.target.value))}
+                  className="flex-1 accent-[#D4AF37]"
+                  aria-label="قوة التجميل"
+                />
+              </div>
+            )}
             <div className="mb-4 flex gap-3 overflow-x-auto px-1 pb-1" dir="rtl" style={{ scrollbarWidth: 'none' }}>
+              <button type="button" onClick={() => onShape(shape.status === 'off')} className="flex shrink-0 flex-col items-center gap-1">
+                <span className="relative block h-12 w-12">
+                  <span
+                    className={`absolute inset-0 flex items-center justify-center rounded-full border-2 transition ${shape.status === 'on' ? 'scale-110 border-[#F3D98B]' : 'border-white/40'}`}
+                    style={{ background: 'radial-gradient(circle at 35% 30%, #fff, #F6C9D6 55%, #B86A86)' }}
+                  >
+                    <MagicWand weight="fill" className="h-5 w-5 text-[#7A2A48]" />
+                  </span>
+                  {shape.status === 'loading' && (
+                    <svg viewBox="0 0 48 48" className="absolute -inset-1 h-14 w-14 -rotate-90">
+                      <circle cx="24" cy="24" r="22" fill="none" stroke="rgba(255,255,255,0.2)" strokeWidth="3" />
+                      <circle cx="24" cy="24" r="22" fill="none" stroke="#F3D98B" strokeWidth="3" strokeLinecap="round" strokeDasharray={`${Math.max(4, shape.progress * 138)} 138`} />
+                    </svg>
+                  )}
+                </span>
+                <span className={`text-[11px] font-bold ${shape.status === 'on' ? 'text-[#F3D98B]' : 'text-white/80'}`}>
+                  {shape.status === 'loading' ? `${Math.round(shape.progress * 100)}٪` : 'تجميل'}
+                </span>
+              </button>
               {CALL_FILTERS.map((f) => (
                 <button key={f.id} type="button" onClick={() => onPickFilter(f.id)} className="flex shrink-0 flex-col items-center gap-1">
                   <span
@@ -326,6 +364,7 @@ export const InCallScreen: React.FC<{
                 </button>
               ))}
             </div>
+            </>
           )}
           <div className="mx-auto flex max-w-sm flex-wrap items-start justify-center gap-x-5 gap-y-4">
             <RoundBtn onClick={onToggleMute} label={muted ? 'مكتوم' : 'المايك'} tone={muted ? 'on' : 'glass'} size={58}>
@@ -346,7 +385,7 @@ export const InCallScreen: React.FC<{
                 <RoundBtn onClick={onFlipCamera} label="اقلب" size={58}>
                   <CameraRotate weight="duotone" className="h-6 w-6" />
                 </RoundBtn>
-                <RoundBtn onClick={() => setShowFilters((v) => !v)} label="فلاتر" tone={showFilters || filterId !== 'none' ? 'on' : 'glass'} size={58}>
+                <RoundBtn onClick={() => setShowFilters((v) => !v)} label="فلاتر" tone={showFilters || filterId !== 'none' || shape.status === 'on' ? 'on' : 'glass'} size={58}>
                   <MagicWand weight="duotone" className="h-6 w-6" />
                 </RoundBtn>
               </>
