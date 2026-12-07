@@ -727,6 +727,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isGuest, activeThreadId, activeUnread > 0]);
 
+  /** Who has seen each message: its own readers, plus whoever read or wrote anything after it. */
+  const readersById = useMemo(() => {
+    const out = new Map<string, Set<string>>();
+    const acc = new Set<string>();
+    for (let i = displayedMessages.length - 1; i >= 0; i -= 1) {
+      const m = displayedMessages[i];
+      (m.readBy || []).forEach((u) => acc.add(u));
+      if (m.senderUid && !isSystemMessage(m)) acc.add(m.senderUid);
+      out.set(m.id, new Set(acc));
+    }
+    return out;
+  }, [displayedMessages]);
+  const readersOf = (m: { id: string; senderUid: string }) => [...(readersById.get(m.id) || [])].filter((u) => u !== m.senderUid);
+
   // Scroll to bottom on new messages
   useEffect(() => {
     // Scroll only the message feed, never the page (the page jumping hid the header).
@@ -740,29 +754,46 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     const feed = messagesEndRef.current?.parentElement;
     if (!feed || typeof ResizeObserver === 'undefined') return;
+    // While the keyboard slides in, the browser scrolls on its own: those scrolls don't
+    // count as "the user left the bottom".
+    let resizingUntil = 0;
     const onScroll = () => {
+      if (Date.now() < resizingUntil) return;
       stickToBottomRef.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+    };
+    const toBottom = () => {
+      feed.scrollTop = feed.scrollHeight;
+      requestAnimationFrame(() => (feed.scrollTop = feed.scrollHeight));
     };
     let lastH = feed.clientHeight;
     const ro = new ResizeObserver(() => {
       const h = feed.clientHeight;
-      if (h !== lastH && stickToBottomRef.current) feed.scrollTop = feed.scrollHeight;
+      if (h !== lastH) {
+        resizingUntil = Date.now() + 600;
+        if (stickToBottomRef.current) toBottom();
+      }
       lastH = h;
     });
+    // Pictures and stickers that finish loading make the last message taller.
+    const onLoad = () => stickToBottomRef.current && toBottom();
     feed.addEventListener('scroll', onScroll, { passive: true });
+    feed.addEventListener('load', onLoad, true);
     ro.observe(feed);
     return () => {
       feed.removeEventListener('scroll', onScroll);
+      feed.removeEventListener('load', onLoad, true);
       ro.disconnect();
     };
   }, [activeThreadId, threadOpen]);
 
-  // Mark incoming messages as read (throttled per unread message)
+  // Mark as read: only the newest message from the others gets a write; having read it
+  // means having read everything before it (see readersById), so one write instead of one
+  // per message — every write here is read again on everyone's phone.
   useEffect(() => {
     if (!activeThreadId || displayedMessages.length === 0) return;
-    const unread = displayedMessages
-      .filter((m) => !isSystemMessage(m) && m.senderUid !== currentUid && !(m.readBy || []).includes(currentUid))
-      .slice(-5);
+    const fromOthers = displayedMessages.filter((m) => !isSystemMessage(m) && m.senderUid !== currentUid);
+    const newest = fromOthers[fromOthers.length - 1];
+    const unread = newest && !(newest.readBy || []).includes(currentUid) ? [newest] : [];
     unread.forEach((m) => {
       const path =
         mode === 'group'
@@ -2115,7 +2146,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               const senderOffline = sender ? sender.presence !== 'online' : false;
               const senderAvatarKey = sender?.avatarKey || msg.senderAvatarKey || 'svg:1';
 
-              const readCount = Math.max(0, (msg.readBy?.length || 1) - 1);
+              const readCount = readersOf(msg).length;
               const readByAll = othersCount > 0 && readCount >= othersCount;
 
               const reactionValues = Object.values(msg.reactions || {});
@@ -2685,7 +2716,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     value={draftText}
                     onChange={(e) => handleTextChange(e.target.value, e.target.selectionStart)}
                     onSelect={(e) => trackMention(e.currentTarget.value, e.currentTarget.selectionStart)}
-                    onFocus={() => setShowEmoji(false)}
+                    onFocus={() => {
+                      setShowEmoji(false);
+                      // The keyboard takes ~½ s to come up: keep the last message right above it.
+                      const feed = messagesEndRef.current?.parentElement;
+                      if (!feed) return;
+                      if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 240) {
+                        stickToBottomRef.current = true;
+                        [60, 300, 650].forEach((ms) => window.setTimeout(() => (feed.scrollTop = feed.scrollHeight), ms));
+                      }
+                    }}
                     onBlur={() => window.setTimeout(() => {
                       if (document.activeElement !== composerInputRef.current) setMentionQuery(null);
                     }, 150)}
@@ -2917,7 +2957,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </p>
 
               {(() => {
-                const readers = (infoMsg.readBy || []).filter((u) => u !== infoMsg.senderUid);
+                const readers = readersOf(infoMsg);
                 const pending =
                   mode === 'group'
                     ? approvedPeers.filter((m) => !readers.includes(m.uid))

@@ -3,7 +3,9 @@ import { rememberSticker } from '../stickerMedia';
 import { addSticker, createPack, nextStickerOrder, updateSticker, type PackType, type Sticker, type StickerPack } from '../stickerStore';
 
 export async function uploadStickerFile(uid: string, blob: Blob, onProgress?: (f: number) => void): Promise<string> {
-  const id = await uploadChunkedBlobAsset({ ownerUid: uid, kind: 'sticker', mimeType: 'image/webp', blob, onProgress });
+  // An iPhone can't make WebP and gives a PNG instead: label the file with what it really is.
+  const mimeType = /^image\/(webp|png|gif)$/.test(blob.type) ? blob.type : 'image/webp';
+  const id = await uploadChunkedBlobAsset({ ownerUid: uid, kind: 'sticker', mimeType, blob, onProgress });
   rememberSticker(id, blob);
   return id;
 }

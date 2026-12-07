@@ -545,6 +545,15 @@ export async function uploadChunkedBlobAsset(params: {
 /** Blob URL for chunked media (voice notes, story videos). */
 export const fetchChunkedBlobUrl = fetchVoiceBlobUrl;
 
+/** Forget this phone's copies of a file (memory and IndexedDB), so the next load downloads it again. */
+export function forgetMediaCache(mediaId: string) {
+  memoryMediaCache.delete(mediaId);
+  const u = memoryVoiceBlobUrlCache.get(mediaId);
+  if (u) URL.revokeObjectURL(u);
+  memoryVoiceBlobUrlCache.delete(mediaId);
+  void cacheDelete(mediaId);
+}
+
 /** Deletes a media doc and its chunks (owner only). */
 export async function deleteMediaAsset(mediaId: string): Promise<void> {
   if (!mediaId) return;

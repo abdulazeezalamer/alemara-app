@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StickerPhosphorIcon } from '../components/DiwaniyaIcons';
 import { parseStickerKey, type StickerRef } from './stickerKeys';
-import { loadLegacyStickerUrl, loadStickerUrl, peekStickerUrl } from './stickerMedia';
+import { loadLegacyStickerUrl, loadStickerUrl, peekStickerUrl, reloadStickerUrl, stickerIsVideo } from './stickerMedia';
 import { useMotionLimited, useOnScreen } from './stickerMotion';
 
 const GOLD = '#D4AF37';
@@ -48,14 +48,38 @@ const CloudSticker: React.FC<{
     const t = window.setTimeout(() => setPlayedOnce(true), Math.max(800, Math.min(10_000, r.durationMs || 3000)));
     return () => window.clearTimeout(t);
   }, [limited, animate, anim, r.durationMs]);
-  const src = animate && anim ? anim : still || anim;
+  const [fixed, setFixed] = useState<string | null>(null);
+  const [broken, setBroken] = useState(false);
+  const src = fixed || (animate && anim ? anim : still || anim);
+  const shownRef = animate && anim ? r.mediaRef : r.animated ? r.thumbRef : r.mediaRef;
+  // A file that won't draw: download it once more (it may have been saved under the wrong type).
+  const onError = () => {
+    void reloadStickerUrl(shownRef).then((u) => (u ? setFixed(u) : setBroken(true)));
+  };
+  const asVideo = src && stickerIsVideo(shownRef);
   return (
     <div ref={setEl} style={{ width: size, height: size }} className={`relative ${className || ''}`}>
-      {src ? (
+      {broken ? (
+        <div style={{ width: size, height: size }} className="flex items-center justify-center rounded-2xl bg-white/5 text-[11px] text-white/50">
+          ملصق ما انفتح
+        </div>
+      ) : src && asVideo ? (
+        <video
+          src={src}
+          muted
+          loop
+          playsInline
+          autoPlay
+          onError={onError}
+          style={{ width: size, height: size }}
+          className="pointer-events-none select-none object-contain"
+        />
+      ) : src ? (
         <img
           draggable={false}
           src={src}
           alt="ملصق"
+          onError={onError}
           style={{ width: size, height: size }}
           className="pointer-events-none select-none object-contain"
         />

@@ -55,6 +55,9 @@ import { SHEET_PANEL, SheetPortal } from '../components/SheetPortal';
 
 const UPDATE_EVERY_MS = 3 * 60 * 1000;
 const MIN_WRITE_GAP_MS = 60 * 1000;
+/** Every write is read on every member's phone: write only after a real move, or now and then. */
+const MIN_MOVE_M = 100;
+const KEEPALIVE_MS = 10 * 60 * 1000;
 const AUTO_STATUS_RADIUS_M = 200;
 const ON_THE_ROAD_MPS = 20 / 3.6; // 20 km/h
 const MANUAL_STATUS_HOLD_MS = 60 * 60 * 1000;
@@ -187,6 +190,8 @@ export const LocationSharingProvider: React.FC<{
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const lastWriteRef = useRef(0);
+
+  const lastWrittenRef = useRef<{ lat: number; lng: number } | null>(null);
   const lastFixRef = useRef<MyFix | null>(null);
   const lastTickRef = useRef(0);
   const myStatusRef = useRef(myStatus);
@@ -297,8 +302,12 @@ export const LocationSharingProvider: React.FC<{
       setPermission('granted');
 
       const m = modeRef.current;
-      if (m !== 'hidden' && (force || Date.now() - lastWriteRef.current >= MIN_WRITE_GAP_MS)) {
+      const since = Date.now() - lastWriteRef.current;
+      const last = lastWrittenRef.current;
+      const moved = !last || haversineMeters(last, fix) >= MIN_MOVE_M;
+      if (m !== 'hidden' && (force || (since >= MIN_WRITE_GAP_MS && (moved || since >= KEEPALIVE_MS)))) {
         lastWriteRef.current = Date.now();
+        lastWrittenRef.current = fix;
         const p = sharedPoint(fix, m);
         writeDoc({
           locationMode: m,
