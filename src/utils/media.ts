@@ -12,7 +12,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebaseConfig';
 import { VALIDATION_LIMITS } from '../types/diwaniya';
-import { cacheDelete, cacheGet, cachePut, deleteFromR2, disableR2, downloadFromR2, uploadToR2 } from './mediaStore';
+import { cacheDelete, cacheGet, cachePut, deleteFromR2, disableR2, downloadFromR2, r2Enabled, uploadToR2 } from './mediaStore';
 
 const memoryMediaCache = new Map<string, string>();
 const memoryVoiceBlobUrlCache = new Map<string, string>();
@@ -23,6 +23,9 @@ export function createSafeId(prefix = 'id'): string {
 }
 
 /** A tiny media doc pointing at an R2 file (no data in Firestore). */
+/** Biggest file (in chunks) still written to Firestore when R2 can't take it. */
+const FIRESTORE_FALLBACK_MAX_CHUNKS = 3;
+
 async function writeR2MediaDoc(params: {
   mediaId: string;
   ownerUid: string;
@@ -479,7 +482,15 @@ export async function uploadChunkedBlobAsset(params: {
   const parentPath = `media/${mediaId}`;
   try {
     params.onProgress?.(0.05);
-    const r2 = await uploadToR2(params.blob, params.kind, cleanMime, params.signal, params.ttlSec);
+    // R2 is the way for anything big. A failed try is usually the network: try again before
+    // thinking of Firestore, whose chunk fallback burns the daily write quota (20 writes a try).
+    let r2 = await uploadToR2(params.blob, params.kind, cleanMime, params.signal, params.ttlSec);
+    for (let retry = 0; !r2 && retry < 2 && r2Enabled(); retry += 1) {
+      aborted();
+      await new Promise((resolve) => window.setTimeout(resolve, 1500 * (retry + 1)));
+      aborted();
+      r2 = await uploadToR2(params.blob, params.kind, cleanMime, params.signal, params.ttlSec);
+    }
     aborted();
     if (await writeR2MediaDoc({ mediaId, ownerUid: params.ownerUid, kind: params.kind, mimeType: cleanMime, r2 })) {
       params.onProgress?.(1);
@@ -490,6 +501,11 @@ export async function uploadChunkedBlobAsset(params: {
     }
     const chunkRawSize = VALIDATION_LIMITS.VOICE_CHUNK_RAW_BYTES;
     const totalChunks = Math.max(1, Math.ceil(params.blob.size / chunkRawSize));
+    // Only small files may still go into Firestore (a few writes). Anything bigger would eat the
+    // free daily quota, so it fails here and the person tries again instead.
+    if (totalChunks > FIRESTORE_FALLBACK_MAX_CHUNKS) {
+      throw new Error('ما انرفع المقطع، تأكد من النت وجرّب مرة ثانية.');
+    }
     // A radio clip may be up to 10 MB (24 chunks); the rules allow 20 for the rest.
     const maxChunks = params.kind === 'radio_audio' ? 24 : 20;
     if (totalChunks > maxChunks) {

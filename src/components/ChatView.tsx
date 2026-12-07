@@ -123,7 +123,7 @@ import { STICKER_CHAT_PX, parseStickerKey } from '../stickers/stickerKeys';
 import { StickerPanel } from '../stickers/StickerPanel';
 import { StickerPreview } from '../stickers/StickerPreview';
 import { pushRecentSticker, toggleFavoriteSticker, useStickerPrefs, type Sticker as StickerDoc } from '../stickers/stickerStore';
-import { hubSend, onHub } from '../realtime/hub';
+import { hubReportRead, hubSend, onHub, useHubReads } from '../realtime/hub';
 
 interface ChatViewProps {
   currentUid: string;
@@ -795,17 +795,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [isGuest, activeThreadId, activeUnread > 0]);
 
   /** Who has seen each message: its own readers, plus whoever read or wrote anything after it. */
+  const { marks: hubMarks, version: hubMarksVersion } = useHubReads(activeThreadId || null);
   const readersById = useMemo(() => {
     const out = new Map<string, Set<string>>();
     const acc = new Set<string>();
     for (let i = displayedMessages.length - 1; i >= 0; i -= 1) {
       const m = displayedMessages[i];
+      // Old messages carry their readers; new ones are covered by the hub's read marks.
       (m.readBy || []).forEach((u) => acc.add(u));
+      if (m.createdAt) {
+        const at = tsToDate(m.createdAt).getTime();
+        hubMarks.forEach((mark, uid) => {
+          if (mark.m >= at) acc.add(uid);
+        });
+      }
       if (m.senderUid && !isSystemMessage(m)) acc.add(m.senderUid);
       out.set(m.id, new Set(acc));
     }
     return out;
-  }, [displayedMessages]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [displayedMessages, hubMarks, hubMarksVersion]);
   const readersOf = (m: { id: string; senderUid: string }) => [...(readersById.get(m.id) || [])].filter((u) => u !== m.senderUid);
 
   // Scroll to bottom on new messages
@@ -853,27 +862,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
   }, [activeThreadId, threadOpen]);
 
-  // Mark as read: only the newest message from the others gets a write; having read it
-  // means having read everything before it (see readersById), so one write instead of one
-  // per message — every write here is read again on everyone's phone.
+  // «قرأ الرسالة»: tell the hub how far I've read (the newest message from the others). It is kept
+  // there and shown to the others live, so it costs Firestore nothing — before, every reader wrote
+  // to the message and every phone read that write again.
   useEffect(() => {
     if (!activeThreadId || displayedMessages.length === 0) return;
-    const fromOthers = displayedMessages.filter((m) => !isSystemMessage(m) && m.senderUid !== currentUid);
-    const newest = fromOthers[fromOthers.length - 1];
-    const unread = newest && !(newest.readBy || []).includes(currentUid) ? [newest] : [];
-    unread.forEach((m) => {
-      const path =
-        mode === 'group'
-          ? `groupMessages/${m.id}`
-          : `privateThreads/${activeThreadId}/messages/${m.id}`;
-      updateDoc(doc(db, path), {
-        readBy: arrayUnion(currentUid),
-        [`readAt.${currentUid}`]: serverTimestamp(),
-      }).catch(() => {
-        // Ignore read receipt race quietly
-      });
-    });
-  }, [displayedMessages, activeThreadId, currentUid, mode]);
+    const report = () => {
+      if (document.visibilityState !== 'visible') return;
+      for (let i = displayedMessages.length - 1; i >= 0; i -= 1) {
+        const m = displayedMessages[i];
+        if (isSystemMessage(m) || m.senderUid === currentUid || !m.createdAt) continue;
+        hubReportRead(activeThreadId, tsToDate(m.createdAt).getTime());
+        return;
+      }
+    };
+    report();
+    document.addEventListener('visibilitychange', report);
+    return () => document.removeEventListener('visibilitychange', report);
+  }, [displayedMessages, activeThreadId, currentUid]);
 
   const updateTyping = (isTyping: boolean) => {
     if (!activeThreadId) return;
@@ -3231,11 +3237,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       {readers.map((uid) => {
                         const m = memberByUid.get(uid);
                         const at = infoMsg.readAt?.[uid];
+                        // The hub keeps when each member last caught up: exact for the message they stopped at.
+                        const mark = hubMarks.get(uid);
+                        const exact =
+                          !at && mark && infoMsg.createdAt && mark.m === tsToDate(infoMsg.createdAt).getTime() && mark.w
+                            ? new Date(mark.w)
+                            : null;
                         return row(
                           uid,
                           m?.displayName || 'ضيف',
                           m?.avatarKey || 'svg:5',
-                          at ? `${dayLabel(at.toDate())} ${formatTimeArabic(at)}` : 'قراها',
+                          at
+                            ? `${dayLabel(at.toDate())} ${formatTimeArabic(at)}`
+                            : exact
+                              ? `${dayLabel(exact)} ${formatTimeArabic(exact)}`
+                              : 'قراها',
                           true
                         );
                       })}

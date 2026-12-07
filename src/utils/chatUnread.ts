@@ -101,17 +101,48 @@ export function useChatUnread(
     );
   }, [enabled, uid]);
 
+  // The badge clears at once on this phone (localReads); the Firestore marker is written at most once
+  // a minute per chat, and right away when the app goes to the background — a chat open while
+  // messages keep arriving used to write on every single message.
+  const dirtyRef = useRef<Set<string>>(new Set());
+  const lastWriteRef = useRef<Map<string, number>>(new Map());
+  const flushTimerRef = useRef(0);
+  const flushReads = useCallback(() => {
+    window.clearTimeout(flushTimerRef.current);
+    flushTimerRef.current = 0;
+    if (!uid || dirtyRef.current.size === 0) return;
+    const marks: Record<string, ReturnType<typeof serverTimestamp>> = {};
+    dirtyRef.current.forEach((id) => {
+      marks[id] = serverTimestamp();
+      lastWriteRef.current.set(id, Date.now());
+    });
+    dirtyRef.current.clear();
+    setDoc(doc(db, 'userReads', uid), { uid, reads: marks, updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
+  }, [uid]);
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flushReads();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', flushReads);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', flushReads);
+      flushReads();
+    };
+  }, [flushReads]);
+
   const markRead = useCallback(
     (threadId: string) => {
       if (!enabled || !uid) return;
       setLocalReads((prev) => ({ ...prev, [threadId]: Date.now() }));
-      setDoc(
-        doc(db, 'userReads', uid),
-        { uid, reads: { [threadId]: serverTimestamp() }, updatedAt: serverTimestamp() },
-        { merge: true }
-      ).catch(() => {});
+      dirtyRef.current.add(threadId);
+      const since = Date.now() - (lastWriteRef.current.get(threadId) || 0);
+      if (since >= 60_000) flushReads();
+      else if (!flushTimerRef.current) flushTimerRef.current = window.setTimeout(flushReads, 60_000 - since);
     },
-    [enabled, uid]
+    [enabled, uid, flushReads]
   );
 
   const readAtMs = useMemo(() => {

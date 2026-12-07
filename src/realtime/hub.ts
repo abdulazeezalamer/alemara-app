@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { auth } from '../firebaseConfig';
 
 /**
@@ -43,6 +44,33 @@ let online: string[] = [];
 const views = new Map<string, string>();
 /** My own open chat, sent again whenever the line (re)opens. */
 let myView = '';
+
+/**
+ * «قرأ الرسالة»: how far each member has read each chat, kept by the hub (not Firestore).
+ * thread -> uid -> { m: createdAt ms of the newest message they saw, w: when they saw it }.
+ */
+export interface ReadMark {
+  m: number;
+  w: number;
+}
+const reads = new Map<string, Map<string, ReadMark>>();
+/** What I read while the line was down, sent again when it opens. */
+const pendingReads = new Map<string, number>();
+let readsVersion = 0;
+const readListeners = new Set<() => void>();
+const bumpReads = () => {
+  readsVersion += 1;
+  readListeners.forEach((fn) => fn());
+};
+
+function putRead(thread: string, uid: string, mark: ReadMark): boolean {
+  let per = reads.get(thread);
+  if (!per) reads.set(thread, (per = new Map()));
+  const prev = per.get(uid);
+  if (prev && prev.m >= mark.m) return false;
+  per.set(uid, mark);
+  return true;
+}
 
 const listeners = new Map<string, Set<(m: HubMsg) => void>>();
 const statusListeners = new Set<(s: HubStatus) => void>();
@@ -145,8 +173,22 @@ async function connect() {
       if (vs && typeof vs === 'object') {
         for (const [u, v] of Object.entries(vs)) if (typeof v === 'string' && v) views.set(u, v);
       }
+      const rs = m.reads as Record<string, Record<string, ReadMark>> | undefined;
+      if (rs && typeof rs === 'object') {
+        for (const [thread, per] of Object.entries(rs)) {
+          for (const [u, mk] of Object.entries(per || {})) {
+            if (mk && typeof mk.m === 'number') putRead(thread, u, { m: mk.m, w: Number(mk.w) || 0 });
+          }
+        }
+        bumpReads();
+      }
       setStatus('open');
       if (myView) hubSend({ t: 'view', v: myView });
+      for (const [thread, at] of pendingReads) hubSend({ t: 'read', thread, m: at });
+      pendingReads.clear();
+    }
+    if (m.t === 'read' && typeof m.uid === 'string' && typeof m.thread === 'string' && typeof m.m === 'number') {
+      if (putRead(m.thread, m.uid, { m: m.m, w: Number(m.w) || 0 })) bumpReads();
     }
     if (m.t === 'view' && typeof m.uid === 'string') {
       if (typeof m.v === 'string' && m.v) views.set(m.uid, m.v);
@@ -284,6 +326,30 @@ export function hubReportView(url: string | null) {
   myView = url || '';
   hubSend({ t: 'view', v: myView });
 }
+
+/** I have read this chat up to the message created at `at` (ms). Free: no Firestore write. */
+export function hubReportRead(thread: string, at: number) {
+  if (!thread || !(at > 0) || !myUid) {
+    if (thread && at > 0) pendingReads.set(thread, Math.max(pendingReads.get(thread) || 0, at));
+    return;
+  }
+  if (!putRead(thread, myUid, { m: at, w: Date.now() })) return;
+  bumpReads();
+  if (!hubSend({ t: 'read', thread, m: at })) pendingReads.set(thread, Math.max(pendingReads.get(thread) || 0, at));
+}
+
+/** Everyone's read marks for one chat (uid -> mark); `version` changes whenever any of them does. */
+export function useHubReads(thread: string | null): { marks: ReadonlyMap<string, ReadMark>; version: number } {
+  const version = useSyncExternalStore(
+    (fn) => {
+      readListeners.add(fn);
+      return () => readListeners.delete(fn);
+    },
+    () => readsVersion
+  );
+  return { marks: (thread && reads.get(thread)) || EMPTY_READS, version };
+}
+const EMPTY_READS: ReadonlyMap<string, ReadMark> = new Map();
 
 /** Members who have exactly this chat open right now (a push for it would only annoy them). */
 export function hubViewers(url: string): string[] {
