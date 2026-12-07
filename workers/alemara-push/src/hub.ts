@@ -7,6 +7,7 @@
  *   - who's online right now                                            (online)
  *   - «يكتب…»                                                           (typing)
  *   - which chat each member has open                                   (view)
+ *   - «قرأ الرسالة»: how far each member has read each chat               (read)
  *
  * Free-plan friendly: SQLite-backed class, the WebSocket Hibernation API (an idle hub isn't billed),
  * and "ping"→"pong" answered by Cloudflare itself without waking the hub.
@@ -39,6 +40,23 @@ interface Ring {
 
 type Msg = Record<string, unknown> & { t?: unknown; to?: unknown };
 
+/** How far a member has read one chat: m = createdAt (ms) of the newest message seen, w = when. */
+interface ReadMark {
+  m: number;
+  w: number;
+}
+type ReadMap = Record<string, ReadMark>;
+
+const GROUP_THREAD = 'group';
+const THREAD_MAX = 160;
+const READ_KEEP_MS = 90 * 24 * 3600 * 1000;
+/** A private chat id is the two uids sorted and joined by "_" — only those two may use it. */
+const threadPeer = (thread: string, uid: string): string | null => {
+  if (thread.startsWith(`${uid}_`)) return thread.slice(uid.length + 1) || null;
+  if (thread.endsWith(`_${uid}`)) return thread.slice(0, thread.length - uid.length - 1) || null;
+  return null;
+};
+
 /** A ring is kept this long for a phone that opens the app from the push. */
 const RING_KEEP_MS = 45_000;
 const MAJLIS_MAX = 6;
@@ -70,7 +88,8 @@ export class Hub extends DurableObject {
     server.serializeAttachment({ uid, name } satisfies Att);
 
     const rings = (await this.pendingRings(uid)).map((r) => ({ ...r.msg, queued: true }));
-    server.send(JSON.stringify({ t: 'hello', uid, online: this.online(), majlis: this.majlis(), views: this.views(), rings }));
+    const reads = await this.readsFor(uid);
+    server.send(JSON.stringify({ t: 'hello', uid, online: this.online(), majlis: this.majlis(), views: this.views(), reads, rings }));
     this.broadcast({ t: 'online', uids: this.online() }, server);
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -139,6 +158,44 @@ export class Hub extends DurableObject {
       else delete me.view;
       ws.serializeAttachment(me);
       this.broadcast({ t: 'view', uid: me.uid, v }, ws);
+      return;
+    }
+
+    /* ---- «قرأ الرسالة»: kept here (not in Firestore), told to the chat's other members ---- */
+    if (t === 'read') {
+      const thread = typeof m.thread === 'string' ? m.thread.slice(0, THREAD_MAX) : '';
+      const at = typeof m.m === 'number' && Number.isFinite(m.m) ? Math.floor(m.m) : 0;
+      if (!thread || at <= 0 || at > Date.now() + 3600_000) return;
+      const peer = thread === GROUP_THREAD ? null : threadPeer(thread, me.uid);
+      if (thread !== GROUP_THREAD && !peer) return; // not my chat
+      const key = `rd:${me.uid}`;
+      const mine = (await this.ctx.storage.get<ReadMap>(key)) || {};
+      const prev = mine[thread];
+      if (prev && prev.m >= at) return; // already at or past this message
+      const mark: ReadMark = { m: at, w: Date.now() };
+      mine[thread] = mark;
+      // Drop chats nobody has touched for a long while, so the record stays small.
+      for (const [k, v] of Object.entries(mine)) if (Date.now() - v.w > READ_KEEP_MS) delete mine[k];
+      await this.ctx.storage.put(key, mine);
+      const out = JSON.stringify({ t: 'read', uid: me.uid, thread, m: mark.m, w: mark.w });
+      const targets = peer ? this.ctx.getWebSockets(peer) : this.sockets(ws);
+      for (const s of targets) {
+        if (s === ws || s.readyState !== WebSocket.OPEN) continue;
+        try {
+          s.send(out);
+        } catch {
+          // ignore
+        }
+      }
+      // My other devices learn it too (their unread badge).
+      for (const s of this.ctx.getWebSockets(me.uid)) {
+        if (s === ws || s.readyState !== WebSocket.OPEN) continue;
+        try {
+          s.send(out);
+        } catch {
+          // ignore
+        }
+      }
       return;
     }
 
@@ -212,6 +269,21 @@ export class Hub extends DurableObject {
       if (a) set.add(a.uid);
     }
     return [...set];
+  }
+
+  /** Everyone's read marks for the group and for the private chats this member is in. */
+  private async readsFor(uid: string): Promise<Record<string, ReadMap>> {
+    const out: Record<string, ReadMap> = {};
+    const all = await this.ctx.storage.list<ReadMap>({ prefix: 'rd:' });
+    for (const [key, map] of all) {
+      const who = key.slice(3);
+      for (const [thread, mark] of Object.entries(map)) {
+        if (thread !== GROUP_THREAD && who !== uid && threadPeer(thread, uid) !== who) continue;
+        if (thread !== GROUP_THREAD && who === uid && !threadPeer(thread, uid)) continue;
+        (out[thread] ||= {})[who] = mark;
+      }
+    }
+    return out;
   }
 
   private views(except?: WebSocket): Record<string, string> {
