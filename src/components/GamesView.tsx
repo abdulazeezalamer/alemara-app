@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChampionsBoard } from '../games/ChampionsBoard';
 import { recordGameResult } from '../games/gameStats';
 import { Plot4 } from '../games/plot4/Plot4Game';
+import { Colorize } from '../games/colorize/ColorizeGame';
 import type { Member } from '../types/diwaniya';
 
 const RetroLauncher = React.lazy(() => import('../retro/RetroLauncher'));
@@ -25,7 +26,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 
-type ActiveGame = 'hub' | 'quiz' | 'xo' | 'memory' | 'retro' | 'plot4';
+type ActiveGame = 'hub' | 'quiz' | 'xo' | 'memory' | 'retro' | 'plot4' | 'colorize';
 
 interface QuizQuestion {
   id: string;
@@ -740,6 +741,14 @@ export const GamesView: React.FC<{
     );
   }
 
+  if (activeGame === 'colorize' && currentUid) {
+    return (
+      <div className="pb-6 max-w-2xl mx-auto">
+        <Colorize uid={currentUid} members={members} onBack={() => setActiveGame('hub')} />
+      </div>
+    );
+  }
+
   if (activeGame === 'retro') {
     return (
       <React.Suspense
@@ -828,6 +837,24 @@ export const GamesView: React.FC<{
             <h2 className="font-display text-base font-extrabold text-[#F7EFE4]">Plot4</h2>
             <p className="text-xs leading-relaxed text-[#E8DAC6]">
               أربعة على خط بصناديق حمرا وصفرا، فيها قفل وسهم وقنبلة. تحدّى الربع أو الكمبيوتر.
+            </p>
+            <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
+          </button>
+        )}
+        {canPlay && (
+          <button
+            type="button"
+            onClick={() => setActiveGame('colorize')}
+            className="relative overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-gradient-to-l from-[#0A1A3D] via-[#120E1E] to-[#0E2A12] p-5 text-right space-y-3 shadow-lg hover:border-[#D4AF37] transition-colors"
+          >
+            <span className="flex gap-1" aria-hidden>
+              {['#36B437', '#E2342F', '#1F6FE5', '#8C3FD8', '#F2BE12', '#DADDE3'].map((c) => (
+                <span key={c} className="h-6 w-6 rounded-full shadow-inner" style={{ background: `radial-gradient(circle at 35% 30%, #fff8 0%, ${c} 45%, #0006 100%)` }} />
+              ))}
+            </span>
+            <h2 className="font-display text-base font-extrabold text-[#F7EFE4]">Colorize</h2>
+            <p className="text-xs leading-relaxed text-[#E8DAC6]">
+              لوّن الكرات، امسح صفوفك العشرين، وحاوط وجوه الشباب قبل ما يطيحون. ضد الكمبيوتر.
             </p>
             <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
           </button>

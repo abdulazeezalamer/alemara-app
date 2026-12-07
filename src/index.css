@@ -566,3 +566,20 @@ select {
   .plot4-pop, .plot4-pop-hard, .plot4-pulse, .plot4-settle, .plot4-glow { animation: none; }
   .plot4-dust, .plot4-chunk, .plot4-flash { display: none; }
 }
+
+/* Colorize: the ball flying up, painted balls popping, rows leaving like a train, bursts and words. */
+@keyframes colorizeShot { from { transform: translateY(0); } to { transform: translateY(var(--rise)); } }
+.colorize-shot { animation: colorizeShot 0.13s linear forwards; z-index: 10; }
+@keyframes colorizePop { 0% { transform: scale(0.6); } 60% { transform: scale(1.15); } 100% { transform: scale(1); } }
+.colorize-pop { animation: colorizePop 0.22s ease-out; }
+@keyframes colorizeTrain { 0% { transform: translateX(0); } 100% { transform: translateX(115%); } }
+.colorize-train { animation: colorizeTrain 0.4s cubic-bezier(0.6, 0, 0.9, 0.5) forwards; z-index: 6; }
+@keyframes colorizeBurst { 0% { opacity: 0.95; transform: scale(0.3); } 100% { opacity: 0; transform: scale(1.4); } }
+.colorize-burst { background: radial-gradient(circle, #fff 0%, rgba(255,240,170,0.7) 35%, rgba(255,220,120,0) 70%); animation: colorizeBurst 0.55s ease-out forwards; }
+@keyframes colorizeFlash { 0% { background: rgba(255,90,74,0.55); } 100% { background: rgba(255,90,74,0); } }
+.colorize-flash { animation: colorizeFlash 0.6s ease-out forwards; }
+@keyframes colorizeWord { 0% { transform: scale(1.8); opacity: 0; } 15% { transform: scale(1); opacity: 1; } 75% { opacity: 1; } 100% { transform: translateY(-24px); opacity: 0; } }
+.colorize-word { animation: colorizeWord 1.25s ease-out forwards; }
+@media (prefers-reduced-motion: reduce) {
+  .colorize-shot, .colorize-pop, .colorize-train, .colorize-burst, .colorize-flash, .colorize-word { animation-duration: 0.01s; }
+}
