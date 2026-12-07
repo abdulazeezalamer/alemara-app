@@ -887,13 +887,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const getPreviewLabel = (
     msgType: ChatMessageType,
     textVal: string,
-    fileNameVal?: string
+    fileNameVal?: string,
+    voiceSec?: number
   ) => {
     switch (msgType) {
       case 'image':
         return 'صورة';
       case 'voice':
-        return 'فويس';
+        return voiceSec && voiceSec > 0 ? `فويس (${formatClockSec(voiceSec).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)])})` : 'فويس';
       case 'video':
         return 'مقطع';
       case 'file':
@@ -933,7 +934,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           replyToPreview: getPreviewLabel(
             replyTo.type,
             replyTo.text,
-            replyTo.fileName
+            replyTo.fileName,
+            replyTo.voiceDurationSec
           ).slice(0, 120),
         }
       : {
@@ -1548,6 +1550,99 @@ export const ChatView: React.FC<ChatViewProps> = ({
       openActions(e.currentTarget, msg, isOwn);
     },
   });
+
+  /* ---------- Swipe a message to reply (the long-press menu stays as it is) ---------- */
+
+  const swipeRef = useRef<{
+    x0: number;
+    y0: number;
+    dx: number;
+    mode: 'idle' | 'swiping';
+    armed: boolean;
+    el: HTMLElement;
+    id: number;
+  } | null>(null);
+
+  const SWIPE_ARM_PX = 60;
+
+  const startReplyTo = (msg: ChatMessage) => {
+    setReplyTo(msg);
+    composerInputRef.current?.focus();
+  };
+
+  const swipeReplyHandlers = (msg: ChatMessage, canReply: boolean) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (!canReply || editingMsg || recording || sending) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      // The voice seek bar, links, videos and buttons keep their own gestures.
+      if ((e.target as HTMLElement).closest('input, video, audio, a, [data-noswipe]')) return;
+      swipeRef.current = { x0: e.clientX, y0: e.clientY, dx: 0, mode: 'idle', armed: false, el: e.currentTarget, id: e.pointerId };
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const s = swipeRef.current;
+      if (!s || s.id !== e.pointerId) return;
+      const dx = e.clientX - s.x0;
+      const dy = e.clientY - s.y0;
+      if (s.mode === 'idle') {
+        // Scrolling up/down wins; a clear sideways move to the right starts the swipe.
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+          swipeRef.current = null;
+          return;
+        }
+        if (!(dx > 12 && dx > Math.abs(dy) * 1.5)) return;
+        s.mode = 'swiping';
+        try {
+          s.el.setPointerCapture(e.pointerId);
+        } catch {
+          // fine: the move events still arrive while the finger is on the row
+        }
+        s.el.style.transition = 'none';
+        cancelPress();
+        suppressClickRef.current = true;
+      }
+      s.dx = dx;
+      const t = Math.min(Math.max(dx, 0), 160);
+      const shown = t <= SWIPE_ARM_PX ? t : SWIPE_ARM_PX + (t - SWIPE_ARM_PX) * 0.25;
+      s.el.style.translate = `${shown}px 0`;
+      s.el.style.setProperty('--swipe', String(Math.min(1, shown / 44)));
+      if (!s.armed && dx >= SWIPE_ARM_PX) {
+        s.armed = true;
+        try {
+          navigator.vibrate?.(8);
+        } catch {
+          // no vibration on this phone
+        }
+      } else if (s.armed && dx < SWIPE_ARM_PX) {
+        s.armed = false;
+      }
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      const s = swipeRef.current;
+      if (!s || s.id !== e.pointerId) return;
+      swipeRef.current = null;
+      if (s.mode !== 'swiping') return;
+      s.el.style.transition = 'translate 180ms ease';
+      s.el.style.translate = '0 0';
+      s.el.style.setProperty('--swipe', '0');
+      if (s.dx >= SWIPE_ARM_PX) startReplyTo(msg);
+    },
+    onPointerCancel: (e: React.PointerEvent<HTMLElement>) => {
+      const s = swipeRef.current;
+      if (!s || s.id !== e.pointerId) return;
+      swipeRef.current = null;
+      if (s.mode !== 'swiping') return;
+      s.el.style.transition = 'translate 180ms ease';
+      s.el.style.translate = '0 0';
+      s.el.style.setProperty('--swipe', '0');
+    },
+  });
+
+  /** The mic beside a friend's voice note: one tap records the reply to it. */
+  const replyWithVoice = (msg: ChatMessage) => {
+    if (recording || sending || editingMsg) return;
+    setReplyTo(msg);
+    void startVoiceRecording();
+  };
 
   const toggleReaction = (msg: ChatMessage, emoji: string) => {
     if (!activeThreadId) return;
@@ -2194,7 +2289,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       ) : (
         <>
           {/* Message Feed */}
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pb-3 pt-2">
+          <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-3 pt-2">
             {visibleMessages.length === 0 && (
               <div className="flex justify-center py-12">
                 <p className="rounded-2xl bg-white/5 px-4 py-2.5 text-center text-[13px] text-[#B9A68A]">
@@ -2456,6 +2551,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }
 
               const press = bubblePressHandlers(msg, isOwn);
+              const swipe = swipeReplyHandlers(msg, !isDeleted);
 
               return (
                 <React.Fragment key={msg.id}>
@@ -2469,12 +2565,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                   <div
                     id={`msg-${msg.id}`}
-                    className={`flex items-end gap-1.5 rounded-2xl transition-colors duration-700 ${
+                    {...swipe}
+                    className={`relative flex touch-pan-y items-end gap-1.5 rounded-2xl transition-colors duration-700 ${
                       isOwn ? 'justify-start' : 'flex-row-reverse justify-start'
                     } ${sameAsPrev ? 'mt-[3px]' : 'mt-2.5'} ${
                       reactionPill ? 'mb-4' : ''
                     } ${animate ? 'chat-msg-in' : ''} ${flashId === msg.id ? 'bg-[#D4AF37]/15' : ''}`}
                   >
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-[-38px] top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-[#F0CF7C]"
+                      style={{ opacity: 'var(--swipe, 0)', transform: 'translateY(-50%) scale(calc(0.6 + var(--swipe, 0) * 0.4))' }}
+                    >
+                      <ArrowUUpLeft weight="bold" className="h-[18px] w-[18px]" />
+                    </span>
+
                     {showAvatarCol &&
                       (showAvatar ? (
                         <button
@@ -2589,6 +2694,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         {reactionPill}
                       </div>
                     )}
+
+                    {!isOwn && msg.type === 'voice' && !isDeleted && (
+                      <button
+                        type="button"
+                        data-noswipe
+                        disabled={recording || sending || Boolean(editingMsg)}
+                        onClick={() => replyWithVoice(msg)}
+                        aria-label="رد عليه بفويس"
+                        className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-[#F0CF7C] transition-transform active:scale-90 disabled:opacity-40"
+                      >
+                        <Microphone weight="duotone" className="h-[19px] w-[19px]" />
+                      </button>
+                    )}
                   </div>
                 </React.Fragment>
               );
@@ -2660,7 +2778,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ترد على {replyTo.senderUid === currentUid ? 'نفسك' : nameOf(replyTo.senderUid, replyTo.senderName)}
                   </p>
                   <p className="truncate text-[12.5px] text-[#B9A68A]">
-                    {getPreviewLabel(replyTo.type, replyTo.text, replyTo.fileName)}
+                    {getPreviewLabel(replyTo.type, replyTo.text, replyTo.fileName, replyTo.voiceDurationSec)}
                   </p>
                 </div>
                 <button
