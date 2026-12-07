@@ -6,6 +6,7 @@
  *   - majlis: who's inside (join / leave / mute) and each pair's offer, answer, candidates (mj:*)
  *   - who's online right now                                            (online)
  *   - «يكتب…»                                                           (typing)
+ *   - which chat each member has open                                   (view)
  *
  * Free-plan friendly: SQLite-backed class, the WebSocket Hibernation API (an idle hub isn't billed),
  * and "ping"→"pong" answered by Cloudflare itself without waking the hub.
@@ -25,6 +26,8 @@ interface Att {
   uid: string;
   name: string;
   mj?: Majlis;
+  /** The chat this member has on screen (the same url a chat push carries), or none. */
+  view?: string;
 }
 
 interface Ring {
@@ -67,7 +70,7 @@ export class Hub extends DurableObject {
     server.serializeAttachment({ uid, name } satisfies Att);
 
     const rings = (await this.pendingRings(uid)).map((r) => ({ ...r.msg, queued: true }));
-    server.send(JSON.stringify({ t: 'hello', uid, online: this.online(), majlis: this.majlis(), rings }));
+    server.send(JSON.stringify({ t: 'hello', uid, online: this.online(), majlis: this.majlis(), views: this.views(), rings }));
     this.broadcast({ t: 'online', uids: this.online() }, server);
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -126,6 +129,16 @@ export class Hub extends DurableObject {
         ws.serializeAttachment(me);
         this.broadcastMajlis();
       }
+      return;
+    }
+
+    /* ---- which chat is on screen: kept on the socket, told to everyone else ---- */
+    if (t === 'view') {
+      const v = typeof m.v === 'string' && m.v.startsWith('/') ? m.v.slice(0, 200) : '';
+      if (v) me.view = v;
+      else delete me.view;
+      ws.serializeAttachment(me);
+      this.broadcast({ t: 'view', uid: me.uid, v }, ws);
       return;
     }
 
@@ -199,6 +212,15 @@ export class Hub extends DurableObject {
       if (a) set.add(a.uid);
     }
     return [...set];
+  }
+
+  private views(except?: WebSocket): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const s of this.sockets(except)) {
+      const a = s.deserializeAttachment() as Att | null;
+      if (a?.view) out[a.uid] = a.view;
+    }
+    return out;
   }
 
   private majlis(except?: WebSocket) {
