@@ -42,22 +42,41 @@ self.addEventListener('push', function (event) {
       var focused = list.some(function (c) {
         return c.focused && c.visibilityState === 'visible';
       });
+      var sameChatOpen = focused && openViewUrl && p.url === openViewUrl && p.type !== 'call';
       // Same conversation already open and focused: no system notification.
-      if (!isApple && focused && openViewUrl && p.url === openViewUrl && p.type !== 'call') {
+      if (!isApple && sameChatOpen) {
         return undefined;
       }
-      return self.registration.showNotification(p.title, {
-        body: p.body,
-        icon: p.icon,
-        badge: '/pwa-192x192.png',
-        tag: p.tag,
-        renotify: Boolean(p.tag),
-        requireInteraction: p.type === 'call',
-        vibrate: p.type === 'call' ? [400, 200, 400, 200, 400] : [120],
-        dir: 'rtl',
-        lang: 'ar',
-        data: { url: p.url },
-      });
+      return self.registration
+        .showNotification(p.title, {
+          body: p.body,
+          icon: p.icon,
+          badge: '/pwa-192x192.png',
+          tag: p.tag,
+          renotify: Boolean(p.tag) && !(isApple && sameChatOpen),
+          requireInteraction: p.type === 'call',
+          silent: Boolean(isApple && sameChatOpen),
+          vibrate: p.type === 'call' ? [400, 200, 400, 200, 400] : [120],
+          dir: 'rtl',
+          lang: 'ar',
+          data: { url: p.url },
+        })
+        .then(function () {
+          // Apple needs every push to show a notification, so on iPhone we show it and take it
+          // back at once when that chat is already on screen.
+          if (!(isApple && sameChatOpen)) return undefined;
+          return new Promise(function (resolve) {
+            setTimeout(resolve, 700);
+          })
+            .then(function () {
+              return self.registration.getNotifications();
+            })
+            .then(function (list) {
+              list.forEach(function (n) {
+                if (n.data && n.data.url === p.url) n.close();
+              });
+            });
+        });
     })
   );
 });

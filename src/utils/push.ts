@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { signOut } from 'firebase/auth';
 import { arrayRemove, arrayUnion, doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db, firebaseApp } from '../firebaseConfig';
+import { hubReportView, hubViewers } from '../realtime/hub';
 
 /* ============================================================================
  * Push notifications (outside the app): Firebase Cloud Messaging for Web tokens,
@@ -63,6 +64,19 @@ export function sendPush(payload: {
   if (!PUSH_ENDPOINT) return;
   const user = auth.currentUser;
   if (!user) return;
+  // Members who already have this very chat on screen don't need a notification for it.
+  if (payload.type === 'message' || payload.type === 'mention') {
+    const viewing = hubViewers(payload.url);
+    if (viewing.length > 0) {
+      if (payload.targets) {
+        const left = payload.targets.filter((u) => !viewing.includes(u));
+        if (left.length === 0) return;
+        payload = { ...payload, targets: left };
+      } else {
+        payload = { ...payload, exclude: [...new Set([...(payload.exclude || []), ...viewing])] };
+      }
+    }
+  }
   void (async () => {
     try {
       const token = await user.getIdToken();
@@ -305,6 +319,7 @@ export function setBadgeCount(n: number) {
 
 /** Tell the service worker which screen is open, so it skips a push for that chat. */
 export function reportOpenView(url: string | null) {
+  hubReportView(url);
   try {
     navigator.serviceWorker?.controller?.postMessage({ type: 'alemara:view', url });
   } catch {

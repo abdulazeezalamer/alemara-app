@@ -39,6 +39,10 @@ let pingTimer = 0;
 let pongTimer = 0;
 let myUid = '';
 let online: string[] = [];
+/** Which chat each online member has on screen (uid -> push url). */
+const views = new Map<string, string>();
+/** My own open chat, sent again whenever the line (re)opens. */
+let myView = '';
 
 const listeners = new Map<string, Set<(m: HubMsg) => void>>();
 const statusListeners = new Set<(s: HubStatus) => void>();
@@ -136,7 +140,17 @@ async function connect() {
     if (typeof m.t !== 'string') return;
     if (m.t === 'hello') {
       myUid = String(m.uid || '');
+      views.clear();
+      const vs = m.views as Record<string, unknown> | undefined;
+      if (vs && typeof vs === 'object') {
+        for (const [u, v] of Object.entries(vs)) if (typeof v === 'string' && v) views.set(u, v);
+      }
       setStatus('open');
+      if (myView) hubSend({ t: 'view', v: myView });
+    }
+    if (m.t === 'view' && typeof m.uid === 'string') {
+      if (typeof m.v === 'string' && m.v) views.set(m.uid, m.v);
+      else views.delete(m.uid);
     }
     if (Array.isArray(m.online)) setOnline(m.online as string[]);
     if (m.t === 'online' && Array.isArray(m.uids)) setOnline(m.uids as string[]);
@@ -163,6 +177,7 @@ async function connect() {
 
 function setOnline(uids: string[]) {
   online = [...new Set(uids.filter((u) => typeof u === 'string'))];
+  for (const u of [...views.keys()]) if (!online.includes(u)) views.delete(u);
   onlineListeners.forEach((fn) => fn(online));
 }
 
@@ -262,6 +277,19 @@ export function hubSend(m: HubMsg): boolean {
   } catch {
     return false;
   }
+}
+
+/** Tells the others which chat I have open (null when none). Costs nothing in Firestore. */
+export function hubReportView(url: string | null) {
+  myView = url || '';
+  hubSend({ t: 'view', v: myView });
+}
+
+/** Members who have exactly this chat open right now (a push for it would only annoy them). */
+export function hubViewers(url: string): string[] {
+  const out: string[] = [];
+  for (const [u, v] of views) if (v === url && u !== myUid && online.includes(u)) out.push(u);
+  return out;
 }
 
 /** Waits (a little) for the line to open. */
