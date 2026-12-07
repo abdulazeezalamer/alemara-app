@@ -583,3 +583,14 @@ select {
 @media (prefers-reduced-motion: reduce) {
   .colorize-shot, .colorize-pop, .colorize-train, .colorize-burst, .colorize-flash, .colorize-word { animation-duration: 0.01s; }
 }
+
+/* Arcane Decks: cards that flip, and cards the Shuffle Attack moved. */
+.arcane-card { perspective: 600px; }
+.arcane-inner { position: absolute; inset: 0; transform-style: preserve-3d; transition: transform 0.28s ease-out; }
+.arcane-inner.arcane-up { transform: rotateY(180deg); }
+.arcane-side { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; box-shadow: 0 2px 5px rgba(0,0,0,0.55); }
+.arcane-front { transform: rotateY(180deg); }
+.arcane-done { filter: saturate(0.85) brightness(0.9); box-shadow: 0 0 0 2px rgba(255,226,122,0.75), 0 2px 5px rgba(0,0,0,0.55); }
+@keyframes arcaneMoved { 0% { transform: scale(1) rotate(0); } 30% { transform: scale(0.8) rotate(-8deg); } 60% { transform: scale(1.08) rotate(6deg); } 100% { transform: scale(1) rotate(0); } }
+.arcane-moved { animation: arcaneMoved 0.6s ease-out; }
+@media (prefers-reduced-motion: reduce) { .arcane-inner { transition: none; } .arcane-moved { animation: none; } }

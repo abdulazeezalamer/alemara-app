@@ -1166,6 +1166,53 @@ service cloud.firestore {
       allow delete: if isValidId(gameId) && (isAdmin() || (isApprovedMember() && request.auth.uid in existing().players));
     }
 
+    // Arcane Decks between two members (a memory race): each phone writes only its own side.
+    function isValidArcane(d) {
+      return d.keys().hasOnly(['players', 'names', 'status', 'seed', 'left', 'sent', 'winner', 'reason', 'createdAt', 'updatedAt']) &&
+        d.keys().hasAll(['players', 'names', 'status', 'seed', 'left', 'sent', 'winner', 'reason', 'createdAt', 'updatedAt']) &&
+        d.players is list && d.players.size() == 2 && d.players[0] != d.players[1] &&
+        isValidId(d.players[0]) && isValidId(d.players[1]) &&
+        d.names is list && d.names.size() == 2 &&
+        isValidString(d.names[0], 0, 60) && isValidString(d.names[1], 0, 60) &&
+        d.status in ['invite', 'playing', 'done', 'declined'] &&
+        d.seed is int &&
+        d.left is list && d.left.size() == 2 && d.left[0] is int && d.left[1] is int &&
+        d.left[0] >= 0 && d.left[0] <= 15 && d.left[1] >= 0 && d.left[1] <= 15 &&
+        d.sent is list && d.sent.size() == 2 && d.sent[0] is int && d.sent[1] is int &&
+        d.sent[0] >= 0 && d.sent[1] >= 0 && d.sent[0] <= 100 && d.sent[1] <= 100 &&
+        d.winner in ['', 'p0', 'p1'] &&
+        d.reason in ['', 'cleared', 'left'] &&
+        d.updatedAt == request.time;
+    }
+
+    match /arcaneGames/{gameId} {
+      allow get: if isValidId(gameId) && isApprovedMember() && request.auth.uid in existing().players;
+      allow list: if isApprovedMember() && request.query.limit <= 20 && request.auth.uid in resource.data.players;
+      allow create: if isValidId(gameId) && isApprovedMember() && isValidArcane(incoming()) &&
+        incoming().players[0] == request.auth.uid &&
+        incoming().status == 'invite' && incoming().left == [15, 15] && incoming().sent == [0, 0] &&
+        incoming().winner == '' && incoming().createdAt == request.time;
+      allow update: if isValidId(gameId) && isApprovedMember() && isValidArcane(incoming()) &&
+        request.auth.uid in existing().players &&
+        incoming().players == existing().players &&
+        incoming().seed == existing().seed &&
+        incoming().createdAt == existing().createdAt &&
+        existing().status in ['invite', 'playing'] &&
+        // Each one changes only his own pairs left (down) and attacks sent (up by one).
+        ((request.auth.uid == existing().players[0] &&
+            incoming().left[1] == existing().left[1] && incoming().sent[1] == existing().sent[1] &&
+            incoming().left[0] <= existing().left[0] &&
+            (incoming().sent[0] == existing().sent[0] || incoming().sent[0] == existing().sent[0] + 1)) ||
+         (request.auth.uid == existing().players[1] &&
+            incoming().left[0] == existing().left[0] && incoming().sent[0] == existing().sent[0] &&
+            incoming().left[1] <= existing().left[1] &&
+            (incoming().sent[1] == existing().sent[1] || incoming().sent[1] == existing().sent[1] + 1))) &&
+        // Only the one challenged accepts or declines an invite.
+        (existing().status != 'invite' || incoming().status == 'invite' ||
+          request.auth.uid == existing().players[1] || incoming().status in ['done', 'declined']);
+      allow delete: if isValidId(gameId) && (isAdmin() || (isApprovedMember() && request.auth.uid in existing().players));
+    }
+
     // Plot4 score between two members: plot4Pairs/{uidA_uidB} (uids sorted). Each finished
     // match adds one to a's wins, b's wins or draws; only the two of them write it.
     function isValidPlot4Pair(d, pairId) {

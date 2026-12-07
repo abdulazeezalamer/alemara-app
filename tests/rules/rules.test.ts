@@ -538,6 +538,17 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('plot4: players read it', assertSucceeds(getDoc(doc(B, 'plot4Games/g1'))));
   await t('plot4: both left (abandoned)', assertSucceeds(updateDoc(doc(B, 'plot4Games/g1'), { status: 'done', winner: 'draw', reason: 'abandoned', updatedAt: serverTimestamp() })));
 
+  // Arcane Decks between two members.
+  const ad = (extra: Record<string, unknown> = {}) => ({ players: ['alice', 'bob'], names: ['A', 'B'], status: 'invite', seed: 7, left: [15, 15], sent: [0, 0], winner: '', reason: '', createdAt: serverTimestamp(), updatedAt: serverTimestamp(), ...extra });
+  await t('arcane: challenge', assertSucceeds(setDoc(doc(A, 'arcaneGames/a1'), ad())));
+  await t('arcane: accept', assertSucceeds(updateDoc(doc(B, 'arcaneGames/a1'), { status: 'playing', updatedAt: serverTimestamp() })));
+  await t('arcane: my pairs left', assertSucceeds(updateDoc(doc(A, 'arcaneGames/a1'), { left: [14, 15], updatedAt: serverTimestamp() })));
+  await t('arcane: touching his side denied', assertFails(updateDoc(doc(A, 'arcaneGames/a1'), { left: [14, 10], updatedAt: serverTimestamp() })));
+  await t('arcane: my attack', assertSucceeds(updateDoc(doc(B, 'arcaneGames/a1'), { sent: [0, 1], updatedAt: serverTimestamp() })));
+  await t('arcane: two attacks at once denied', assertFails(updateDoc(doc(B, 'arcaneGames/a1'), { sent: [0, 3], updatedAt: serverTimestamp() })));
+  await t('arcane: going back up denied', assertFails(updateDoc(doc(A, 'arcaneGames/a1'), { left: [15, 15], updatedAt: serverTimestamp() })));
+  await t('arcane: players read it', assertSucceeds(getDoc(doc(B, 'arcaneGames/a1'))));
+
   // Plot4 score between two members.
   const pair = (extra: Record<string, unknown> = {}) => ({ players: ['alice', 'bob'], aWins: 1, bWins: 0, draws: 0, updatedAt: serverTimestamp(), ...extra });
   await t('plot4 pair: read before it exists', assertSucceeds(getDoc(doc(A, 'plot4Pairs/alice_bob'))));

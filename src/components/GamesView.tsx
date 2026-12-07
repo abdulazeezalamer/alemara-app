@@ -3,6 +3,7 @@ import { ChampionsBoard } from '../games/ChampionsBoard';
 import { recordGameResult } from '../games/gameStats';
 import { Plot4 } from '../games/plot4/Plot4Game';
 import { Colorize } from '../games/colorize/ColorizeGame';
+import { ArcaneDecks } from '../games/arcane/ArcaneGame';
 import type { Member } from '../types/diwaniya';
 
 const RetroLauncher = React.lazy(() => import('../retro/RetroLauncher'));
@@ -26,7 +27,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 
-type ActiveGame = 'hub' | 'quiz' | 'xo' | 'memory' | 'retro' | 'plot4' | 'colorize';
+type ActiveGame = 'hub' | 'quiz' | 'xo' | 'memory' | 'retro' | 'plot4' | 'colorize' | 'arcane';
 
 interface QuizQuestion {
   id: string;
@@ -749,6 +750,14 @@ export const GamesView: React.FC<{
     );
   }
 
+  if (activeGame === 'arcane' && currentUid) {
+    return (
+      <div className="pb-6 max-w-2xl mx-auto">
+        <ArcaneDecks uid={currentUid} members={members} onBack={() => setActiveGame('hub')} />
+      </div>
+    );
+  }
+
   if (activeGame === 'retro') {
     return (
       <React.Suspense
@@ -852,6 +861,24 @@ export const GamesView: React.FC<{
               </p>
               <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
             </div>
+          </button>
+        )}
+        {canPlay && (
+          <button
+            type="button"
+            onClick={() => setActiveGame('arcane')}
+            className="rounded-3xl border border-[#D4AF37]/30 bg-gradient-to-l from-[#3A1E12] via-[#1E130C] to-[#2E0B52] p-5 text-right space-y-3 shadow-lg hover:border-[#D4AF37] transition-colors"
+          >
+            <span className="flex gap-1" aria-hidden>
+              {['#7B2CBF', '#D98A1E', '#1E9E6A', '#C2410C', '#2563EB'].map((c) => (
+                <span key={c} className="h-8 w-6 rounded-md shadow-inner ring-1 ring-white/30" style={{ background: c }} />
+              ))}
+            </span>
+            <h2 className="font-display text-base font-extrabold text-[#F7EFE4]">Arcane Decks</h2>
+            <p className="text-xs leading-relaxed text-[#E8DAC6]">
+              سباق ذاكرة بوجوه الشباب وأغراض الديوانية. طابق الـ١٥ زوج قبل خصمك، وخربط أوراقه بالهجمة.
+            </p>
+            <span className="inline-block text-xs font-extrabold text-[#D4AF37]">العب الحين</span>
           </button>
         )}
         <button
