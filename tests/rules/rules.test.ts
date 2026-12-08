@@ -560,8 +560,14 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('se2d: back to invite denied', assertFails(updateDoc(doc(A, 'se2dGames/s1'), { status: 'invite', updatedAt: serverTimestamp() })));
   await t('se2d: players read it', assertSucceeds(getDoc(doc(B, 'se2dGames/s1'))));
   await t('se2d: outsider reads denied', assertFails(getDoc(doc(C, 'se2dGames/s1'))));
+  await t('se2d: second match', assertSucceeds(setDoc(doc(A, 'se2dGames/s3'), se())));
+  await t('se2d: second match on', assertSucceeds(updateDoc(doc(B, 'se2dGames/s3'), { status: 'playing', updatedAt: serverTimestamp() })));
   await t('se2d: the end', assertSucceeds(updateDoc(doc(A, 'se2dGames/s1'), { status: 'done', winner: 'p0', reason: 'ten', updatedAt: serverTimestamp() })));
   await t('se2d: after the end denied', assertFails(updateDoc(doc(B, 'se2dGames/s1'), { winner: 'p1', updatedAt: serverTimestamp() })));
+  await t('se2d: rematch pointer on a finished match', assertSucceeds(updateDoc(doc(B, 'se2dGames/s1'), { rematch: 's9', updatedAt: serverTimestamp() })));
+  await t('se2d: rematch pointer can\'t carry other changes', assertFails(updateDoc(doc(B, 'se2dGames/s1'), { rematch: 's8', winner: 'p1', updatedAt: serverTimestamp() })));
+  await t('se2d: outsider rematch pointer denied', assertFails(updateDoc(doc(C, 'se2dGames/s1'), { rematch: 's7', updatedAt: serverTimestamp() })));
+  await t('se2d: rematch pointer on a match still on denied', assertFails(updateDoc(doc(A, 'se2dGames/s3'), { rematch: 's7', updatedAt: serverTimestamp() })));
   await t('se2d: invite to the inbox', assertSucceeds(setDoc(doc(A, 'gameInvites/bob'), { game: 'se2d', gameId: 's1', from: 'alice', fromName: 'A', at: serverTimestamp() })));
 
   // Challenge inbox: the challenger writes it, the challenged reads and clears it.

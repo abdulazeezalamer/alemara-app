@@ -1123,12 +1123,22 @@ service cloud.firestore {
         d.updatedAt == request.time;
     }
 
+    // «إعادة التحدي» from the end screen: a finished match may only gain a pointer to the new
+    // match (one of its two players writes it), so the other phone sees the ask in place.
+    function isRematchMark() {
+      return existing().status in ['done', 'declined'] &&
+        request.auth.uid in existing().players &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rematch', 'updatedAt']) &&
+        incoming().rematch is string && isValidId(incoming().rematch) &&
+        incoming().updatedAt == request.time;
+    }
+
     // 11a. «Plot4»: one match between two members (players[0] is red and starts).
     // Moves are checked on the phones (a family game); the rules keep the shape honest:
     // only the two players touch it, nobody else reads it, and nothing but the board moves.
     function isValidPlot4(d) {
       return d.keys().hasOnly(['players', 'names', 'status', 'cols', 'moves', 'turn', 'seed', 'winner',
-          'reason', 'lastCol', 'turnAt', 'createdAt', 'updatedAt']) &&
+          'reason', 'lastCol', 'turnAt', 'createdAt', 'updatedAt', 'rematch']) &&
         d.keys().hasAll(['players', 'names', 'status', 'cols', 'moves', 'turn', 'seed', 'winner',
           'reason', 'lastCol', 'turnAt', 'createdAt', 'updatedAt']) &&
         d.players is list && d.players.size() == 2 && d.players[0] != d.players[1] &&
@@ -1147,6 +1157,7 @@ service cloud.firestore {
     }
 
     match /plot4Games/{gameId} {
+      allow update: if isValidId(gameId) && isApprovedMember() && isRematchMark();
       allow get: if isValidId(gameId) && isApprovedMember() && request.auth.uid in existing().players;
       allow list: if isApprovedMember() && request.query.limit <= 20 && request.auth.uid in resource.data.players;
       allow create: if isValidId(gameId) && isApprovedMember() && isValidPlot4(incoming()) &&
@@ -1158,6 +1169,8 @@ service cloud.firestore {
         incoming().players == existing().players &&
         incoming().seed == existing().seed &&
         incoming().createdAt == existing().createdAt &&
+        // The rematch pointer only changes through isRematchMark().
+        incoming().get('rematch', '') == existing().get('rematch', '') &&
         existing().status in ['invite', 'playing'] &&
         (incoming().moves == existing().moves || incoming().moves == existing().moves + 1) &&
         // Only the one challenged accepts or declines.
@@ -1168,7 +1181,7 @@ service cloud.firestore {
 
     // Arcane Decks between two members (a memory race): each phone writes only its own side.
     function isValidArcane(d) {
-      return d.keys().hasOnly(['players', 'names', 'status', 'seed', 'left', 'sent', 'winner', 'reason', 'createdAt', 'updatedAt']) &&
+      return d.keys().hasOnly(['players', 'names', 'status', 'seed', 'left', 'sent', 'winner', 'reason', 'createdAt', 'updatedAt', 'rematch']) &&
         d.keys().hasAll(['players', 'names', 'status', 'seed', 'left', 'sent', 'winner', 'reason', 'createdAt', 'updatedAt']) &&
         d.players is list && d.players.size() == 2 && d.players[0] != d.players[1] &&
         isValidId(d.players[0]) && isValidId(d.players[1]) &&
@@ -1202,6 +1215,7 @@ service cloud.firestore {
     }
 
     match /arcaneGames/{gameId} {
+      allow update: if isValidId(gameId) && isApprovedMember() && isRematchMark();
       allow get: if isValidId(gameId) && isApprovedMember() && request.auth.uid in existing().players;
       allow list: if isApprovedMember() && request.query.limit <= 20 && request.auth.uid in resource.data.players;
       allow create: if isValidId(gameId) && isApprovedMember() && isValidArcane(incoming()) &&
@@ -1213,6 +1227,8 @@ service cloud.firestore {
         incoming().players == existing().players &&
         incoming().seed == existing().seed &&
         incoming().createdAt == existing().createdAt &&
+        // The rematch pointer only changes through isRematchMark().
+        incoming().get('rematch', '') == existing().get('rematch', '') &&
         existing().status in ['invite', 'playing'] &&
         // Each one changes only his own pairs left (down) and attacks sent (up by one).
         ((request.auth.uid == existing().players[0] &&
@@ -1232,7 +1248,7 @@ service cloud.firestore {
     // SE2D between two members: se2dGames/{id}. Only the match lives here (invite → playing →
     // done, and the winner); the shots go through the live hub, not Firestore.
     function isValidSe2d(d) {
-      return d.keys().hasOnly(['players', 'names', 'status', 'seed', 'winner', 'reason', 'createdAt', 'updatedAt']) &&
+      return d.keys().hasOnly(['players', 'names', 'status', 'seed', 'winner', 'reason', 'createdAt', 'updatedAt', 'rematch']) &&
         d.keys().hasAll(['players', 'names', 'status', 'seed', 'winner', 'reason', 'createdAt', 'updatedAt']) &&
         d.players is list && d.players.size() == 2 && d.players[0] != d.players[1] &&
         isValidId(d.players[0]) && isValidId(d.players[1]) &&
@@ -1247,6 +1263,7 @@ service cloud.firestore {
     }
 
     match /se2dGames/{gameId} {
+      allow update: if isValidId(gameId) && isApprovedMember() && isRematchMark();
       allow get: if isValidId(gameId) && isApprovedMember() && request.auth.uid in existing().players;
       allow list: if isApprovedMember() && request.query.limit <= 20 && request.auth.uid in resource.data.players;
       allow create: if isValidId(gameId) && isApprovedMember() && isValidSe2d(incoming()) &&
@@ -1258,6 +1275,8 @@ service cloud.firestore {
         incoming().names == existing().names &&
         incoming().seed == existing().seed &&
         incoming().createdAt == existing().createdAt &&
+        // The rematch pointer only changes through isRematchMark().
+        incoming().get('rematch', '') == existing().get('rematch', '') &&
         existing().status in ['invite', 'playing'] &&
         // An invite: only the one challenged accepts; either one may call it off.
         (existing().status != 'invite' || incoming().status in ['invite', 'declined'] ||
