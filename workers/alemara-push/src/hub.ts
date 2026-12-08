@@ -9,6 +9,7 @@
  *   - which chat each member has open                                   (view)
  *   - «قرأ الرسالة»: how far each member has read each chat               (read)
  *   - one-vs-one game shots (SE2D): kept per match so a phone can catch up (g:*)
+ *   - live race-game state (Colorize: rows left, attacks): passed on, not kept (g:rel)
  *
  * Free-plan friendly: SQLite-backed class, the WebSocket Hibernation API (an idle hub isn't billed),
  * and "ping"→"pong" answered by Cloudflare itself without waking the hub.
@@ -222,6 +223,20 @@ export class Hub extends DurableObject {
     /* ---- one-vs-one games: the match's shots ---- */
     if (t === 'g:shot' || t === 'g:sync') {
       await this.gameMsg(ws, me, m);
+      return;
+    }
+    // g:rel {gid, to, d}: a small live state passed to the other player as it is (nothing kept;
+    // every message carries the whole state, so a lost one is made up by the next).
+    if (t === 'g:rel') {
+      if (!isGameId(m.gid) || !isUid(m.to) || m.to === me.uid || !m.d || typeof m.d !== 'object' || JSON.stringify(m.d).length > 300) return;
+      const out = JSON.stringify({ t: 'g:rel', gid: m.gid, d: m.d, from: me.uid });
+      for (const s of this.ctx.getWebSockets(m.to)) {
+        try {
+          s.send(out);
+        } catch {
+          // closed under us
+        }
+      }
       return;
     }
 
