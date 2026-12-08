@@ -6,6 +6,7 @@ import { GAME_TITLES, INVITE_SECONDS, clearInvite, inviteFresh, watchInvite, typ
 import * as plot4 from './plot4/online';
 import * as arcane from './arcane/online';
 import * as se2d from './se2d/online';
+import * as colorize from './colorize/online';
 import { buzz, sfx, unlockAudio } from './plot4/sfx';
 
 /**
@@ -70,6 +71,10 @@ export function GameInviteBanner(props: {
         const g = await plot4.getGame(inv.gameId);
         if (!g || g.status !== 'invite' || g.players[1] !== props.uid) return setNote('التحدي انتهى أو انلغى');
         await plot4.answer(g, accept);
+      } else if (inv.game === 'colorize') {
+        const g = await colorize.getGame(inv.gameId);
+        if (!g || g.status !== 'invite' || g.players[1] !== props.uid) return setNote('التحدي انتهى أو انلغى');
+        await colorize.answer(g, accept);
       } else if (inv.game === 'se2d') {
         const g = await se2d.getGame(inv.gameId);
         if (!g || g.status !== 'invite' || g.players[1] !== props.uid) return setNote('التحدي انتهى أو انلغى');

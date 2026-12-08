@@ -5,7 +5,7 @@ import { db } from '../firebaseConfig';
  * gameInvites/{uid}: the last challenge sent to this member, one small doc.
  * It lets the app show «قبول / رفض» over any screen, for one read per challenge.
  */
-export type InviteGame = 'plot4' | 'arcane' | 'se2d';
+export type InviteGame = 'plot4' | 'arcane' | 'se2d' | 'colorize';
 
 export interface GameInvite {
   game: InviteGame;
@@ -19,7 +19,7 @@ export interface GameInvite {
 /** A challenge nobody answered in this long goes away (and the challenger's wait ends). */
 export const INVITE_SECONDS = 60;
 
-export const GAME_TITLES: Record<InviteGame, string> = { plot4: 'Plot4 ⚔️', arcane: 'Arcane Decks 🃏', se2d: 'SE2D 🪙' };
+export const GAME_TITLES: Record<InviteGame, string> = { plot4: 'Plot4 ⚔️', arcane: 'Arcane Decks 🃏', se2d: 'SE2D 🪙', colorize: 'Colorize 🔵' };
 
 export const gameLink = (game: InviteGame, id: string) => `/?tab=games&${game}=${id}`;
 
@@ -34,7 +34,7 @@ export function sendInvite(game: InviteGame, gameId: string, me: { uid: string; 
 }
 
 function toInvite(d: Record<string, unknown> | undefined): GameInvite | null {
-  if (!d || (d.game !== 'plot4' && d.game !== 'arcane' && d.game !== 'se2d') || typeof d.gameId !== 'string') return null;
+  if (!d || (d.game !== 'plot4' && d.game !== 'arcane' && d.game !== 'se2d' && d.game !== 'colorize') || typeof d.gameId !== 'string') return null;
   const at = d.at as Timestamp | null;
   return {
     game: d.game,

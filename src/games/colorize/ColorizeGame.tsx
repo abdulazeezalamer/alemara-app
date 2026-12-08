@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Lightning, Robot, SpeakerHigh, SpeakerSlash, Timer, Trophy } from '@phosphor-icons/react';
+import { ArrowRight, Lightning, Robot, SpeakerHigh, SpeakerSlash, Sword, Timer, Trophy, WifiSlash } from '@phosphor-icons/react';
 import type { Member } from '../../types/diwaniya';
 import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
@@ -23,6 +23,9 @@ import {
   type Row,
   type ShotResult,
 } from './engine';
+import { INVITE_SECONDS } from '../invites';
+import { InviteCard, RematchBar, inviteLabel, useLiveMatches } from '../challengeKit';
+import { answer, challenge, finishCleared, indexOf, joinLive, leave, markRematch, reportFinal, watchGame, watchMyGames, type ColorizeGame } from './online';
 
 const toAr = (n: number) => n.toLocaleString('ar-EG');
 
@@ -119,10 +122,28 @@ function recordOnce(key: string, uid: string, result: 'win' | 'draw' | 'loss') {
   void recordGameResult(uid, 'colorize', { win: result === 'win', points: result === 'win' ? 10 : result === 'draw' ? 3 : 1 });
 }
 
-export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; members: Member[]; level: 'easy' | 'normal'; onBack: () => void }) {
+/** A match against a member (the race runs on each phone; see ./online). */
+interface ColorizeOnline {
+  gid: string;
+  mySide: 0 | 1;
+  seed: number;
+  /** When it started (ms), from the match doc. */
+  startAt: number;
+  uid: string;
+  name: string;
+  avatarKey: string;
+  status: ColorizeGame['status'];
+  /** From the match doc once it's done: 'win' | 'lose' | 'draw' (null before). */
+  outcome: 'win' | 'lose' | 'draw' | null;
+  reason: ColorizeGame['reason'];
+  onLeave: () => void;
+  rematchUi?: React.ReactNode;
+}
+
+export function ColorizeMatch({ uid, members, level, onBack, online }: { uid: string; members: Member[]; level: 'easy' | 'normal'; onBack: () => void; online?: ColorizeOnline }) {
   const faces = useFaces(members);
   const me = members.find((m) => m.uid === uid);
-  const [seed, setSeed] = useState(() => Math.floor(Math.random() * 2e9) + 1);
+  const [seed, setSeed] = useState(() => (online ? online.seed : Math.floor(Math.random() * 2e9) + 1));
   const [mine, setMine] = useState<Board>(() => newBoard(seed, faces.length));
   const [bot, setBot] = useState<Board>(() => newBoard(seed, faces.length));
   const mineRef = useRef(mine);
@@ -146,7 +167,18 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
   const [bullet, setBullet] = useState<{ key: number; col: number; c: number } | null>(null);
   const [pops, setPops] = useState<Pop[]>([]);
   const [flash, setFlash] = useState(0);
-  const [startAt, setStartAt] = useState(Date.now());
+  const [startAt, setStartAt] = useState(() => (online && online.startAt > 0 ? online.startAt : Date.now()));
+  useEffect(() => {
+    if (online && online.startAt > 0) setStartAt(online.startAt);
+  }, [online?.startAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Online: his rows left and attacks, from the live line.
+  const [theirLeft, setTheirLeft] = useState(() => rowsLeft(newBoard(seed, faces.length)));
+  const [lineOpen, setLineOpen] = useState(true);
+  const [waitingEnd, setWaitingEnd] = useState(false);
+  const atkSent = useRef(0);
+  const atkApplied = useRef(0);
+  const atkPending = useRef(0);
+  const lineRef = useRef<ReturnType<typeof joinLive> | null>(null);
   const [shotAt, setShotAt] = useState(Date.now());
   const [now, setNow] = useState(Date.now());
   const [result, setResult] = useState<'win' | 'lose' | 'draw' | null>(null);
@@ -180,7 +212,8 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
     );
   };
 
-  const playing = !result;
+  // Online, after the bell and before the result comes: no more shots.
+  const playing = !result && !waitingEnd;
 
   /* --- the clocks --- */
   useEffect(() => {
@@ -253,7 +286,10 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
         busyRef.current = false;
         setBusy(false);
         setShotAt(Date.now());
-        if (rowsLeft(after) === 0) finish('win');
+        if (rowsLeft(after) === 0) {
+          if (online) void finishCleared(online.gid, online.mySide);
+          finish('win');
+        }
       }, res.cleared.length ? 380 : 120);
     }, 220);
   };
@@ -271,9 +307,14 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
     const m = spendAttack(mineRef.current);
     setMine(m);
     mineRef.current = m;
-    const b = attacked(botRef.current);
-    setBot(b);
-    botRef.current = b;
+    if (online) {
+      atkSent.current += 1;
+      lineRef.current?.send({ left: rowsLeft(m), atk: atkSent.current });
+    } else {
+      const b = attacked(botRef.current);
+      setBot(b);
+      botRef.current = b;
+    }
     pop('ATTACK SENT', '#8CC2FF');
     sfx.lock();
     buzz(30);
@@ -281,7 +322,7 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
 
   /* --- the computer plays its own board --- */
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || online) return;
     const every = level === 'easy' ? 2600 : 1500;
     const t = window.setInterval(() => {
       let b = botRef.current;
@@ -307,11 +348,68 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, level]);
 
+  /* --- online: the live line --- */
+  const takeAttack = () => {
+    const m = attacked(mineRef.current);
+    setMine(m);
+    mineRef.current = m;
+    setFlash((f) => f + 1);
+    pop('ATTACK RECEIVED', '#FF8A7A');
+    sfx.lock();
+    shake(6);
+    buzz([30, 30, 60]);
+  };
+  useEffect(() => {
+    if (!online) return;
+    const l = joinLive(
+      online.gid,
+      online.uid,
+      (st) => {
+        setTheirLeft(st.left);
+        if (st.atk > atkApplied.current) {
+          atkPending.current += st.atk - atkApplied.current;
+          atkApplied.current = st.atk;
+        }
+        if (st.left === 0) finish('lose');
+      },
+      setLineOpen
+    );
+    lineRef.current = l;
+    l.send({ left: rowsLeft(mineRef.current), atk: atkSent.current });
+    return () => {
+      l.stop();
+      lineRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [online?.gid]);
+  // My rows changed: tell him.
+  useEffect(() => {
+    if (online) lineRef.current?.send({ left: rowsLeft(mine), atk: atkSent.current });
+  }, [mine]); // eslint-disable-line react-hooks/exhaustive-deps
+  // His attacks land between my shots (never in the middle of one).
+  useEffect(() => {
+    if (!online || busy || !playing) return;
+    const t = window.setInterval(() => {
+      if (busyRef.current || atkPending.current <= 0) return;
+      atkPending.current -= 1;
+      takeAttack();
+    }, 250);
+    return () => window.clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [online?.gid, busy, playing]);
+  // The match doc says it's over (he cleared, the bell was decided, or someone left).
+  useEffect(() => {
+    if (!online || online.status !== 'done' || !online.outcome) return;
+    setWaitingEnd(false);
+    finish(online.outcome);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [online?.status, online?.outcome]);
+
   /* --- the end --- */
   const finish = (r: 'win' | 'lose' | 'draw') => {
     setResult((old) => {
       if (old) return old;
-      recordOnce(`bot:${seed}`, uid, r === 'win' ? 'win' : r === 'draw' ? 'draw' : 'loss');
+      recordOnce(online ? online.gid : `bot:${seed}`, uid, r === 'win' ? 'win' : r === 'draw' ? 'draw' : 'loss');
       if (r === 'win') sfx.win();
       else if (r === 'lose') sfx.lose();
       return r;
@@ -319,11 +417,23 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
   };
   useEffect(() => {
     if (!playing || matchLeft > 0) return;
+    if (online) {
+      // The bell: both put their rows left; the match doc decides (and we wait for it).
+      if (waitingEnd) return;
+      setWaitingEnd(true);
+      const mineLeft = rowsLeft(mineRef.current);
+      void reportFinal(online.gid, online.mySide, mineLeft);
+      // His phone gone quiet: decide with his last count from the line.
+      later(() => void reportFinal(online.gid, online.mySide, mineLeft, theirLeftRef.current), 15000);
+      return;
+    }
     const a = rowsLeft(mineRef.current);
     const b = rowsLeft(botRef.current);
     finish(a < b ? 'win' : a > b ? 'lose' : 'draw');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matchLeft, playing]);
+  const theirLeftRef = useRef(theirLeft);
+  theirLeftRef.current = theirLeft;
 
   const restart = () => {
     const s = Math.floor(Math.random() * 2e9) + 1;
@@ -423,7 +533,7 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
   );
 
   const myLeft = rowsLeft(mine);
-  const botLeft = rowsLeft(bot);
+  const botLeft = online ? theirLeft : rowsLeft(bot);
   const nextRow = mine.queue[0];
   const ready = mine.score >= ATTACK_COST;
 
@@ -476,10 +586,18 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
             <FaceCircle uid={me?.uid} avatarKey={me?.avatarKey || ''} name={me?.displayName || 'أنت'} size={20} />
             {me?.displayName || 'أنت'}
           </span>
-          <span className="flex items-center gap-1">
-            {level === 'easy' ? 'الكمبيوتر (سهل)' : 'الكمبيوتر'}
-            <Robot weight="duotone" className="h-4 w-4" />
-          </span>
+          {online ? (
+            <span className="flex items-center gap-1">
+              {!lineOpen && <WifiSlash weight="bold" className="h-4 w-4 text-[#FFB86B]" aria-label="الخط مقطوع" />}
+              {online.name}
+              <FaceCircle uid={online.uid} avatarKey={online.avatarKey} name={online.name} size={20} />
+            </span>
+          ) : (
+            <span className="flex items-center gap-1">
+              {level === 'easy' ? 'الكمبيوتر (سهل)' : 'الكمبيوتر'}
+              <Robot weight="duotone" className="h-4 w-4" />
+            </span>
+          )}
         </div>
 
         <div className="relative mx-auto mt-2 shrink-0" style={{ width: boardW }} dir="ltr">
@@ -567,19 +685,38 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
       </div>
 
       {result && (
-        <div className="absolute inset-x-3 top-1/3 z-[95] flex items-center justify-between gap-3 rounded-2xl bg-black/80 p-3 backdrop-blur">
+        <div className="absolute inset-x-3 top-1/3 z-[95] flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-3 backdrop-blur">
           <span className="flex items-center gap-2 text-[16px] font-extrabold text-[#F3D98B]">
             <Trophy weight="duotone" className="h-6 w-6 shrink-0" />
-            {result === 'win' ? 'فزت 🏆' : result === 'draw' ? 'تعادل 🤝' : 'غلبك الكمبيوتر هالمرة'}
+            {result === 'win'
+              ? online?.reason === 'left'
+                ? 'فزت، خصمك طلع 🏆'
+                : 'فزت 🏆'
+              : result === 'draw'
+                ? 'تعادل 🤝'
+                : online
+                  ? online.reason === 'left'
+                    ? 'خسرت بالانسحاب'
+                    : `غلبك ${online.name} هالمرة`
+                  : 'غلبك الكمبيوتر هالمرة'}
           </span>
           <div className="flex gap-2">
-            <button type="button" onClick={restart} className="rounded-xl bg-[#D4AF37] px-3 py-2 text-[13px] font-extrabold text-[#1A110B]">
-              مرة ثانية
-            </button>
+            {!online && (
+              <button type="button" onClick={restart} className="rounded-xl bg-[#D4AF37] px-3 py-2 text-[13px] font-extrabold text-[#1A110B]">
+                مرة ثانية
+              </button>
+            )}
             <button type="button" onClick={onBack} className="rounded-xl border border-white/20 px-3 py-2 text-[13px] font-bold text-white/85">
               رجوع
             </button>
           </div>
+          {online?.rematchUi}
+        </div>
+      )}
+
+      {!result && waitingEnd && (
+        <div className="absolute inset-x-3 top-1/3 z-[95] rounded-2xl bg-black/80 p-3 text-center text-[15px] font-extrabold text-[#F3D98B] backdrop-blur">
+          خلص الوقت… ننتظر نتيجة {online?.name || 'خصمك'}
         </div>
       )}
 
@@ -592,7 +729,8 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
               <button
                 type="button"
                 onClick={() => {
-                  recordOnce(`bot:${seed}`, uid, 'loss');
+                  recordOnce(online ? online.gid : `bot:${seed}`, uid, 'loss');
+                  online?.onLeave();
                   onBack();
                 }}
                 className="flex-1 rounded-xl bg-[#B3392C] py-2.5 text-[14px] font-extrabold text-white"
@@ -610,11 +748,128 @@ export function ColorizeMatch({ uid, members, level, onBack }: { uid: string; me
   );
 }
 
+/* ================= Online match ================= */
+
+function OnlineColorize({ id, uid, members, onBack, onSwitch }: { id: string; uid: string; members: Member[]; onBack: () => void; onSwitch: (id: string) => void }) {
+  const [g, setG] = useState<ColorizeGame | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => watchGame(id, setG), [id]);
+
+  // My challenge nobody answered in a minute: it's taken back.
+  const createdMs = g?.createdAt?.toMillis() ?? 0;
+  useEffect(() => {
+    if (!g || g.status !== 'invite' || g.players[0] !== uid) return;
+    const start = createdMs || Date.now();
+    const t = window.setTimeout(() => void leave(g, uid), Math.max(0, start + INVITE_SECONDS * 1000 - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [g?.id, g?.status, createdMs, uid]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (g === undefined || g === null) {
+    return (
+      <div dir="rtl" className="py-10 text-center text-[#B9A68A]">
+        {g === undefined ? 'يحمّل…' : 'هالمباراة ما عادت موجودة.'}
+        <button type="button" onClick={onBack} className="mx-auto mt-4 block rounded-xl border border-white/20 px-4 py-2 text-[13px] font-bold text-[#E8DAC6]">
+          رجوع
+        </button>
+      </div>
+    );
+  }
+  const idx = indexOf(g, uid);
+  if (idx < 0) return null;
+  const me: 0 | 1 = idx === 0 ? 0 : 1;
+  const them = me === 0 ? 1 : 0;
+  const m = members.find((x) => x.uid === g.players[them]);
+  const name = m?.displayName || g.names[them] || '…';
+  const meName = members.find((x) => x.uid === uid)?.displayName || g.names[me] || 'واحد';
+  const askAgain = async () => {
+    setBusy(true);
+    try {
+      onSwitch(await challenge({ uid, name: meName }, { uid: g.players[them], name }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (g.status === 'invite' || g.status === 'declined') {
+    const backOut = () => {
+      if (g.status === 'invite' && me === 0) void leave(g, uid);
+      onBack();
+    };
+    return (
+      <InviteCard
+        title="Colorize"
+        name={name}
+        game={g}
+        uid={uid}
+        busy={busy}
+        onAccept={() => void answer(g, true)}
+        onDecline={() => void answer(g, false).then(onBack)}
+        onCancel={() => void leave(g, uid).then(onBack)}
+        onRematch={() => void askAgain()}
+        onBack={backOut}
+      />
+    );
+  }
+
+  const mineKey = me === 0 ? 'p0' : 'p1';
+  const outcome = g.status === 'done' ? (g.winner === 'draw' ? 'draw' : g.winner === mineKey ? 'win' : 'lose') : null;
+  return (
+    <ColorizeMatch
+      uid={uid}
+      members={members}
+      level="normal"
+      onBack={onBack}
+      online={{
+        gid: g.id,
+        mySide: me,
+        seed: g.seed,
+        startAt: g.startedAt?.toMillis?.() ?? 0,
+        uid: g.players[them],
+        name,
+        avatarKey: m?.avatarKey || '',
+        status: g.status,
+        outcome,
+        reason: g.reason,
+        onLeave: () => void leave(g, uid),
+        rematchUi:
+          g.status === 'done' ? (
+            <RematchBar
+              old={g}
+              uid={uid}
+              theirName={name}
+              api={{
+                watch: watchGame,
+                create: () => challenge({ uid, name: meName }, { uid: g.players[them], name }),
+                mark: markRematch,
+                answer,
+                cancel: (x) => leave(x, uid),
+              }}
+              onStart={onSwitch}
+            />
+          ) : null,
+      }}
+    />
+  );
+}
+
 /* ================= Lobby ================= */
 
-export function Colorize(props: { uid: string; members: Member[]; onBack: () => void }) {
+export function Colorize(props: { uid: string; members: Member[]; openGameId?: string | null; onBack: () => void }) {
   const [level, setLevel] = useState<'easy' | 'normal' | null>(null);
+  const [gameId, setGameId] = useState<string | null>(props.openGameId ?? null);
+  const [games, setGames] = useState<ColorizeGame[]>([]);
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const me = props.members.find((m) => m.uid === props.uid);
+  useEffect(() => (level || gameId ? undefined : watchMyGames(props.uid, setGames)), [level, gameId, props.uid]);
+  const { live, waitingFor } = useLiveMatches(games, props.uid, (g) => leave(g, props.uid));
+
   if (level) return <ColorizeMatch uid={props.uid} members={props.members} level={level} onBack={() => setLevel(null)} />;
+  if (gameId) return <OnlineColorize key={gameId} id={gameId} uid={props.uid} members={props.members} onBack={() => setGameId(null)} onSwitch={setGameId} />;
+
+  const others = props.members.filter((m) => m.uid !== props.uid && m.approvalStatus === 'approved');
+  const nameOf = (g: ColorizeGame, u: string) => props.members.find((m) => m.uid === u)?.displayName || g.names[g.players.indexOf(u)] || '…';
+
   return (
     <div dir="rtl" className="space-y-3">
       <div className="flex items-center gap-2">
@@ -628,6 +883,9 @@ export function Colorize(props: { uid: string; members: Member[]; onBack: () => 
         صف بلون واحد ينمسح، ووجه محاوط بلون واحد يتحول ويعطيك بونص، ووجه يطيح تحت الخط يجيب لك ٤ صفوف زيادة. كل ٥٠٠ نقطة تفتح لك هجمة ⚡ تلخبط ألوان خصمك. عندك ٥ ثواني لكل كرة، والمباراة ٣ دقايق.
       </p>
       <div className="grid grid-cols-2 gap-2">
+        <button type="button" onClick={() => setPicking(true)} className="col-span-2 flex items-center justify-center gap-2 rounded-2xl bg-[#D4AF37] py-3.5 text-[15px] font-extrabold text-[#1A110B]">
+          <Sword weight="duotone" className="h-5 w-5" /> تحدّى واحد من الربع
+        </button>
         <button type="button" onClick={() => setLevel('easy')} className="flex items-center justify-center gap-1.5 rounded-2xl border border-[#D4AF37]/35 py-3 text-[13px] font-bold text-[#E8DAC6]">
           <Robot weight="duotone" className="h-5 w-5 text-[#D4AF37]" /> كمبيوتر سهل
         </button>
@@ -635,7 +893,58 @@ export function Colorize(props: { uid: string; members: Member[]; onBack: () => 
           <Robot weight="duotone" className="h-5 w-5 text-[#D4AF37]" /> كمبيوتر قوي
         </button>
       </div>
-      <p className="text-center text-[12px] text-[#8E7963]">التحدي بين الربع جاي بالمرحلة الثانية.</p>
+
+      {picking && (
+        <div className="space-y-1.5 rounded-2xl bg-white/[0.04] p-2">
+          <p className="px-1 text-[12.5px] font-bold text-[#D4AF37]">مين تتحدى؟</p>
+          {others.length === 0 && <p className="p-3 text-center text-[12.5px] text-[#8E7963]">ما فيه أحد غيرك للحين.</p>}
+          {others.map((m) => (
+            <button
+              key={m.uid}
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                // Already waiting for him: open that one instead of sending another.
+                const open = waitingFor(m.uid);
+                if (open) {
+                  setPicking(false);
+                  setGameId(open.id);
+                  return;
+                }
+                setBusy(true);
+                try {
+                  const id = await challenge({ uid: props.uid, name: me?.displayName || 'واحد' }, { uid: m.uid, name: m.displayName });
+                  setPicking(false);
+                  setGameId(id);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 active:bg-white/10"
+            >
+              <FaceCircle uid={m.uid} avatarKey={m.avatarKey} name={m.displayName} size={34} offline={m.presence !== 'online'} />
+              <span className="flex-1 truncate text-right text-[14px] font-bold text-[#F1E6D4]">{m.displayName}</span>
+              <Sword className="h-4 w-4 text-[#D4AF37]" />
+            </button>
+          ))}
+        </div>
+      )}
+
+      {live.length > 0 && (
+        <div className="space-y-1.5">
+          <p className="text-[13px] font-extrabold text-[#F3D98B]">مبارياتك الحين</p>
+          {live.map((g) => {
+            const opp = g.players[0] === props.uid ? g.players[1] : g.players[0];
+            return (
+              <button key={g.id} type="button" onClick={() => setGameId(g.id)} className="flex w-full items-center gap-2.5 rounded-xl bg-white/[0.05] px-3 py-2.5">
+                <FaceCircle uid={opp} avatarKey={props.members.find((m) => m.uid === opp)?.avatarKey || ''} name={nameOf(g, opp)} size={30} />
+                <span className="flex-1 truncate text-right text-[13.5px] font-bold text-[#F1E6D4]">{nameOf(g, opp)}</span>
+                <span className={`text-[12px] font-bold ${g.status === 'playing' ? 'text-[#3DDC84]' : 'text-[#B9A68A]'}`}>{g.status === 'invite' ? inviteLabel(g, props.uid) : 'شغّالة'}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
