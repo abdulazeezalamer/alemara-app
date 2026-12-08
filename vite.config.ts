@@ -69,7 +69,7 @@ export default defineConfig(() => {
           // play.html (الألعاب الفردية) pulls EmulatorJS and its cores from their CDN when a
           // game is opened; none of it (nor the page, nor any game) goes in the precache.
           globIgnores: ['**/vision_wasm_internal-*.js', '**/vision_bundle-*.js', '**/play.html'],
-          navigateFallbackDenylist: [/^\/play\.html/],
+          navigateFallbackDenylist: [/^\/play\.html/, /^\/ds-test\.html/],
           runtimeCaching: [
             {
               // Map tiles (الخريطة): keep recently seen areas for a week.
