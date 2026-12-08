@@ -1,4 +1,5 @@
 import { isSystemMessage, toGroupMessage } from '../utils/systemMessages';
+import { memberColors } from '../utils/memberColors';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   arrayUnion,
@@ -1419,6 +1420,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       .filter((t) => t.targetId === activeThreadId)
       .map((t) => ({ uid: t.uid, name: t.name, targetId: t.targetId, isTyping: true, updatedAt: null }) as TypingIndicator),
   ];
+  // Each member's colour in the diwaniya chat (worked out from the member list, nothing stored).
+  const colorByUid = useMemo(() => memberColors(members), [members]);
   const approvedPeers = members.filter(
     (m) => m.approvalStatus === 'approved' && m.uid !== currentUid
   );
@@ -2359,6 +2362,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               const sender = memberByUid.get(msg.senderUid);
               const senderOffline = sender ? sender.presence !== 'online' : false;
               const senderAvatarKey = sender?.avatarKey || msg.senderAvatarKey || 'svg:1';
+              // The diwaniya chat: others' messages in their own colour (mine stay red).
+              const tone = !isOwn && mode === 'group' ? colorByUid.get(msg.senderUid) : undefined;
 
               const readCount = readersOf(msg).length;
               const readByAll = othersCount > 0 && readCount >= othersCount;
@@ -2636,6 +2641,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             size={30}
                             offline={senderOffline}
                             borderClass="border-[#D4AF37]/60"
+                            style={tone ? { borderColor: tone.line, borderWidth: 2 } : undefined}
                           />
                         </button>
                       ) : (
@@ -2679,7 +2685,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 background: OWN_BUBBLE_BG,
                                 boxShadow: '0 4px 14px rgba(0,0,0,0.35)',
                               }
-                            : undefined
+                            : tone
+                              ? { borderColor: tone.line, borderWidth: 1.5, background: tone.bubble }
+                              : undefined
                         }
                         className={`chat-no-callout relative max-w-[82%] rounded-[18px] ${
                           isOwn
@@ -2697,6 +2705,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             className={`text-[12px] font-extrabold leading-5 text-[#D4AF37] ${
                               isMedia ? 'px-2 pt-0.5' : ''
                             }`}
+                            style={tone ? { color: tone.line } : undefined}
                           >
                             {nameOf(msg.senderUid, msg.senderName)}
                             {msg.isGuest ? (
