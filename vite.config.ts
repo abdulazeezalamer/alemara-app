@@ -5,8 +5,14 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+// One id per build: the app compares it with /version.json to update itself (src/utils/appUpdate.ts).
+const BUILD_ID = (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 12) || String(Date.now());
+
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_BUILD__: JSON.stringify(BUILD_ID),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -117,6 +123,13 @@ export default defineConfig(() => {
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
+      {
+        name: 'app-version-file',
+        apply: 'build',
+        generateBundle() {
+          this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: BUILD_ID }) });
+        },
+      },
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',

@@ -70,6 +70,7 @@ import {
 } from './utils/push';
 import { useDiwaniyaPreload } from './utils/preloadAssets';
 import { MemberNamesProvider } from './utils/memberNames';
+import { useAppUpdate } from './utils/appUpdate';
 import {
   AvatarResolverProvider,
   buildMemberByCharacterId,
@@ -131,6 +132,8 @@ function DiwaniyaAppShell() {
   const [groupMessages, setGroupMessages] = useState<ChatMessage[]>([]);
 
   const [activeTab, setActiveTab] = useState<NavTab>('room');
+  // A newer version reloads the app by itself — not while a game is open.
+  useAppUpdate(activeTab === 'games');
   // Keyboard / visible-viewport state, shared with the chat screen.
   const viewport = useViewportState();
   // A conversation (not the list) is open: it takes the whole screen above the nav.
@@ -289,8 +292,15 @@ function DiwaniyaAppShell() {
   const isAdmin = isBootstrappedAdmin || isAdminDoc;
 
   // Auto-upgrade bootstrapped admin if their member doc was previously created as pending
+  // Runs once per session (it used to re-read the settings on every change of my profile).
+  const adminSetupDoneRef = useRef(false);
+  const meApproval = currentMember?.approvalStatus;
+  const meAvatar = currentMember?.avatarKey;
   useEffect(() => {
     if (!authReady || !profileLoaded || !user || !isBootstrappedAdmin) return;
+    const needsFix = Boolean(currentMember && (meApproval !== 'approved' || meAvatar === 'preset:sadr'));
+    if (adminSetupDoneRef.current && !needsFix) return;
+    adminSetupDoneRef.current = true;
     const ensureAdminSetup = async () => {
       try {
         if (!isAdminDoc) {
@@ -340,7 +350,8 @@ function DiwaniyaAppShell() {
       }
     };
     ensureAdminSetup();
-  }, [authReady, profileLoaded, user, isBootstrappedAdmin, isAdminDoc, currentMember]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, profileLoaded, user, isBootstrappedAdmin, isAdminDoc, meApproval, meAvatar]);
 
   const isApproved = Boolean(
     currentMember && (currentMember.approvalStatus === 'approved' || isAdmin)
@@ -572,7 +583,9 @@ function DiwaniyaAppShell() {
       updateDoc(doc(db, 'members', m.uid), {
         avatarKey: `char:${seat}`,
         updatedAt: serverTimestamp(),
-      }).catch(() => presetMigratedRef.current.delete(m.uid));
+      }).catch(() => {
+        // Refused or offline: don't retry on every change of the members list (it used to).
+      });
     });
   }, [members, seatByUid, currentMember, user, isAdmin]);
 

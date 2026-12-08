@@ -251,6 +251,9 @@ function poke() {
 const holds = new Set<string>();
 let hideTimer = 0;
 
+/** A call or the majlis is on (the app shouldn't reload itself now). */
+export const hubBusy = () => holds.size > 0;
+
 export function hubHold(reason: string, on: boolean) {
   if (on) holds.add(reason);
   else holds.delete(reason);
