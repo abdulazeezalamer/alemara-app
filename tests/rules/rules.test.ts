@@ -570,6 +570,22 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('se2d: rematch pointer on a match still on denied', assertFails(updateDoc(doc(A, 'se2dGames/s3'), { rematch: 's7', updatedAt: serverTimestamp() })));
   await t('se2d: invite to the inbox', assertSucceeds(setDoc(doc(A, 'gameInvites/bob'), { game: 'se2d', gameId: 's1', from: 'alice', fromName: 'A', at: serverTimestamp() })));
 
+  // Colorize between two members (the live race goes through the hub).
+  const cz = (extra: Record<string, unknown> = {}) => ({ players: ['alice', 'bob'], names: ['A', 'B'], status: 'invite', seed: 5, final: [-1, -1], winner: '', reason: '', startedAt: null, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), ...extra });
+  await t('colorize: challenge', assertSucceeds(setDoc(doc(A, 'colorizeGames/c1'), cz())));
+  await t('colorize: challenge in his name denied', assertFails(setDoc(doc(B, 'colorizeGames/c2'), cz())));
+  await t('colorize: challenger starts his own denied', assertFails(updateDoc(doc(A, 'colorizeGames/c1'), { status: 'playing', startedAt: serverTimestamp(), updatedAt: serverTimestamp() })));
+  await t('colorize: accept without a start time denied', assertFails(updateDoc(doc(B, 'colorizeGames/c1'), { status: 'playing', updatedAt: serverTimestamp() })));
+  await t('colorize: the challenged accepts', assertSucceeds(updateDoc(doc(B, 'colorizeGames/c1'), { status: 'playing', startedAt: serverTimestamp(), updatedAt: serverTimestamp() })));
+  await t('colorize: start time moved denied', assertFails(updateDoc(doc(A, 'colorizeGames/c1'), { startedAt: serverTimestamp(), updatedAt: serverTimestamp() })));
+  await t('colorize: rows at the bell', assertSucceeds(updateDoc(doc(A, 'colorizeGames/c1'), { final: [7, -1], updatedAt: serverTimestamp() })));
+  await t('colorize: rows at the bell put twice denied', assertFails(updateDoc(doc(A, 'colorizeGames/c1'), { final: [3, -1], updatedAt: serverTimestamp() })));
+  await t('colorize: outsider reads denied', assertFails(getDoc(doc(C, 'colorizeGames/c1'))));
+  await t('colorize: the end', assertSucceeds(updateDoc(doc(B, 'colorizeGames/c1'), { final: [7, 9], status: 'done', winner: 'p0', reason: 'time', updatedAt: serverTimestamp() })));
+  await t('colorize: after the end denied', assertFails(updateDoc(doc(B, 'colorizeGames/c1'), { winner: 'p1', updatedAt: serverTimestamp() })));
+  await t('colorize: rematch pointer', assertSucceeds(updateDoc(doc(A, 'colorizeGames/c1'), { rematch: 'c9', updatedAt: serverTimestamp() })));
+  await t('colorize: invite to the inbox', assertSucceeds(setDoc(doc(A, 'gameInvites/bob'), { game: 'colorize', gameId: 'c1', from: 'alice', fromName: 'A', at: serverTimestamp() })));
+
   // Challenge inbox: the challenger writes it, the challenged reads and clears it.
   const inv = (extra: Record<string, unknown> = {}) => ({ game: 'arcane', gameId: 'a1', from: 'alice', fromName: 'A', at: serverTimestamp(), ...extra });
   await t('invite: send', assertSucceeds(setDoc(doc(A, 'gameInvites/bob'), inv())));

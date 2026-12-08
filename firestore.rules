@@ -1205,7 +1205,7 @@ service cloud.firestore {
       allow create, update: if isValidId(uid) && isApprovedMember() && request.auth.uid != uid &&
         incoming().keys().hasOnly(['game', 'gameId', 'from', 'fromName', 'at']) &&
         incoming().keys().hasAll(['game', 'gameId', 'from', 'fromName', 'at']) &&
-        incoming().game in ['plot4', 'arcane', 'se2d'] &&
+        incoming().game in ['plot4', 'arcane', 'se2d', 'colorize'] &&
         incoming().gameId is string && isValidId(incoming().gameId) &&
         incoming().from == request.auth.uid &&
         isValidString(incoming().fromName, 0, 60) &&
@@ -1283,6 +1283,53 @@ service cloud.firestore {
           (request.auth.uid == existing().players[1] && incoming().status == 'playing')) &&
         // A match that's on only ends.
         (existing().status != 'playing' || incoming().status in ['playing', 'done']);
+      allow delete: if isValidId(gameId) && (isAdmin() || (isApprovedMember() && request.auth.uid in existing().players));
+    }
+
+    // Colorize between two members: colorizeGames/{id}. A race on each phone; only the match lives
+    // here (invite → playing with its start time → done, the rows left at the bell, the winner).
+    // The live rows-left and attacks go through the hub, not Firestore.
+    function isValidColorize(d) {
+      return d.keys().hasOnly(['players', 'names', 'status', 'seed', 'final', 'winner', 'reason', 'startedAt', 'createdAt', 'updatedAt', 'rematch']) &&
+        d.keys().hasAll(['players', 'names', 'status', 'seed', 'final', 'winner', 'reason', 'startedAt', 'createdAt', 'updatedAt']) &&
+        d.players is list && d.players.size() == 2 && d.players[0] != d.players[1] &&
+        isValidId(d.players[0]) && isValidId(d.players[1]) &&
+        d.names is list && d.names.size() == 2 &&
+        isValidString(d.names[0], 0, 60) && isValidString(d.names[1], 0, 60) &&
+        d.status in ['invite', 'playing', 'done', 'declined'] &&
+        d.seed is int &&
+        d.final is list && d.final.size() == 2 && d.final[0] is int && d.final[1] is int &&
+        d.final[0] >= -1 && d.final[0] <= 99 && d.final[1] >= -1 && d.final[1] <= 99 &&
+        d.winner in ['', 'p0', 'p1', 'draw'] &&
+        d.reason in ['', 'cleared', 'time', 'left'] &&
+        (d.status == 'done' || (d.winner == '' && d.reason == '')) &&
+        d.updatedAt == request.time;
+    }
+
+    match /colorizeGames/{gameId} {
+      allow update: if isValidId(gameId) && isApprovedMember() && isRematchMark();
+      allow get: if isValidId(gameId) && isApprovedMember() && request.auth.uid in existing().players;
+      allow list: if isApprovedMember() && request.query.limit <= 20 && request.auth.uid in resource.data.players;
+      allow create: if isValidId(gameId) && isApprovedMember() && isValidColorize(incoming()) &&
+        incoming().players[0] == request.auth.uid &&
+        incoming().status == 'invite' && incoming().winner == '' && incoming().final == [-1, -1] &&
+        incoming().startedAt == null && incoming().createdAt == request.time;
+      allow update: if isValidId(gameId) && isApprovedMember() && isValidColorize(incoming()) &&
+        request.auth.uid in existing().players &&
+        incoming().players == existing().players &&
+        incoming().names == existing().names &&
+        incoming().seed == existing().seed &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().get('rematch', '') == existing().get('rematch', '') &&
+        existing().status in ['invite', 'playing'] &&
+        // An invite: only the one challenged accepts (and that sets the start); either may call it off.
+        (existing().status != 'invite' || incoming().status in ['invite', 'declined'] ||
+          (request.auth.uid == existing().players[1] && incoming().status == 'playing' && incoming().startedAt == request.time)) &&
+        (incoming().startedAt == existing().startedAt || (existing().status == 'invite' && incoming().status == 'playing')) &&
+        // A match that's on only ends; the rows at the bell are put once each.
+        (existing().status != 'playing' || incoming().status in ['playing', 'done']) &&
+        (incoming().final[0] == existing().final[0] || existing().final[0] == -1) &&
+        (incoming().final[1] == existing().final[1] || existing().final[1] == -1);
       allow delete: if isValidId(gameId) && (isAdmin() || (isApprovedMember() && request.auth.uid in existing().players));
     }
 
