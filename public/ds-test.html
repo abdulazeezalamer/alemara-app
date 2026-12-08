@@ -67,6 +67,30 @@
         inset: 0;
         display: none;
       }
+      #log {
+        position: fixed;
+        left: 6px;
+        right: 6px;
+        bottom: calc(env(safe-area-inset-bottom) + 6px);
+        z-index: 9999;
+        max-height: 34vh;
+        overflow: auto;
+        padding: 6px 8px;
+        border-radius: 8px;
+        background: rgba(0, 0, 0, 0.78);
+        color: #e8dac6;
+        font: 500 10.5px/1.45 ui-monospace, Menlo, monospace;
+        direction: ltr;
+        text-align: left;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      #log .e {
+        color: #ff8a7a;
+      }
+      #log .w {
+        color: #f3d98b;
+      }
       #fps {
         position: fixed;
         top: calc(env(safe-area-inset-top) + 6px);
@@ -91,11 +115,13 @@
         <button class="opt on" data-core="melonds" type="button">محاكي ١ (melonDS)</button>
         <button class="opt" data-core="desmume2015" type="button">محاكي ٢ (DeSmuME)</button>
       </div>
-      <label class="btn">اختر لعبة<input id="file" type="file" accept=".nds,.zip,application/octet-stream" hidden /></label>
+      <label class="btn">اختر لعبة<input id="file" type="file" hidden /></label>
       <p>فوق بالزاوية يطلع رقم أخضر: عدد الإطارات بالثانية. ٥٥ إلى ٦٠ ممتاز، وتحت ٣٠ ثقيلة.</p>
+      <p>تقدر تختار لعبة سيجا أو Game Boy بعد، للمقارنة. وتحت يطلع صندوق فيه رسايل المحاكي: صوّره لو ما اشتغلت.</p>
     </div>
     <div id="game"></div>
     <div id="fps">— fps</div>
+    <div id="log"></div>
     <script>
       /* Test page only (not linked from the app): can an iPhone run Nintendo DS games?
          EmulatorJS (free, GPL-3) from its official CDN, same pinned version as play.html. */
@@ -103,6 +129,48 @@
         'use strict';
         var EJS_VERSION = '4.2.3';
         var core = 'melonds';
+
+        /* Everything the emulator says goes into the box at the bottom (to read from a screenshot). */
+        var logEl = document.getElementById('log');
+        var t0 = Date.now();
+        function log(kind, args) {
+          var text = Array.prototype.map
+            .call(args, function (a) {
+              if (a instanceof Error) return a.name + ': ' + a.message;
+              if (typeof a === 'object') {
+                try {
+                  return JSON.stringify(a).slice(0, 200);
+                } catch (e) {
+                  return String(a);
+                }
+              }
+              return String(a);
+            })
+            .join(' ')
+            .slice(0, 300);
+          var line = document.createElement('div');
+          line.className = kind;
+          line.textContent = ((Date.now() - t0) / 1000).toFixed(1) + 's ' + text;
+          logEl.appendChild(line);
+          while (logEl.childNodes.length > 40) logEl.removeChild(logEl.firstChild);
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+        ['log', 'info', 'warn', 'error'].forEach(function (k) {
+          var orig = console[k];
+          console[k] = function () {
+            log(k === 'error' ? 'e' : k === 'warn' ? 'w' : '', arguments);
+            if (orig) orig.apply(console, arguments);
+          };
+        });
+        window.addEventListener('error', function (e) {
+          log('e', ['ERROR', e.message, (e.filename || '').split('/').pop() + ':' + e.lineno]);
+        });
+        window.addEventListener('unhandledrejection', function (e) {
+          log('e', ['REJECT', e.reason]);
+        });
+        log('', ['UA', navigator.userAgent]);
+
+        var SYSTEMS = { nds: 'nds', gba: 'gba', gb: 'gb', gbc: 'gb', md: 'segaMD', gen: 'segaMD', smd: 'segaMD', bin: 'segaMD', sfc: 'snes', smc: 'snes', nes: 'nes' };
         document.querySelectorAll('#cores .opt').forEach(function (b) {
           b.addEventListener('click', function () {
             core = b.getAttribute('data-core');
@@ -144,8 +212,11 @@
           } catch (err) {}
           document.getElementById('pick').style.display = 'none';
           document.getElementById('game').style.display = 'block';
+          var ext = (f.name.split('.').pop() || '').toLowerCase();
+          var system = SYSTEMS[ext] || 'nds';
+          log('', ['file', f.name, Math.round(f.size / 1024) + ' KB', '→', system, system === 'nds' ? core : '']);
           window.EJS_player = '#game';
-          window.EJS_core = 'nds';
+          window.EJS_core = system;
           window.EJS_pathtodata = 'https://cdn.emulatorjs.org/' + EJS_VERSION + '/data/';
           window.EJS_gameUrl = f;
           window.EJS_gameName = 'ds_test';
@@ -153,9 +224,44 @@
           window.EJS_startOnLoaded = true;
           window.EJS_color = '#D4AF37';
           window.EJS_backgroundColor = '#000000';
-          window.EJS_defaultOptions = { retroarch_core: core };
-          window.EJS_onGameStart = watchFps;
+          if (system === 'nds') window.EJS_defaultOptions = { retroarch_core: core };
+          window.EJS_ready = function () {
+            log('', ['ready']);
+          };
+          window.EJS_onGameStart = function () {
+            log('', ['start']);
+            watchFps();
+            setTimeout(function () {
+              var c = document.querySelector('#game canvas');
+              var g = document.getElementById('game');
+              log('', ['canvas', c ? c.width + 'x' + c.height + ' shown ' + c.clientWidth + 'x' + c.clientHeight : 'none', 'box', g.clientWidth + 'x' + g.clientHeight]);
+            }, 1500);
+          };
+          // A tap wakes the sound and the game loop (an iPhone may hold both until a touch).
+          document.getElementById('game').addEventListener(
+            'touchend',
+            function () {
+              var e = window.EJS_emulator;
+              try {
+                var AL = e && e.Module && e.Module.AL;
+                var ctx = AL && AL.currentCtx && AL.currentCtx.audioCtx;
+                if (ctx && ctx.state !== 'running') {
+                  ctx.resume();
+                  log('', ['audio resumed']);
+                }
+              } catch (err) {}
+              try {
+                if (e && e.gameManager && !e.paused) e.gameManager.toggleMainLoop(1);
+              } catch (err) {
+                log('e', ['loop', err]);
+              }
+            },
+            { passive: true }
+          );
           var s = document.createElement('script');
+          s.onerror = function () {
+            log('e', ['loader.js did not load (network / blocked?)']);
+          };
           s.src = window.EJS_pathtodata + 'loader.js';
           document.body.appendChild(s);
         });
