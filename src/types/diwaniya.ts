@@ -335,6 +335,8 @@ export interface ChatMessage {
   videoDurationSec?: number;
   /** A clip's first frame (small JPEG data URL), shown before the video is downloaded. */
   videoThumb?: string;
+  /** «بوت عبدالعزيز»: which reaction picture goes with his message (public/bot/r-<face>.webp). */
+  botFace?: string;
   fileName?: string;
   /** Location messages: the point and (optional) area name. */
   lat?: number;

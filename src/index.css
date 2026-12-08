@@ -609,3 +609,12 @@ select {
     opacity: 1;
   }
 }
+
+/* «بوت عبدالعزيز» asleep in the diwaniya: Zzz drifting up. */
+@keyframes bot-zzz {
+  0% { opacity: 0; transform: translate(0, 4px); }
+  30% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-6px, -14px); }
+}
+.bot-zzz { animation: bot-zzz 2.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .bot-zzz { animation: none; } }

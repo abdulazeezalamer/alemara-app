@@ -786,6 +786,7 @@ function DiwaniyaAppShell() {
           isAdmin={isAdmin}
           isGuest={isActiveGuest}
           members={members}
+          onlineUids={hubOnlineUids}
           guestSessions={guestSessions}
           groupMessages={groupMessages}
           events={events}

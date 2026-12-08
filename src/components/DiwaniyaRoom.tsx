@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { BOT_MEMBER, BOT_SEATED_SRC, botAsleep } from '../bot/bot';
 import {
   Bell,
   CalendarHeart,
@@ -98,6 +99,8 @@ interface DiwaniyaRoomProps {
   onOpenAdminPanel: () => void;
   onSignOut: () => void;
   assetsReady?: boolean;
+  /** Who's on the live hub now (null = unknown): «بوت عبدالعزيز» sleeps at night when nobody else is. */
+  onlineUids?: string[] | null;
 }
 
 interface SelectedSeatInfo {
@@ -268,6 +271,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   isGuest,
   members,
   guestSessions,
+  onlineUids = null,
   groupMessages = [],
   events,
   collections = [],
@@ -1016,7 +1020,57 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             />
           </button>
         ) : (
-          isAdmin && (
+          <>
+          {!isGuest && (() => {
+            const asleep = botAsleep(onlineUids, currentUid, nowMs);
+            return (
+              <button
+                type="button"
+                onClick={() => onStartPrivateChat(BOT_MEMBER)}
+                aria-label={asleep ? 'بوت عبدالعزيز (نايم)' : 'بوت عبدالعزيز'}
+                style={{
+                  left: `${GUEST_SEAT_COORDS.leftPct}%`,
+                  width: `${GUEST_SEAT_COORDS.widthPct}%`,
+                  top: `${GUEST_SEAT_COORDS.feetYPct}%`,
+                  transform: 'translateY(-100%)',
+                }}
+                className="group absolute cursor-pointer focus:outline-none"
+              >
+                <div
+                  dir="rtl"
+                  className={`pointer-events-none absolute -top-5 sm:-top-6 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
+                    asleep
+                      ? 'border border-white/10 bg-[#120A06]/70 text-[#B9A590] opacity-75'
+                      : 'border border-[#D4AF37]/35 bg-[#140C07]/90 text-[#F7EFE4]'
+                  }`}
+                >
+                  <span>🤖</span>
+                  <span>{asleep ? 'البوت نايم' : 'بوت عبدالعزيز'}</span>
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[1%] w-[90%] h-[11%] rounded-full"
+                  style={{ background: 'radial-gradient(ellipse at center, rgba(10, 6, 3, 0.72) 0%, rgba(10, 6, 3, 0.32) 55%, transparent 80%)' }}
+                />
+                <img
+                  src={BOT_SEATED_SRC}
+                  alt=""
+                  draggable={false}
+                  className="relative block w-full select-none transition-[filter] duration-700 group-active:scale-[0.98]"
+                  style={{ filter: asleep ? 'brightness(0.55) saturate(0.6)' : undefined }}
+                />
+                {asleep && (
+                  <span
+                    aria-hidden="true"
+                    className="bot-zzz pointer-events-none absolute right-[12%] top-[6%] text-[11px] sm:text-[14px] font-black text-[#F3D98B]"
+                  >
+                    Z<span className="text-[0.8em]">z</span><span className="text-[0.6em]">z</span>
+                  </span>
+                )}
+              </button>
+            );
+          })()}
+          {isAdmin && (
             <button
               type="button"
               onClick={handleCreateGuestInvite}
@@ -1025,9 +1079,10 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                 left: `${GUEST_SEAT_COORDS.leftPct}%`,
                 width: `${GUEST_SEAT_COORDS.widthPct}%`,
                 top: `${GUEST_SEAT_COORDS.feetYPct}%`,
-                transform: 'translateY(-100%)',
+                // Under the bot's feet (he sits on the seat until a guest comes).
+                transform: isGuest ? 'translateY(-100%)' : 'translateY(2px)',
               }}
-              className="group absolute flex flex-col items-center justify-end pb-[8%] pt-[12%] cursor-pointer focus:outline-none"
+              className={`group absolute z-20 flex flex-col items-center cursor-pointer focus:outline-none ${isGuest ? 'justify-end pb-[8%] pt-[12%]' : ''}`}
             >
               <span
                 dir="rtl"
@@ -1037,7 +1092,8 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                 <span>اعزم ضيف</span>
               </span>
             </button>
-          )
+          )}
+          </>
         )}
 
         {/* COMIC-STYLE SPEECH BUBBLES OVERLAY (sorted oldest -> newest so newest sits on top) */}

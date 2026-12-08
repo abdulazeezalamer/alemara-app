@@ -64,7 +64,7 @@ export default defineConfig(() => {
           // Push notifications + notification taps (public/push-sw.js).
           importScripts: ['/push-sw.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}', 'filters/*.webp', 'plot4/*.webp', 'colorize/*.webp', 'arcane/*.webp', 'se2d/*.webp', 'hand/*.webp'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}', 'filters/*.webp', 'plot4/*.webp', 'colorize/*.webp', 'arcane/*.webp', 'bot/*.webp', 'se2d/*.webp', 'hand/*.webp'],
           // The sticker maker's background-removal engine loads only when someone makes a sticker.
           // play.html (الألعاب الفردية) pulls EmulatorJS and its cores from their CDN when a
           // game is opened; none of it (nor the page, nor any game) goes in the precache.

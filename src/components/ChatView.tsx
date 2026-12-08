@@ -1,4 +1,5 @@
 import { isSystemMessage, toGroupMessage } from '../utils/systemMessages';
+import { BOT_MEMBER, BOT_UID, askBot, botFaceSrc, groupMessageForBot, type BotTurn } from '../bot/bot';
 import { memberColors } from '../utils/memberColors';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -518,7 +519,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   currentName,
   currentAvatarKey,
   isGuest,
-  members,
+  members: rawMembers,
   initialPrivateTarget,
   forceGroupNonce = 0,
   onClearInitialTarget,
@@ -532,6 +533,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
 }) => {
   const calls = useCalls();
   const viewport = useViewport();
+  // «بوت عبدالعزيز» isn't in Firestore's members: he's added here (members only, not guests).
+  const members = useMemo(() => (isGuest ? rawMembers : [...rawMembers, BOT_MEMBER]), [rawMembers, isGuest]);
+  // While he's "thinking" about a reply in his private chat: a local «يكتب…» (nothing written).
+  const [botThinkingAt, setBotThinkingAt] = useState(0);
   // The sticker panel opens as tall as the keyboard was (remembered on this phone).
   const [stickerPreview, setStickerPreview] = useState<string | null>(null);
   const stickerPrefs = useStickerPrefs(currentUid, !isGuest);
@@ -1089,6 +1094,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
           tag: `dm-${currentUid}`,
         });
       }
+      if (payload.type === 'text' && !isGuest) {
+        if (mode === 'group') {
+          if (groupMessageForBot(payload.text)) void askBot('group', payload.text);
+        } else if (activePeer?.uid === BOT_UID) {
+          const history: BotTurn[] = privateMessages
+            .filter((m) => m.type === 'text' && m.text.trim())
+            .slice(-10)
+            .map((m) => ({ role: m.senderUid === BOT_UID ? 'bot' : 'user', text: m.text }));
+          setBotThinkingAt(Date.now());
+          void askBot('dm', payload.text, history).then((ok) => {
+            if (!ok) setBotThinkingAt(0);
+          });
+        }
+      }
       setReplyTo(null);
       // Like WhatsApp: the sticker panel stays open for the next one.
       if (payload.type !== 'sticker') setShowEmoji(false);
@@ -1437,7 +1456,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [activeThreadId, view]
   );
 
+  const botThreadId = [currentUid, BOT_UID].sort().join('_');
+  useEffect(() => {
+    if (!botThinkingAt) return;
+    const last = privateMessages[privateMessages.length - 1];
+    if (last?.senderUid === BOT_UID && (last.createdAt?.toMillis?.() ?? Date.now()) >= botThinkingAt - 5000) {
+      setBotThinkingAt(0);
+      return;
+    }
+    const t = window.setTimeout(() => setBotThinkingAt(0), Math.max(0, botThinkingAt + 30000 - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [botThinkingAt, privateMessages]);
+  const botTyping = botThinkingAt > 0 && activeThreadId === botThreadId;
   const activeTypers = [
+    ...(botTyping
+      ? [{ uid: BOT_UID, name: BOT_MEMBER.displayName, targetId: botThreadId, isTyping: true, updatedAt: null } as TypingIndicator]
+      : []),
     ...typingList.filter((t) => t.targetId === activeThreadId && !hubTyping.some((h) => h.uid === t.uid)),
     ...hubTyping
       .filter((t) => t.targetId === activeThreadId)
@@ -2478,6 +2512,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 const link = firstLink(msg.text);
                 content = (
                   <>
+                  {msg.botFace && /^[a-z]{2,16}$/.test(msg.botFace) && (
+                    <img
+                      src={botFaceSrc(msg.botFace)}
+                      alt=""
+                      draggable={false}
+                      className="mb-1 h-[88px] w-[88px] select-none object-contain"
+                      onError={(e) => ((e.currentTarget as HTMLImageElement).style.display = 'none')}
+                    />
+                  )}
                   <p className="whitespace-pre-wrap break-words text-[15px] leading-[1.45] text-[#F1E6D4]">
                     {people.length === 0
                       ? <LinkifiedText text={msg.text} own={isOwn} />

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { fetchMediaDataUrl } from '../utils/media';
 import { IllustratedSvgCharacter, getCharacterImageSrc } from './CharacterAvatar';
 import { useAvatarResolver } from '../utils/seating';
+import { BOT_PROFILE_SRC } from '../bot/bot';
 
 /** Round face crop of a member's picture (character art is cropped to the face). */
 export const FaceCircle: React.FC<{
@@ -36,7 +37,8 @@ export const FaceCircle: React.FC<{
   }, [avatarKey]);
 
   const charSrc = getCharacterImageSrc(avatarKey);
-  const src = avatarKey.startsWith('media:') ? customUrl : charSrc;
+  // «بوت عبدالعزيز»: his own round picture (not a seated cut-out).
+  const src = avatarKey.startsWith('bot:') ? BOT_PROFILE_SRC : avatarKey.startsWith('media:') ? customUrl : charSrc;
 
   return (
     <div

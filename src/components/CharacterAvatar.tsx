@@ -162,7 +162,7 @@ export const CharacterAvatar: React.FC<CharacterAvatarProps> = ({
   }, [avatarKey]);
 
   const charUrl = CHAR_IMAGE_BY_KEY[avatarKey];
-  const resolvedSrc = avatarKey.startsWith('media:') ? customUrl : charUrl;
+  const resolvedSrc = avatarKey.startsWith('bot:') ? '/bot/profile.webp' : avatarKey.startsWith('media:') ? customUrl : charUrl;
   const isCharacterCutout = Boolean(charUrl);
 
   const animClass =
