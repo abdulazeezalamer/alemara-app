@@ -84,6 +84,10 @@ export class Hub extends DurableObject {
   }
 
   async fetch(req: Request): Promise<Response> {
+    // Internal (only the Worker can reach this object): who's online now.
+    if (req.headers.get('X-Internal') === '1' && new URL(req.url).pathname === '/online') {
+      return new Response(JSON.stringify({ online: this.online() }), { headers: { 'Content-Type': 'application/json' } });
+    }
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
     const uid = req.headers.get('X-Hub-Uid') || '';
     let name = '';

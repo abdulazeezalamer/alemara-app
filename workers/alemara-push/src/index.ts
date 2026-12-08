@@ -3,6 +3,7 @@
  *
  *   POST /push   send a push (FCM HTTP v1) to members, honouring each one's notifyPref / mutes
  *   POST /turn   short-lived Cloudflare TURN credentials for WebRTC calls  → { iceServers }
+ *   POST /bot    «بوت عبدالعزيز»: a member wrote to him (or greeted / called him in the group); he answers in Firestore
  *   GET  /hub    WebSocket to the live hub (calls, voice majlis, who's online), ?t=<Firebase ID token>
  *   cron         every minute: the adhan (push + a line in the group), see runAdhan;
  *                every hour: event reminders (a day before + two hours before) and jamia deadlines
@@ -30,6 +31,8 @@ export interface Env {
   MEDIA?: R2Bucket;
   /** The live hub (Durable Object): calls, the voice majlis and who's online (see hub.ts). */
   HUB?: DurableObjectNamespace;
+  /** Secret: Google Gemini API key (free tier) for «بوت عبدالعزيز» (see bot.ts). */
+  GEMINI_API_KEY?: string;
 }
 
 export { Hub } from './hub';
@@ -45,6 +48,22 @@ interface PushPayload {
   tag?: string;
 }
 
+import {
+  BOT_AVATAR,
+  BOT_DAILY_LIMIT,
+  BOT_NAME,
+  BOT_UID,
+  LINES as BOT_LINES,
+  askGemini,
+  baghdadDay,
+  callsBot,
+  isGreeting,
+  isNight,
+  systemPrompt,
+  takeFace,
+  type BotFace,
+  type Turn,
+} from './bot';
 import {
   ADHAN_KEYS,
   AdhanKey,
@@ -90,6 +109,7 @@ export default {
       if (url.pathname === '/preview') return await handlePreview(req, claims, cors, ctx);
       if (url.pathname === '/push') return await handlePush(req, env, ctx, claims, cors);
       if (url.pathname === '/turn') return await handleTurn(env, claims, cors);
+      if (url.pathname === '/bot') return await handleBot(req, env, claims, cors);
       return json({ error: 'not found' }, 404, cors);
     } catch (err) {
       console.error('request failed', err);
@@ -101,6 +121,7 @@ export default {
     const at = event.scheduledTime || Date.now();
     ctx.waitUntil(runAdhan(env, at).catch((e) => console.error('adhan failed', e)));
     // The cron runs every minute for the adhan; the reminders run once an hour (fewer Firestore reads).
+    ctx.waitUntil(botIntroOnce(env).catch((e) => console.error('bot intro failed', e)));
     if (new Date(at).getUTCMinutes() === 0) {
       ctx.waitUntil(runReminders(env).catch((e) => console.error('reminders failed', e)));
       ctx.waitUntil(sweepTempMedia(env).catch((e) => console.error('media sweep failed', e)));
@@ -147,6 +168,142 @@ async function handleHub(req: Request, env: Env, url: URL, origin: string, cors:
   headers.set('X-Hub-Name', encodeURIComponent(caller.name.slice(0, 60)));
   const stub = env.HUB.get(env.HUB.idFromName('family'));
   return stub.fetch(new Request(`${url.origin}/hub`, { method: 'GET', headers }));
+}
+
+/* ============================== /bot ============================== */
+
+async function kvGet(env: Env, key: string): Promise<string | null> {
+  const hit = mem.get(key);
+  if (hit) return String(hit.value);
+  return env.ALEMARA_KV ? env.ALEMARA_KV.get(key).catch(() => null) : null;
+}
+async function kvPut(env: Env, key: string, value: string, ttlS: number) {
+  mem.set(key, { at: Date.now(), value });
+  await env.ALEMARA_KV?.put(key, value, { expirationTtl: Math.max(60, ttlS) }).catch(() => {});
+}
+
+/** Anyone in the app besides this member (and the bot)? From the live hub. */
+async function othersOnline(env: Env, uid: string): Promise<boolean> {
+  if (!env.HUB) return true;
+  try {
+    const res = await env.HUB.get(env.HUB.idFromName('family')).fetch('https://hub/online', { headers: { 'X-Internal': '1' } });
+    const j = (await res.json()) as { online?: string[] };
+    return (j.online || []).some((u) => u !== uid && u !== BOT_UID);
+  } catch {
+    return true;
+  }
+}
+
+const botId = () => `bot${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+
+/** His message: in the group, or in his private chat with `uid` (thread row updated too). */
+async function writeBotMessage(env: Env, where: 'group' | 'dm', uid: string, text: string, face: BotFace | null, id = botId()) {
+  const base: Record<string, FsValue> = {
+    senderUid: toValue(BOT_UID),
+    senderName: toValue(BOT_NAME),
+    type: toValue('text'),
+    text: toValue(text.slice(0, 2000)),
+    mediaId: toValue(''),
+    voiceDurationSec: toValue(0),
+    waveform: toValue([]),
+    replyToId: toValue(''),
+    replyToName: toValue(''),
+    replyToPreview: toValue(''),
+    readBy: toValue([BOT_UID]),
+  };
+  if (face) base.botFace = toValue(face);
+  const stamp = [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }];
+  if (where === 'group') {
+    base.senderAvatarKey = toValue(BOT_AVATAR);
+    base.isGuest = toValue(false);
+    await commitWrites(env, [{ update: { name: docName(env, `groupMessages/${id}`), fields: base }, currentDocument: { exists: false }, updateTransforms: stamp }]);
+    return;
+  }
+  const participants = [uid, BOT_UID].sort();
+  const threadId = participants.join('_');
+  await commitWrites(env, [
+    {
+      update: {
+        name: docName(env, `privateThreads/${threadId}`),
+        fields: {
+          participants: toValue(participants),
+          lastMessageText: toValue(text.replace(/\s+/g, ' ').slice(0, 150)),
+          lastSenderUid: toValue(BOT_UID),
+        },
+      },
+      updateTransforms: [
+        { fieldPath: 'lastMessageAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    },
+    {
+      update: { name: docName(env, `privateThreads/${threadId}/messages/${id}`), fields: base },
+      currentDocument: { exists: false },
+      updateTransforms: stamp,
+    },
+  ]);
+}
+
+/** His hello in the group, once ever (KV mark; the fixed id makes a second write fail harmlessly). */
+async function botIntroOnce(env: Env) {
+  if (!env.GEMINI_API_KEY || (await kvGet(env, 'bot:intro'))) return;
+  await writeBotMessage(env, 'group', '', BOT_LINES.intro, 'wave', 'bot_intro').catch((e) => {
+    if (!/ALREADY_EXISTS|FAILED_PRECONDITION|\b409\b/.test(String((e as Error)?.message || e))) throw e;
+  });
+  await kvPut(env, 'bot:intro', '1', 3650 * DAY_S);
+}
+
+async function handleBot(req: Request, env: Env, claims: Claims, cors: Record<string, string>) {
+  const caller = await loadCaller(env, claims);
+  if (!caller.approved) return json({ error: 'not a member' }, 403, cors);
+  const body = (await req.json().catch(() => null)) as { where?: unknown; text?: unknown; history?: unknown } | null;
+  const where: 'group' | 'dm' = body?.where === 'group' ? 'group' : 'dm';
+  const text = clip(body?.text, 1500);
+  if (!text) return json({ error: 'text' }, 400, cors);
+  const firstName = caller.name.trim().split(/\s+/)[0] || '';
+  const day = baghdadDay();
+
+  if (where === 'group') {
+    // A greeting gets «وعليكم السلام» once a day per member (no AI); otherwise he answers only when called.
+    if (isGreeting(text) && !callsBot(text)) {
+      const k = `bot:salam:${caller.uid}:${day}`;
+      if (await kvGet(env, k)) return json({ ok: true, skipped: 'salam' }, 200, cors);
+      await kvPut(env, k, '1', 2 * DAY_S);
+      await writeBotMessage(env, 'group', caller.uid, BOT_LINES.salam(firstName, text), 'salam');
+      return json({ ok: true, did: 'salam' }, 200, cors);
+    }
+    if (!callsBot(text)) return json({ ok: true, skipped: 'not for him' }, 200, cors);
+  }
+
+  const countKey = `bot:n:${caller.uid}:${day}`;
+  const used = Number((await kvGet(env, countKey)) || 0);
+  if (used >= BOT_DAILY_LIMIT) {
+    await writeBotMessage(env, where, caller.uid, BOT_LINES.limit, 'tired');
+    return json({ ok: true, did: 'limit' }, 200, cors);
+  }
+
+  const history: Turn[] = Array.isArray(body?.history)
+    ? (body!.history as unknown[])
+        .slice(-10)
+        .map((h) => h as { role?: unknown; text?: unknown })
+        .filter((h) => typeof h.text === 'string' && h.text.trim())
+        .map((h) => ({ role: h.role === 'bot' ? ('bot' as const) : ('user' as const), text: String(h.text).slice(0, 1500) }))
+    : [];
+  const turns: Turn[] = [...history, { role: 'user', text }];
+  const asleep = isNight() && !(await othersOnline(env, caller.uid));
+  const names = [...(await listApprovedMembers(env).catch(() => new Map<string, Fields>())).values()]
+    .map((m) => String(m.displayName || '').trim())
+    .filter(Boolean)
+    .slice(0, 30);
+  const answer = await askGemini(env.GEMINI_API_KEY, systemPrompt(names, caller.name, where), turns);
+  if (!answer) {
+    await writeBotMessage(env, where, caller.uid, BOT_LINES.tired, 'tired');
+    return json({ ok: true, did: 'tired' }, 200, cors);
+  }
+  const { text: reply, face } = takeFace(answer);
+  await writeBotMessage(env, where, caller.uid, (asleep ? BOT_LINES.wake : '') + (reply || '🙂'), asleep ? 'sleep' : face);
+  await kvPut(env, countKey, String(used + 1), 2 * DAY_S);
+  return json({ ok: true, did: 'answer' }, 200, cors);
 }
 
 /* ============================== Caller ============================== */
