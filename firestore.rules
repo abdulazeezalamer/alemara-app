@@ -208,7 +208,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'senderUid', 'senderName', 'senderAvatarKey', 'isGuest',
-        'type', 'text', 'mediaId', 'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'videoThumb', 'fileName', 'waveform',
+        'type', 'text', 'mediaId', 'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'videoThumb', 'botFace', 'fileName', 'waveform',
         'lat', 'lng', 'placeName', 'mentions', 'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'reactions', 'readAt',
         'editedAt', 'deleted', 'forwarded', 'createdAt'
       ]) &&
@@ -224,6 +224,7 @@ service cloud.firestore {
       (!('videoDurationSec' in data) || (data.videoDurationSec is number && data.videoDurationSec >= 0 && data.videoDurationSec <= 600)) &&
       (!('fileName' in data) || isValidString(data.fileName, 0, 120)) &&
       (!('videoThumb' in data) || isValidVideoThumb(data.videoThumb)) &&
+      (!('botFace' in data) || isValidString(data.botFace, 0, 32)) &&
       isValidMessageLocation(data) &&
       isValidWaveform(data.waveform) &&
       isValidString(data.replyToId, 0, 128) &&
@@ -261,7 +262,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'senderUid', 'senderName', 'type', 'text', 'mediaId',
-        'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'videoThumb', 'fileName', 'waveform', 'lat', 'lng', 'placeName',
+        'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'videoThumb', 'botFace', 'fileName', 'waveform', 'lat', 'lng', 'placeName',
         'mentions', 'replyToId', 'replyToName',
         'replyToPreview', 'readBy', 'reactions', 'readAt', 'editedAt', 'deleted', 'forwarded', 'createdAt'
       ]) &&
@@ -275,6 +276,7 @@ service cloud.firestore {
       (!('videoDurationSec' in data) || (data.videoDurationSec is number && data.videoDurationSec >= 0 && data.videoDurationSec <= 600)) &&
       (!('fileName' in data) || isValidString(data.fileName, 0, 120)) &&
       (!('videoThumb' in data) || isValidVideoThumb(data.videoThumb)) &&
+      (!('botFace' in data) || isValidString(data.botFace, 0, 32)) &&
       isValidMessageLocation(data) &&
       isValidWaveform(data.waveform) &&
       isValidString(data.replyToId, 0, 128) &&
