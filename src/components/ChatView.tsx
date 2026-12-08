@@ -1,4 +1,5 @@
 import { isSystemMessage, toGroupMessage } from '../utils/systemMessages';
+import { BotSpeakButton, stopSpeaking } from '../bot/speak';
 import { BOT_MEMBER, BOT_UID, askBot, botFaceSrc, groupMessageForBot, type BotTurn } from '../bot/bot';
 import { memberColors } from '../utils/memberColors';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -633,7 +634,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [view, isGuest, mode, activePeer, currentUid]);
 
   // Leaving a conversation stops its voice note.
-  useEffect(() => () => stopVoice(), [activeThreadId]);
+  useEffect(() => () => {
+    stopVoice();
+    stopSpeaking();
+  }, [activeThreadId]);
 
   // Full-screen conversation: tell App (it drops its padding) and lock page scroll.
   const threadOpen = !(view === 'list' && !isGuest);
@@ -2549,6 +2553,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         })}
                   </p>
                   {link && <LinkPreviewCard href={link} own={isOwn} />}
+                  {msg.senderUid === BOT_UID && <BotSpeakButton id={msg.id} text={msg.text} />}
                   </>
                 );
               } else if (msg.type === 'location') {
