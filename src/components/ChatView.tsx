@@ -125,6 +125,7 @@ import { StickerPanel } from '../stickers/StickerPanel';
 import { StickerPreview } from '../stickers/StickerPreview';
 import { pushRecentSticker, toggleFavoriteSticker, useStickerPrefs, type Sticker as StickerDoc } from '../stickers/stickerStore';
 import { hubReportRead, hubSend, onHub, useHubReads } from '../realtime/hub';
+import { captureVideoFrame, keepLocalVideoThumb, localVideoThumb } from '../utils/videoThumb';
 
 interface ChatViewProps {
   currentUid: string;
@@ -329,9 +330,10 @@ const ChatImageBubble: React.FC<{ mediaId: string; onOpen: (src: string) => void
 const CLIP_MAX_BYTES = 25 * 1024 * 1024;
 const isVideoName = (name: string) => /\.(mp4|mov|m4v|3gp|webm|mkv)$/i.test(name.trim());
 
-const ChatVideoBubble: React.FC<{ durationSec: number; onOpen: () => void }> = ({
+const ChatVideoBubble: React.FC<{ durationSec: number; onOpen: () => void; thumb?: string | null }> = ({
   durationSec,
   onOpen,
+  thumb,
 }) => (
   <button
     type="button"
@@ -339,7 +341,11 @@ const ChatVideoBubble: React.FC<{ durationSec: number; onOpen: () => void }> = (
     aria-label="شغّل المقطع"
     className="relative flex h-[150px] w-[220px] max-w-full items-center justify-center overflow-hidden rounded-[13px] bg-[radial-gradient(circle_at_50%_40%,#3A2616_0%,#0E0805_100%)]"
   >
-    <FilmStrip weight="duotone" color={GOLD} className="absolute h-20 w-20 opacity-10" />
+    {thumb ? (
+      <img src={thumb} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
+    ) : (
+      <FilmStrip weight="duotone" color={GOLD} className="absolute h-20 w-20 opacity-10" />
+    )}
     <span className="relative flex h-12 w-12 items-center justify-center rounded-full bg-black/50 ring-1 ring-white/25 backdrop-blur-sm">
       <Play weight="fill" className="h-5 w-5 translate-x-[1px] text-white" />
     </span>
@@ -954,6 +960,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     voiceDurationSec: number;
     voiceMimeType?: string;
     videoDurationSec?: number;
+    videoThumb?: string | null;
     fileName?: string;
     waveform: number[];
     location?: PickedLocation;
@@ -986,6 +993,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if (typeof payload.videoDurationSec === 'number') {
       extraFields.videoDurationSec = payload.videoDurationSec;
+    }
+    if (payload.videoThumb && payload.videoThumb.length <= 22000) {
+      extraFields.videoThumb = payload.videoThumb;
     }
     if (payload.fileName) {
       extraFields.fileName = payload.fileName.slice(0, 120);
@@ -1217,18 +1227,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
         window.setTimeout(() => done(5), 6000);
         videoEl.src = url;
       });
-      const mediaId = await uploadChunkedBlobAsset({
-        ownerUid: currentUid,
-        kind: 'chat_video',
-        mimeType: file.type || 'video/mp4',
-        blob: file,
-      });
+      const [mediaId, videoThumb] = await Promise.all([
+        uploadChunkedBlobAsset({
+          ownerUid: currentUid,
+          kind: 'chat_video',
+          mimeType: file.type || 'video/mp4',
+          blob: file,
+        }),
+        captureVideoFrame(file).catch(() => null),
+      ]);
       await sendMessagePayload({
         type: 'video',
         text: '',
         mediaId,
         voiceDurationSec: 0,
         videoDurationSec: durationSec,
+        videoThumb,
         waveform: [],
       });
     } catch (err) {
@@ -1936,6 +1950,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
     if (msg.voiceMimeType) base.voiceMimeType = msg.voiceMimeType;
     if (typeof msg.videoDurationSec === 'number') base.videoDurationSec = msg.videoDurationSec;
+    if (msg.videoThumb) base.videoThumb = msg.videoThumb;
     if (msg.fileName) base.fileName = msg.fileName;
     if (isValidLatLng(msg.lat, msg.lng)) {
       base.lat = msg.lat;
@@ -2041,6 +2056,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   /* ---------- Full-screen media viewer ---------- */
 
   const [viewer, setViewer] = useState<(MediaViewerItem & { mediaId: string }) | null>(null);
+  /** Re-renders the list when a frame for an older clip was made on this phone. */
+  const [, setThumbTick] = useState(0);
   const openViewer = (msg: ChatMessage, kind: 'image' | 'video', src: string | null = null) => {
     const date = tsToDate(msg.createdAt);
     setViewer({
@@ -2053,6 +2070,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
     if (!src) {
       (kind === 'video' ? fetchChunkedBlobUrl(msg.mediaId) : fetchMediaDataUrl(msg.mediaId))
+        .then((url) => {
+          // An older clip with no frame: make one from what's now on this phone (kept here only).
+          if (kind === 'video' && url && !msg.videoThumb && !localVideoThumb(msg.mediaId)) {
+            void captureVideoFrame(url).then((t) => {
+              if (t) {
+                keepLocalVideoThumb(msg.mediaId, t);
+                setThumbTick((n) => n + 1);
+              }
+            });
+          }
+          return url;
+        })
         .then((url) =>
           setViewer((cur) => (cur && cur.mediaId === msg.mediaId ? { ...cur, src: url } : cur))
         )
@@ -2490,7 +2519,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 );
               } else if (msg.type === 'file' && msg.mediaId && isVideoName(msg.fileName || msg.text || '')) {
                 // A clip that went as a file (older versions did that for anything over ~300 KB): play it.
-                content = <ChatVideoBubble durationSec={0} onOpen={() => openViewer(msg, 'video')} />;
+                content = (
+                  <ChatVideoBubble durationSec={0} thumb={localVideoThumb(msg.mediaId)} onOpen={() => openViewer(msg, 'video')} />
+                );
               } else if (msg.type === 'file') {
                 content = (
                   <div
@@ -2521,6 +2552,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 content = msg.mediaId ? (
                   <ChatVideoBubble
                     durationSec={msg.videoDurationSec || 0}
+                    thumb={msg.videoThumb || localVideoThumb(msg.mediaId)}
                     onOpen={() => openViewer(msg, 'video')}
                   />
                 ) : (

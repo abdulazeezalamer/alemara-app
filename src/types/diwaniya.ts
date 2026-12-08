@@ -333,6 +333,8 @@ export interface ChatMessage {
   voiceDurationSec: number;
   voiceMimeType?: string;
   videoDurationSec?: number;
+  /** A clip's first frame (small JPEG data URL), shown before the video is downloaded. */
+  videoThumb?: string;
   fileName?: string;
   /** Location messages: the point and (optional) area name. */
   lat?: number;
