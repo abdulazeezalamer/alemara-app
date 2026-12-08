@@ -68,46 +68,69 @@ export function takeFace(text: string): { text: string; face: BotFace | null } {
   return { text: text.slice(0, m.index).trim(), face: BOT_FACES.includes(face) ? face : null };
 }
 
-const GEMINI_MODELS = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
+const GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
 
-/** One AI answer, or null if every model said no (no key, quota, error). */
-export async function askGemini(key: string | undefined, system: string, turns: Turn[]): Promise<string | null> {
-  if (!key) return null;
+const SAFETY = [
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+];
+
+export interface GeminiResult {
+  text: string | null;
+  /** Why it failed (short, for the admin only), e.g. "gemini-2.5-flash-lite 403: User location is not supported". */
+  why: string;
+}
+
+/**
+ * Asks Gemini (free tier). Thinking is off (it ate the whole token allowance and left an empty reply);
+ * if a model refuses that setting it's asked again without it. Tries the next model on any failure.
+ */
+export async function askGemini(key: string | undefined, system: string, turns: Turn[]): Promise<GeminiResult> {
+  if (!key) return { text: null, why: 'ما فيه مفتاح GEMINI_API_KEY' };
   const contents = turns
     .filter((t) => t.text.trim())
     .slice(-12)
     .map((t) => ({ role: t.role === 'bot' ? 'model' : 'user', parts: [{ text: t.text.slice(0, 1500) }] }));
-  if (contents.length === 0 || contents[contents.length - 1].role !== 'user') return null;
+  if (contents.length === 0 || contents[contents.length - 1].role !== 'user') return { text: null, why: 'ما فيه رسالة' };
+  const whys: string[] = [];
   for (const model of GEMINI_MODELS) {
-    try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: system }] },
-          contents,
-          generationConfig: { temperature: 0.8, maxOutputTokens: 400 },
-          safetySettings: [
-            { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
-            { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
-            { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
-            { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
-          ],
-        }),
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!res.ok) {
-        console.warn('gemini', model, res.status, (await res.text()).slice(0, 200));
-        continue;
+    for (const noThinking of [true, false]) {
+      try {
+        const generationConfig: Record<string, unknown> = { temperature: 0.8, maxOutputTokens: 1024 };
+        if (noThinking) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key.trim() },
+          body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents, generationConfig, safetySettings: SAFETY }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!res.ok) {
+          const body = (await res.text()).replace(/\s+/g, ' ');
+          const msg = body.match(/"message":\s*"([^"]{0,140})/)?.[1] || body.slice(0, 140);
+          console.warn('gemini', model, res.status, msg);
+          // A complaint about the thinking setting: same model again without it.
+          if (noThinking && res.status === 400 && /think/i.test(msg)) continue;
+          whys.push(`${model} ${res.status}: ${msg}`);
+          break;
+        }
+        const j = (await res.json()) as {
+          candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[];
+          promptFeedback?: { blockReason?: string };
+        };
+        const c = j.candidates?.[0];
+        const text = (c?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
+        if (text) return { text, why: '' };
+        whys.push(`${model}: رد فاضي (${c?.finishReason || j.promptFeedback?.blockReason || 'بدون سبب'})`);
+        break;
+      } catch (e) {
+        whys.push(`${model}: ${String((e as Error)?.message || e).slice(0, 100)}`);
+        break;
       }
-      const j = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-      const text = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
-      if (text) return text;
-    } catch (e) {
-      console.warn('gemini', model, String((e as Error)?.message || e));
     }
   }
-  return null;
+  return { text: null, why: whys.slice(0, 2).join(' | ') };
 }
 
 /* ---- his fixed lines (no AI needed) ---- */

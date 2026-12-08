@@ -295,9 +295,11 @@ async function handleBot(req: Request, env: Env, claims: Claims, cors: Record<st
     .map((m) => String(m.displayName || '').trim())
     .filter(Boolean)
     .slice(0, 30);
-  const answer = await askGemini(env.GEMINI_API_KEY, systemPrompt(names, caller.name, where), turns);
+  const { text: answer, why } = await askGemini(env.GEMINI_API_KEY, systemPrompt(names, caller.name, where), turns);
   if (!answer) {
-    await writeBotMessage(env, where, caller.uid, BOT_LINES.tired, 'tired');
+    // The admin sees why (in his private chat only); the others just see him tired.
+    const note = caller.admin && where === 'dm' && why ? `\n\n(للمشرف: ${why})` : '';
+    await writeBotMessage(env, where, caller.uid, BOT_LINES.tired + note, 'tired');
     return json({ ok: true, did: 'tired' }, 200, cors);
   }
   const { text: reply, face } = takeFace(answer);
