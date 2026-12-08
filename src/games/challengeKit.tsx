@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, ArrowRight, Check, X } from '@phosphor-icons/react';
 import type { Timestamp } from 'firebase/firestore';
 import { INVITE_SECONDS } from './invites';
@@ -168,5 +168,121 @@ export function InviteCard(props: {
         )}
       </div>
     </div>
+  );
+}
+
+/* ---------------- «إعادة التحدي» without leaving the end screen ---------------- */
+
+interface RematchMatch extends MatchLike {
+  rematch: string;
+}
+
+export interface RematchApi<G extends RematchMatch> {
+  watch: (id: string, cb: (g: G | null) => void) => () => void;
+  /** A new challenge from me to him (sends the banner and the push too). */
+  create: () => Promise<string>;
+  /** Points the finished match at the new one. */
+  mark: (oldId: string, newId: string) => Promise<void>;
+  answer: (g: G, accept: boolean) => Promise<void>;
+  cancel: (g: G) => Promise<void>;
+}
+
+/**
+ * The end screen's rematch row. Asking writes one line on the finished match, which both phones
+ * already watch, so he sees «يبي إعادة» right on his end screen (plus the usual banner and push if
+ * he's left). Once he accepts, both move to the new match with `onStart` — nobody leaves the game.
+ */
+export function RematchBar<G extends RematchMatch>(props: { old: G; uid: string; theirName: string; api: RematchApi<G>; onStart: (id: string) => void }) {
+  const { old, uid, api } = props;
+  const [mine, setMine] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [next, setNext] = useState<G | null>(null);
+  // His ask (on the old match) wins over mine if we both pressed at once.
+  const id = old.rematch && old.rematch !== mine ? old.rematch : mine || old.rematch;
+
+  useEffect(() => {
+    setNext(null);
+    if (!id) return;
+    return api.watch(id, setNext);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Both asked at once: mine is called off, his stands.
+  useEffect(() => {
+    if (mine && old.rematch && old.rematch !== mine) {
+      const stale = mine;
+      setMine('');
+      const off = api.watch(stale, (g) => {
+        off();
+        if (g && g.status === 'invite') void api.cancel(g).catch(() => {});
+      });
+    }
+  }, [old.rematch]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const started = useRef('');
+  useEffect(() => {
+    if (next && next.status === 'playing' && started.current !== next.id) {
+      started.current = next.id;
+      props.onStart(next.id);
+    }
+  }, [next?.status, next?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const waiting = next && next.status === 'invite' && inviteLeftMs(next) > 0;
+  useSecondTick(Boolean(waiting));
+  const secs = next ? Math.max(0, Math.ceil(inviteLeftMs(next) / 1000)) : 0;
+
+  const ask = async () => {
+    setBusy(true);
+    try {
+      const nid = await api.create();
+      setMine(nid);
+      await api.mark(old.id, nid);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const btn = 'flex items-center gap-1 rounded-xl px-3 py-2 text-[13px] font-extrabold disabled:opacity-60';
+  const gold = `${btn} bg-[#D4AF37] text-[#1A110B]`;
+  const plain = `${btn} border border-white/20 font-bold text-white/85`;
+  const row = (text: React.ReactNode, buttons: React.ReactNode) => (
+    <div className="flex w-full items-center justify-between gap-2 border-t border-white/10 pt-2">
+      <span className="text-[13px] font-bold text-[#E8DAC6]">{text}</span>
+      <div className="flex shrink-0 gap-2">{buttons}</div>
+    </div>
+  );
+
+  // His ask, on my end screen.
+  if (waiting && next!.players[1] === uid) {
+    return row(
+      <>
+        {props.theirName} يبي إعادة! <span className="text-[#B9A68A]">· {secs}ث</span>
+      </>,
+      <>
+        <button type="button" disabled={busy} className={gold} onClick={() => void api.answer(next!, true)}>
+          أقبل
+        </button>
+        <button type="button" disabled={busy} className={plain} onClick={() => void api.answer(next!, false)}>
+          لا
+        </button>
+      </>
+    );
+  }
+  // My ask, waiting.
+  if (waiting && next!.players[0] === uid) {
+    return row(
+      <>
+        طلبت إعادة من {props.theirName}… <span className="text-[#B9A68A]">{secs}ث</span>
+      </>,
+      <button type="button" disabled={busy} className={plain} onClick={() => void api.cancel(next!)}>
+        إلغاء
+      </button>
+    );
+  }
+  const refused = next && next.players[0] === uid && (next.status === 'declined' || next.status === 'invite');
+  return row(
+    refused ? 'ما قبل هالمرة' : '',
+    <button type="button" disabled={busy} className={gold} onClick={() => void ask()}>
+      <ArrowClockwise weight="bold" className="h-4 w-4" /> {busy ? '…' : refused ? 'اطلب مرة ثانية' : 'إعادة التحدي'}
+    </button>
   );
 }

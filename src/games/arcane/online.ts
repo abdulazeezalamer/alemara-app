@@ -12,6 +12,8 @@ export const ARCANE_PAIRS = 15;
 
 export interface ArcaneGame {
   id: string;
+  /** A rematch asked for after this match ended: the new match's id (see challengeKit). */
+  rematch: string;
   players: [string, string];
   names: [string, string];
   status: 'invite' | 'playing' | 'done' | 'declined';
@@ -30,6 +32,7 @@ const pair = (v: unknown, d: number): [number, number] =>
 function toGame(id: string, d: Record<string, unknown>): ArcaneGame {
   return {
     id,
+    rematch: typeof d.rematch === 'string' ? d.rematch : '',
     players: (d.players as [string, string]) || ['', ''],
     names: (d.names as [string, string]) || ['', ''],
     status: (d.status as ArcaneGame['status']) || 'invite',
@@ -186,4 +189,10 @@ export function watchMyGames(uid: string, cb: (list: ArcaneGame[]) => void) {
     (s) => cb(s.docs.map((d) => toGame(d.id, d.data())).sort((a, b) => (b.updatedAt?.toMillis() ?? 0) - (a.updatedAt?.toMillis() ?? 0))),
     () => cb([])
   );
+}
+
+/** «إعادة التحدي» from the end screen: the finished match points at the new one (one write), so
+ * the other phone, already watching it, sees the ask right there. */
+export async function markRematch(oldId: string, newId: string) {
+  await updateDoc(doc(db, 'arcaneGames', oldId), { rematch: newId, updatedAt: serverTimestamp() });
 }

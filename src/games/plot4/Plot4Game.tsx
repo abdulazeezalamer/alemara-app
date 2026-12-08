@@ -38,10 +38,11 @@ import {
   watchMyGames,
   watchPair,
   type Plot4Game as OnlineGame,
+  markRematch,
 } from './online';
 import { buzz, settings, sfx, unlockAudio } from './sfx';
 import { INVITE_SECONDS } from '../invites';
-import { InviteCard, inviteLabel, useLiveMatches } from '../challengeKit';
+import { InviteCard, RematchBar, inviteLabel, useLiveMatches } from '../challengeKit';
 
 const toAr = (n: number) => n.toLocaleString('ar-EG');
 const sideOfMove = (move: number): Side => (move % 2 === 0 ? 'r' : 'y');
@@ -354,6 +355,8 @@ interface StageProps {
   onEnd?: () => void;
   /** Online: «إعادة التحدي» with the same one. */
   onRematch?: () => Promise<void>;
+  /** The end screen's rematch row (stays in the game); replaces the plain button. */
+  rematchUi?: React.ReactNode;
   children?: React.ReactNode;
 }
 
@@ -857,13 +860,13 @@ function Stage(props: StageProps) {
       {props.children}
 
       {shownOutcome && (
-        <div className="absolute inset-x-3 flex items-center justify-between gap-3 rounded-2xl bg-black/75 p-3 backdrop-blur" style={{ top: HUD + 52, zIndex: 95 }}>
+        <div className="absolute inset-x-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/75 p-3 backdrop-blur" style={{ top: HUD + 52, zIndex: 95 }}>
           <span className="flex items-center gap-2 text-[16px] font-extrabold text-[#F3D98B]">
             <Trophy weight="duotone" className="h-6 w-6 shrink-0" />
             {shownOutcome.text}
           </span>
           <div className="flex shrink-0 gap-2">
-            {props.onRematch && (
+            {props.onRematch && !props.rematchUi && (
               <button
                 type="button"
                 disabled={rematching}
@@ -880,7 +883,7 @@ function Stage(props: StageProps) {
               type="button"
               onClick={props.onAgain || props.onBack}
               className={
-                props.onRematch
+                props.onRematch || props.rematchUi
                   ? 'rounded-xl border border-white/20 px-3 py-2 text-[13px] font-bold text-white/85'
                   : 'rounded-xl bg-[#D4AF37] px-4 py-2 text-[13px] font-extrabold text-[#1A110B]'
               }
@@ -888,6 +891,7 @@ function Stage(props: StageProps) {
               {props.againLabel || 'مرة ثانية'}
             </button>
           </div>
+          {props.rematchUi}
         </div>
       )}
 
@@ -1186,6 +1190,23 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
         void resign(g, props.uid);
       } : undefined}
       onRematch={g.status === 'done' ? doRematch : undefined}
+      rematchUi={
+        g.status === 'done' ? (
+          <RematchBar
+            old={g}
+            uid={props.uid}
+            theirName={name(oppIdx)}
+            api={{
+              watch: watchGame,
+              create: () => challenge({ uid: props.uid, name: name(oppIdx === 1 ? 0 : 1) }, { uid: g.players[oppIdx], name: name(oppIdx) }),
+              mark: markRematch,
+              answer,
+              cancel: (x) => resign(x, props.uid),
+            }}
+            onStart={props.onSwitch}
+          />
+        ) : undefined
+      }
       againLabel="رجوع"
       onAgain={props.onBack}
     />

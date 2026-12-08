@@ -4,9 +4,9 @@ import type { Member } from '../../types/diwaniya';
 import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
 import { buzz, settings, sfx, unlockAudio } from '../plot4/sfx';
-import { answer, challenge, indexOf, leave, rematch, reportLeft, sendAttack, watchGame, watchMyGames, type ArcaneGame } from './online';
+import { answer, challenge, indexOf, leave, markRematch, rematch, reportLeft, sendAttack, watchGame, watchMyGames, type ArcaneGame } from './online';
 import { INVITE_SECONDS } from '../invites';
-import { InviteCard, inviteLabel, useLiveMatches } from '../challengeKit';
+import { InviteCard, RematchBar, inviteLabel, useLiveMatches } from '../challengeKit';
 import { Sword } from '@phosphor-icons/react';
 
 /**
@@ -177,6 +177,8 @@ interface Opponent {
   onLeave: () => void;
   onEnd: () => void;
   onRematch: () => Promise<void>;
+  /** The end screen's rematch row (stays in the game). */
+  rematchUi?: React.ReactNode;
 }
 
 function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; members: Member[]; level: 'easy' | 'normal'; onBack: () => void; opponent?: Opponent }) {
@@ -511,7 +513,7 @@ function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; m
       </div>
 
       {result && (
-        <div className="absolute inset-x-3 top-1/3 z-[95] flex items-center justify-between gap-3 rounded-2xl bg-black/80 p-3 backdrop-blur">
+        <div className="absolute inset-x-3 top-1/3 z-[95] flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-3 backdrop-blur">
           <span className="flex items-center gap-2 text-[16px] font-extrabold text-[#F3D98B]">
             <Trophy weight="duotone" className="h-6 w-6 shrink-0" />
             {result === 'win'
@@ -530,7 +532,7 @@ function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; m
                 مرة ثانية
               </button>
             )}
-            {opponent && (
+            {opponent && !opponent.rematchUi && (
               <button
                 type="button"
                 disabled={rematching}
@@ -547,6 +549,7 @@ function ArcaneMatch({ uid, members, level, onBack, opponent }: { uid: string; m
               رجوع
             </button>
           </div>
+          {opponent?.rematchUi}
         </div>
       )}
 
@@ -675,6 +678,22 @@ function OnlineArcane({ id, uid, members, onBack, onSwitch }: { id: string; uid:
         onLeave: () => void leave(g, uid),
         onEnd: () => void leave(g, uid),
         onRematch: doRematch,
+        rematchUi:
+          g.status === 'done' ? (
+            <RematchBar
+              old={g}
+              uid={uid}
+              theirName={name}
+              api={{
+                watch: watchGame,
+                create: () => challenge({ uid, name: members.find((x) => x.uid === uid)?.displayName || g.names[me as 0 | 1] || 'واحد' }, { uid: g.players[them], name }),
+                mark: markRematch,
+                answer,
+                cancel: (x) => leave(x, uid),
+              }}
+              onStart={onSwitch}
+            />
+          ) : null,
       }}
     />
   );

@@ -4,7 +4,7 @@ import type { Member } from '../../types/diwaniya';
 import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
 import { INVITE_SECONDS } from '../invites';
-import { InviteCard, inviteLabel, useLiveMatches } from '../challengeKit';
+import { InviteCard, RematchBar, inviteLabel, useLiveMatches } from '../challengeKit';
 import { buzz, settings, unlockAudio } from '../plot4/sfx';
 import { se2dSfx } from './sfx';
 import { thinkShot, type Level } from './ai';
@@ -33,7 +33,7 @@ import {
   type TableState,
   type TurnResult,
 } from './engine';
-import { answer, challenge, finishGame, indexOf, joinShots, leave, rematch, starterOf, watchGame, watchMyGames, type Se2dGame } from './online';
+import { answer, challenge, finishGame, indexOf, joinShots, leave, markRematch, rematch, starterOf, watchGame, watchMyGames, type Se2dGame } from './online';
 
 /**
  * SE2D — three discs each on a street floor with a manhole in the middle (rules and numbers from
@@ -115,6 +115,8 @@ interface OnlineSide {
   onLeave: () => void;
   onEnd: () => void;
   onRematch: () => Promise<void>;
+  /** The end screen's rematch row (stays in the game). */
+  rematchUi?: React.ReactNode;
 }
 
 export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string; members: Member[]; level: Level; onBack: () => void; online?: OnlineSide }) {
@@ -871,7 +873,7 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
       </div>
 
       {result && (
-        <div className="absolute inset-x-3 top-1/3 z-[95] flex items-center justify-between gap-3 rounded-2xl bg-black/80 p-3 backdrop-blur">
+        <div className="absolute inset-x-3 top-1/3 z-[95] flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-3 backdrop-blur">
           <span className="flex items-center gap-2 text-[16px] font-extrabold text-[#F3D98B]">
             <Trophy weight="duotone" className="h-6 w-6 shrink-0" />
             {result === 'win'
@@ -890,7 +892,7 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
                 مرة ثانية
               </button>
             )}
-            {online && (
+            {online && !online.rematchUi && (
               <button
                 type="button"
                 disabled={rematching}
@@ -907,6 +909,7 @@ export function Se2dMatch({ uid, members, level, onBack, online }: { uid: string
               رجوع
             </button>
           </div>
+          {online?.rematchUi}
         </div>
       )}
 
@@ -1069,6 +1072,22 @@ function OnlineSe2d({ id, uid, members, onBack, onSwitch }: { id: string; uid: s
         onLeave: () => void leave(g, uid),
         onEnd: () => void leave(g, uid),
         onRematch: doRematch,
+        rematchUi:
+          g.status === 'done' ? (
+            <RematchBar
+              old={g}
+              uid={uid}
+              theirName={name}
+              api={{
+                watch: watchGame,
+                create: () => challenge({ uid, name: members.find((x) => x.uid === uid)?.displayName || g.names[me as 0 | 1] || 'واحد' }, { uid: g.players[them], name }),
+                mark: markRematch,
+                answer,
+                cancel: (x) => leave(x, uid),
+              }}
+              onStart={onSwitch}
+            />
+          ) : null,
       }}
     />
   );
