@@ -68,7 +68,8 @@ export function takeFace(text: string): { text: string; face: BotFace | null } {
   return { text: text.slice(0, m.index).trim(), face: BOT_FACES.includes(face) ? face : null };
 }
 
-const GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+// 2.5 is closed to new keys (Dec 2026); Gemini 3 takes thinkingLevel, not thinkingBudget.
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.5-flash'];
 
 const SAFETY = [
   { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
@@ -98,8 +99,8 @@ export async function askGemini(key: string | undefined, system: string, turns: 
   for (const model of GEMINI_MODELS) {
     for (const noThinking of [true, false]) {
       try {
-        const generationConfig: Record<string, unknown> = { temperature: 0.8, maxOutputTokens: 1024 };
-        if (noThinking) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        const generationConfig: Record<string, unknown> = { temperature: 0.8, maxOutputTokens: noThinking ? 1024 : 2048 };
+        if (noThinking) generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key.trim() },
@@ -110,8 +111,8 @@ export async function askGemini(key: string | undefined, system: string, turns: 
           const body = (await res.text()).replace(/\s+/g, ' ');
           const msg = body.match(/"message":\s*"([^"]{0,140})/)?.[1] || body.slice(0, 140);
           console.warn('gemini', model, res.status, msg);
-          // A complaint about the thinking setting: same model again without it.
-          if (noThinking && res.status === 400 && /think/i.test(msg)) continue;
+          // A 400 may be the thinking setting: same model again without it.
+          if (noThinking && res.status === 400) continue;
           whys.push(`${model} ${res.status}: ${msg}`);
           break;
         }
