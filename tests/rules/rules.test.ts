@@ -190,6 +190,9 @@ const DIRTY: Record<number, () => Promise<void>> = {
   },
   8: async () => {
     await t('#8 control: member sends a group message', assertSucceeds(setDoc(doc(A, 'groupMessages/msg_ok'), groupMsg('alice'))));
+    await t('video frame: small JPEG allowed', assertSucceeds(setDoc(doc(A, 'groupMessages/msg_thumb'), { ...groupMsg('alice'), type: 'video', videoThumb: 'data:image/jpeg;base64,' + 'A'.repeat(1000) })));
+    await t('video frame: not a JPEG denied', assertFails(setDoc(doc(A, 'groupMessages/msg_thumb2'), { ...groupMsg('alice'), type: 'video', videoThumb: 'data:image/png;base64,AAAA' })));
+    await t('video frame: too big denied', assertFails(setDoc(doc(A, 'groupMessages/msg_thumb3'), { ...groupMsg('alice'), type: 'video', videoThumb: 'data:image/jpeg;base64,' + 'A'.repeat(30000) })));
     await t('#8 attack: message sent in someone else\'s name', assertFails(setDoc(doc(A, 'groupMessages/msg1'), groupMsg('bob'))));
   },
   9: async () => {
