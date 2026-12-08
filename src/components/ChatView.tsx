@@ -325,6 +325,10 @@ const ChatImageBubble: React.FC<{ mediaId: string; onOpen: (src: string) => void
 
 /* ---------- Video ---------- */
 
+/** Clips up to this size go to R2 and play in the chat. */
+const CLIP_MAX_BYTES = 25 * 1024 * 1024;
+const isVideoName = (name: string) => /\.(mp4|mov|m4v|3gp|webm|mkv)$/i.test(name.trim());
+
 const ChatVideoBubble: React.FC<{ durationSec: number; onOpen: () => void }> = ({
   durationSec,
   onOpen,
@@ -341,7 +345,7 @@ const ChatVideoBubble: React.FC<{ durationSec: number; onOpen: () => void }> = (
     </span>
     <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/55 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-white">
       <FilmStrip weight="duotone" className="h-3 w-3" />
-      {formatClockSec(durationSec)}
+      {durationSec > 0 ? formatClockSec(durationSec) : 'فيديو'}
     </span>
   </button>
 );
@@ -1194,26 +1198,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setSending(true);
     setErrorNote('');
     try {
-      const dataUrl = await blobToDataUrl(file);
-      if (dataUrl.length > VALIDATION_LIMITS.MEDIA_DATA_URL_MAX) {
-        setErrorNote('المقطع كبير، اختر مقطع أقصر أو أصغر.');
+      // Clips go to R2 as files (up to 25 MB); Firestore only gets the small message.
+      if (file.size > CLIP_MAX_BYTES) {
+        setErrorNote('المقطع أكبر من ٢٥ ميقا، اختر مقطع أقصر.');
         setSending(false);
         return;
       }
       const durationSec = await new Promise<number>((resolve) => {
+        const url = URL.createObjectURL(file);
         const videoEl = document.createElement('video');
         videoEl.preload = 'metadata';
-        videoEl.onloadedmetadata = () => {
-          resolve(Math.max(1, Math.round(videoEl.duration || 5)));
+        const done = (sec: number) => {
+          URL.revokeObjectURL(url);
+          resolve(sec);
         };
-        videoEl.onerror = () => resolve(5);
-        videoEl.src = dataUrl;
+        videoEl.onloadedmetadata = () => done(Math.max(1, Math.round(Number.isFinite(videoEl.duration) ? videoEl.duration : 5)));
+        videoEl.onerror = () => done(5);
+        window.setTimeout(() => done(5), 6000);
+        videoEl.src = url;
       });
-      const mediaId = await uploadMediaAsset({
+      const mediaId = await uploadChunkedBlobAsset({
         ownerUid: currentUid,
         kind: 'chat_video',
         mimeType: file.type || 'video/mp4',
-        dataUrl,
+        blob: file,
       });
       await sendMessagePayload({
         type: 'video',
@@ -1238,8 +1246,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const name = file.name.toLowerCase();
     if ((file.type.startsWith('image/') && !/svg|gif/.test(file.type)) || /\.(jpe?g|png|heic|heif|webp|bmp)$/.test(name)) return handleImagePick(e);
     // A clip too big for the clip path still goes as a file (as before).
-    const isClip = file.type.startsWith('video/') || /\.(mp4|mov|m4v|3gp|webm)$/.test(name);
-    if (isClip && file.size * 1.4 < VALIDATION_LIMITS.MEDIA_DATA_URL_MAX) return handleVideoPick(e);
+    if (isVideoName(name) || file.type.startsWith('video/')) {
+      if (file.size <= CLIP_MAX_BYTES) return handleVideoPick(e);
+    }
     setSending(true);
     setErrorNote('');
     try {
@@ -2043,7 +2052,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       fileBaseName: `alemara-${msg.id}`,
     });
     if (!src) {
-      fetchMediaDataUrl(msg.mediaId)
+      (kind === 'video' ? fetchChunkedBlobUrl(msg.mediaId) : fetchMediaDataUrl(msg.mediaId))
         .then((url) =>
           setViewer((cur) => (cur && cur.mediaId === msg.mediaId ? { ...cur, src: url } : cur))
         )
@@ -2479,6 +2488,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     onOpen={() => openLocationMessage(msg)}
                   />
                 );
+              } else if (msg.type === 'file' && msg.mediaId && isVideoName(msg.fileName || msg.text || '')) {
+                // A clip that went as a file (older versions did that for anything over ~300 KB): play it.
+                content = <ChatVideoBubble durationSec={0} onOpen={() => openViewer(msg, 'video')} />;
               } else if (msg.type === 'file') {
                 content = (
                   <div
