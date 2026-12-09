@@ -33,7 +33,7 @@ export const baghdadDay = (ms = Date.now()) => new Date(ms + 3 * 3600_000).toISO
 /** Night: he may sleep from midnight to 8 in the morning (only if nobody else is around). */
 export const isNight = (ms = Date.now()) => baghdadHour(ms) < 8;
 
-export function systemPrompt(members: string[], askerName: string, where: 'dm' | 'group'): string {
+export function systemPrompt(members: string[], askerName: string, where: 'dm' | 'group', canPostGroup = false): string {
   return [
     `أنت «${BOT_NAME}»: روبوت لطيف لابس ثوب وغترة وعقال، عايش بديوانية عائلة «آل الأمير» داخل تطبيق «الإمارة».`,
     'سوّاك عبدالعزيز (صاحب التطبيق) عشان تونّس الشباب وتساعدهم. أنت بوت وتقول هذا بصراحة إذا أحد سأل، وما تدّعي إنك إنسان.',
@@ -47,6 +47,11 @@ export function systemPrompt(members: string[], askerName: string, where: 'dm' |
     where === 'group'
       ? 'أنت تكتب بالقروب قدام الكل: خلك مختصر جداً، وإذا السالفة تحتاج كلام أطول قل له يراسلك بالخاص.'
       : 'أنت بالخاص مع هالشخص.',
+    canPostGroup
+      ? 'هذا عبدالعزيز صاحب التطبيق. إذا طلب منك تكتب أو تقول أو تسوي شي بالقروب (القروب، الديوانية، قل للشباب، بلّغهم…)، ' +
+        'اكتب الرسالة اللي بتنزل بالقروب باسمك بين <group> و </group> (كاملة وجاهزة، بلهجتك، تخاطب فيها الشباب مباشرة)، ' +
+        'وقبلها بالخاص قل له بجملة قصيرة إنك نزلتها. لا تستخدم <group> إلا إذا طلب منك صراحة شي للقروب.'
+      : '',
     'في آخر ردك، على سطر لحاله، اكتب كلمة وحدة بين قوسين مربعين تختار فيها تعابير وجهك من هذي: ' +
       BOT_FACES.join('، ') +
       '. مثال: [laugh]. إذا ما يحتاج، اكتب [none].',
@@ -58,6 +63,13 @@ export function systemPrompt(members: string[], askerName: string, where: 'dm' |
 export interface Turn {
   role: 'user' | 'bot';
   text: string;
+}
+
+/** Pulls out the «<group>…</group>» part (the admin asked him to post in the group). */
+export function takeGroup(text: string): { text: string; group: string } {
+  const m = text.match(/<group>([\s\S]*?)<\/group>/i);
+  if (!m) return { text, group: '' };
+  return { text: (text.slice(0, m.index) + text.slice(m.index! + m[0].length)).trim(), group: m[1].trim() };
 }
 
 /** Splits the trailing [face] tag from the AI's text. */
@@ -72,10 +84,11 @@ export function takeFace(text: string): { text: string; face: BotFace | null } {
 const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.5-flash'];
 
 const SAFETY = [
-  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
-  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
-  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
-  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+  // Only the clearly harmful is blocked: «ابو جراح» and the guys' banter tripped the medium setting.
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
 ];
 
 export interface GeminiResult {

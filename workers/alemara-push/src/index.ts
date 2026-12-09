@@ -61,6 +61,7 @@ import {
   isNight,
   systemPrompt,
   takeFace,
+  takeGroup,
   type BotFace,
   type Turn,
 } from './bot';
@@ -295,15 +296,28 @@ async function handleBot(req: Request, env: Env, claims: Claims, cors: Record<st
     .map((m) => String(m.displayName || '').trim())
     .filter(Boolean)
     .slice(0, 30);
-  const { text: answer, why } = await askGemini(env.GEMINI_API_KEY, systemPrompt(names, caller.name, where), turns);
+  // The admin can have him post in the group from his private chat («اكتب بالقروب…»).
+  const canPostGroup = caller.admin && where === 'dm';
+  const { text: answer, why } = await askGemini(env.GEMINI_API_KEY, systemPrompt(names, caller.name, where, canPostGroup), turns);
   if (!answer) {
     // The admin sees why (in his private chat only); the others just see him tired.
     const note = caller.admin && where === 'dm' && why ? `\n\n(للمشرف: ${why})` : '';
     await writeBotMessage(env, where, caller.uid, BOT_LINES.tired + note, 'tired');
     return json({ ok: true, did: 'tired' }, 200, cors);
   }
-  const { text: reply, face } = takeFace(answer);
-  await writeBotMessage(env, where, caller.uid, (asleep ? BOT_LINES.wake : '') + (reply || '🙂'), asleep ? 'sleep' : face);
+  const split = canPostGroup ? takeGroup(answer) : { text: answer, group: '' };
+  const { text: reply, face } = takeFace(split.text);
+  if (split.group) {
+    const g = takeFace(split.group);
+    await writeBotMessage(env, 'group', caller.uid, g.text || split.group, g.face || face);
+  }
+  await writeBotMessage(
+    env,
+    where,
+    caller.uid,
+    (asleep ? BOT_LINES.wake : '') + (reply || (split.group ? 'أبشر، نزّلتها بالقروب 👍' : '🙂')),
+    asleep ? 'sleep' : face,
+  );
   await kvPut(env, countKey, String(used + 1), 2 * DAY_S);
   return json({ ok: true, did: 'answer' }, 200, cors);
 }
