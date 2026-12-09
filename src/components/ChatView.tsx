@@ -2,7 +2,7 @@ import { isSystemMessage, toGroupMessage } from '../utils/systemMessages';
 import { BotSpeakButton, stopSpeaking } from '../bot/speak';
 import { BOT_MEMBER, BOT_UID, askBot, botFaceSrc, groupMessageForBot, type BotTurn } from '../bot/bot';
 import { memberColors } from '../utils/memberColors';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   arrayUnion,
   collection,
@@ -837,16 +837,55 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [displayedMessages, hubMarks, hubMarksVersion]);
   const readersOf = (m: { id: string; senderUid: string }) => [...(readersById.get(m.id) || [])].filter((u) => u !== m.senderUid);
 
-  // Scroll to bottom on new messages
-  useEffect(() => {
+  // New message → show it above the composer. Watches the LAST message (the list keeps a fixed
+  // length, so its length didn't change and new messages stayed hidden under the composer).
+  // Mine always; someone else's only if I'm near the bottom — reading old messages, I get «↓ رسالة جديدة».
+  const stickToBottomRef = useRef(true);
+  const lastMsg = displayedMessages[displayedMessages.length - 1];
+  const lastMsgId = lastMsg?.id || '';
+  const [newBelow, setNewBelow] = useState(false);
+  const openedThreadRef = useRef('');
+  const scrollFeedToBottom = useCallback((smooth: boolean) => {
     // Scroll only the message feed, never the page (the page jumping hid the header).
     const feed = messagesEndRef.current?.parentElement;
-    feed?.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
-  }, [displayedMessages.length, mode, activeThreadId]);
+    if (!feed) return;
+    feed.scrollTo({ top: feed.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    // Again once pictures / stickers / reactions have taken their height.
+    window.setTimeout(() => feed.scrollTo({ top: feed.scrollHeight, behavior: smooth ? 'smooth' : 'auto' }), 320);
+  }, []);
+  useEffect(() => {
+    const threadKey = `${mode}:${activeThreadId || ''}`;
+    if (openedThreadRef.current !== threadKey) {
+      // Opening a chat: straight to the bottom.
+      openedThreadRef.current = threadKey;
+      stickToBottomRef.current = true;
+      setNewBelow(false);
+      scrollFeedToBottom(false);
+      return;
+    }
+    if (!lastMsgId) return;
+    if (lastMsg?.senderUid === currentUid || stickToBottomRef.current) {
+      stickToBottomRef.current = true;
+      setNewBelow(false);
+      scrollFeedToBottom(true);
+    } else {
+      setNewBelow(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastMsgId, mode, activeThreadId]);
+  // Back at the bottom by hand: the «↓ رسالة جديدة» pill goes.
+  useEffect(() => {
+    const feed = messagesEndRef.current?.parentElement;
+    if (!feed || !newBelow) return;
+    const onScroll = () => {
+      if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80) setNewBelow(false);
+    };
+    feed.addEventListener('scroll', onScroll, { passive: true });
+    return () => feed.removeEventListener('scroll', onScroll);
+  }, [newBelow]);
 
   // Keyboard opening/closing resizes the feed: if we were at the bottom, stay there
   // so the last message is still visible right above the composer.
-  const stickToBottomRef = useRef(true);
   useEffect(() => {
     const feed = messagesEndRef.current?.parentElement;
     if (!feed || typeof ResizeObserver === 'undefined') return;
@@ -1802,7 +1841,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
       showToast('ما قدرنا نفتح الملف');
     }
   };
-  const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  // The text box grows with the text, up to ~5 lines, then scrolls inside.
+  useLayoutEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+    el.style.overflowY = el.scrollHeight > 132 ? 'auto' : 'hidden';
+  }, [draftText]);
 
   const msgAgeMs = (msg: ChatMessage) => Date.now() - tsToDate(msg.createdAt).getTime();
   const EDIT_WINDOW_MS = 15 * 60 * 1000;
@@ -2870,6 +2917,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div ref={messagesEndRef} />
           </div>
 
+          {/* Reading old messages and something new came in */}
+          <div className="relative h-0">
+            {newBelow && (
+              <button
+                type="button"
+                onClick={() => {
+                  stickToBottomRef.current = true;
+                  setNewBelow(false);
+                  scrollFeedToBottom(true);
+                }}
+                className="chat-fade-in absolute bottom-2 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-[#D4AF37]/50 bg-[#1C130C]/95 px-3.5 py-1.5 text-[12.5px] font-bold text-[#F3D98B] shadow-[0_6px_18px_rgba(0,0,0,0.5)] active:scale-95"
+              >
+                ↓ رسالة جديدة
+              </button>
+            )}
+          </div>
+
           {errorNote && (
             <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-2xl border border-red-500/40 bg-red-950/80 px-3 py-2 text-[12.5px] text-red-100">
               <span>{errorNote}</span>
@@ -3031,7 +3095,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <span className="w-9 shrink-0" aria-hidden="true" />
                 </div>
               ) : (
-                <div className="flex h-[46px] min-w-0 flex-1 items-center rounded-full border border-[#D4AF37]/20 bg-[#2B1D13] px-1 transition-colors focus-within:border-[#D4AF37]/50">
+                <div className="flex min-h-[46px] min-w-0 flex-1 items-end rounded-[23px] border border-[#D4AF37]/20 bg-[#2B1D13] px-1 py-[3px] transition-colors focus-within:border-[#D4AF37]/50">
                   <button
                     type="button"
                     onClick={() => {
@@ -3052,9 +3116,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       className="h-6 w-6"
                     />
                   </button>
-                  <input
+                  <textarea
                     ref={composerInputRef}
-                    type="text"
+                    rows={1}
+                    enterKeyHint="enter"
                     maxLength={VALIDATION_LIMITS.MESSAGE_MAX}
                     value={draftText}
                     onChange={(e) => handleTextChange(e.target.value, e.target.selectionStart)}
@@ -3073,7 +3138,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       if (document.activeElement !== composerInputRef.current) setMentionQuery(null);
                     }, 150)}
                     placeholder="سولف مع الربع..."
-                    className="h-full min-w-0 flex-1 bg-transparent px-1 text-[16px] text-[#F1E6D4] placeholder:text-[#8E7963] focus:outline-none"
+                    className="block max-h-[132px] min-w-0 flex-1 resize-none self-center overflow-hidden bg-transparent px-1 py-[9px] text-[16px] leading-[22px] text-[#F1E6D4] placeholder:text-[#8E7963] focus:outline-none"
                   />
                   <button
                     type="button"
