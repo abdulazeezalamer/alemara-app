@@ -72,6 +72,26 @@
         direction: rtl;
         -webkit-tap-highlight-color: transparent;
       }
+      /* Temporary: what the sound is doing, and a beep test (tap it). */
+      #diag {
+        position: fixed;
+        left: 4px;
+        top: 4px;
+        z-index: 11;
+        max-width: calc(100% - 8px);
+        padding: 4px 8px;
+        border: 0;
+        border-radius: 8px;
+        background: rgba(0, 0, 0, 0.7);
+        color: #9fe3b0;
+        font: 600 10px/1.35 ui-monospace, Menlo, monospace;
+        text-align: left;
+        direction: ltr;
+        white-space: pre-wrap;
+      }
+      #diag[hidden] {
+        display: none;
+      }
       #sound[hidden] {
         display: none;
       }
@@ -92,6 +112,7 @@
   <body>
     <div id="game"></div>
     <div id="status" hidden></div>
+    <button id="diag" type="button" hidden></button>
     <button id="sound" type="button" hidden><span class="pill">🔊 اضغط عشان يطلع الصوت</span><span class="diag"></span></button>
     <script>
       /*
@@ -121,6 +142,7 @@
         ['AudioContext', 'webkitAudioContext'].forEach(function (name) {
           var Orig = window[name];
           if (typeof Orig !== 'function') return;
+          if (!window.__origAudioContext) window.__origAudioContext = Orig;
           var Wrapped = function (opts) {
             var ctx = opts === undefined ? new Orig() : new Orig(opts);
             madeContexts.push(ctx);
@@ -172,6 +194,8 @@
             return c && c.state !== 'closed';
           });
           try {
+            var S = e && e.Module && e.Module.SDL2;
+            if (S && S.audioContext && out.indexOf(S.audioContext) < 0) out.push(S.audioContext);
             var AL = e && e.Module && e.Module.AL;
             if (AL && AL.currentCtx && AL.currentCtx.audioCtx) out.push(AL.currentCtx.audioCtx);
             if (AL && AL.contexts) {
@@ -249,6 +273,57 @@
           });
         });
         setInterval(reportAudio, 1500);
+
+        /* Temporary diagnostics: always shown while playing; a tap beeps (440 Hz) through the game's own
+           sound context and through a fresh one, to tell "the page can't make sound" from "the emulator doesn't". */
+        var diagBtn = document.getElementById('diag');
+        var beeps = '';
+        function beep(ctx) {
+          try {
+            var o = ctx.createOscillator();
+            var g = ctx.createGain();
+            g.gain.value = 0.25;
+            o.frequency.value = 440;
+            o.connect(g);
+            g.connect(ctx.destination);
+            o.start();
+            o.stop(ctx.currentTime + 0.35);
+            return ctx.state;
+          } catch (err) {
+            return 'err';
+          }
+        }
+        ['touchend', 'click'].forEach(function (ev) {
+          diagBtn.addEventListener(ev, function (e) {
+            e.preventDefault();
+            window.alemaraUnlockAudio();
+            var list = audioContexts();
+            var a = list.length ? beep(list[0]) : 'none';
+            var Orig = window.__origAudioContext;
+            var b = 'n/a';
+            if (Orig) {
+              try {
+                var fresh = new Orig();
+                fresh.resume();
+                setTimeout(function () { b = beep(fresh); beeps = 'beep game:' + a + ' fresh:' + b; updateDiag(); }, 450);
+              } catch (err) { b = 'err'; }
+            }
+            beeps = 'beep game:' + a;
+            updateDiag();
+          });
+        });
+        function updateDiag() {
+          if (!started) return;
+          var e = emu();
+          var extra = '';
+          try {
+            var M = e && e.Module;
+            extra = '\nAL ' + (M && M.AL ? 'yes' : 'no') + ' | SDL2 ' + (M && M.SDL2 && M.SDL2.audioContext ? M.SDL2.audioContext.state : '-');
+          } catch (err) {}
+          diagBtn.hidden = false;
+          diagBtn.textContent = diagText() + extra + (beeps ? '\n' + beeps : '\n(tap = beep test)');
+        }
+        setInterval(updateDiag, 1000);
         document.addEventListener('pointerdown', window.alemaraUnlockAudio, true);
         document.addEventListener('touchend', window.alemaraUnlockAudio, true);
 
