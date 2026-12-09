@@ -166,7 +166,8 @@ export const DIWANIYA_CHARACTERS: DiwaniyaCharacterSlot[] = [
   {
     id: 'dhari',
     name: 'ضاري',
-    imageSrc: `${DIWANIYA_ASSETS_BASE_URL}/dhari.webp`,
+    // With the bisht (Dec 2026): kept in the app (public/diwaniya), not the assets CDN.
+    imageSrc: '/diwaniya/dhari.webp',
     leftPct: 51.59,
     widthPct: 16.67,
     feetYPct: 39.77,
