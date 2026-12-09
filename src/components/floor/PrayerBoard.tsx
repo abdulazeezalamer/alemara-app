@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import type { FloorBox } from './DiwaniyaFloor';
 import { FloorSlot } from './DiwaniyaFloor';
 import { FloorSheet } from './FloorSheet';
+import { useDiwaniyaMood } from '../../diwaniya/season';
 import {
   DayTimes,
   MOSUL_PRAYER_CONFIG,
@@ -56,7 +57,18 @@ export const PrayerBoard: React.FC<{
   const [open, setOpen] = useState(false);
   const u = box.u;
   const nextName = PRAYER_NAMES[next.key];
-  const badge = next.now ? `حان وقت ${nextName}` : `${nextName} بعد ${countdownLabel(next.atMs - nowMs)}`;
+  const { season } = useDiwaniyaMood();
+  // Ramadan: «الفطور بعد…» before maghrib, «الإمساك بعد…» (10 min before fajr) at night.
+  const imsakMs = next.atMs - 10 * 60_000;
+  const badge = next.now
+    ? season.ramadan && next.key === 'maghrib'
+      ? 'حان وقت الفطور 🌙'
+      : `حان وقت ${nextName}`
+    : season.ramadan && next.key === 'maghrib'
+      ? `الفطور بعد ${countdownLabel(next.atMs - nowMs)}`
+      : season.ramadan && next.key === 'fajr' && nowMs < imsakMs
+        ? `الإمساك بعد ${countdownLabel(imsakMs - nowMs)}`
+        : `${nextName} بعد ${countdownLabel(next.atMs - nowMs)}`;
 
   return (
     <>

@@ -618,3 +618,44 @@ select {
 }
 .bot-zzz { animation: bot-zzz 2.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .bot-zzz { animation: none; } }
+
+/* ---- Diwaniya ambience (DiwaniyaAmbience.tsx) and the bot's seat (BotSeat.tsx) ---- */
+@keyframes amb-sway { 0%,100% { transform: rotate(-2.2deg); } 50% { transform: rotate(2.2deg); } }
+.amb-sway { animation: amb-sway 5.5s ease-in-out infinite; }
+@keyframes amb-flicker { 0%,100% { opacity: .9; } 40% { opacity: .65; } 55% { opacity: 1; } 75% { opacity: .75; } }
+.amb-flicker { animation: amb-flicker 3.2s ease-in-out infinite; }
+@keyframes amb-twinkle { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+.amb-twinkle { animation: amb-twinkle 2.4s ease-in-out infinite; }
+@keyframes amb-flutter { 0%,100% { transform: skewX(0deg); } 50% { transform: skewX(6deg); } }
+.amb-flutter { animation: amb-flutter 3s ease-in-out infinite; }
+@keyframes amb-bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+.amb-bob { animation: amb-bob 4s ease-in-out infinite; }
+@keyframes amb-confetti { 0% { transform: translateY(-20px) rotate(0deg); opacity: 1; } 100% { transform: translateY(105vh) rotate(540deg); opacity: .9; } }
+.amb-confetti { animation-name: amb-confetti; animation-timing-function: cubic-bezier(.3,.4,.6,1); animation-fill-mode: both; }
+
+@keyframes bot-glyph {
+  0% { opacity: 0; transform: translate(0, 0) scale(.8); }
+  20% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-4px, -60px) scale(1.05); }
+}
+.bot-glyph { animation: bot-glyph 2.8s ease-out infinite; opacity: 0; }
+/* The laptop screen's light on his face: brightness and colour keep changing, like things running. */
+@keyframes bot-screenlight {
+  0% { opacity: .55; filter: hue-rotate(0deg); }
+  12% { opacity: .9; }
+  20% { opacity: .5; filter: hue-rotate(25deg); }
+  33% { opacity: .85; filter: hue-rotate(-20deg); }
+  41% { opacity: .6; }
+  55% { opacity: 1; filter: hue-rotate(40deg); }
+  63% { opacity: .5; }
+  78% { opacity: .8; filter: hue-rotate(-35deg); }
+  88% { opacity: .62; }
+  100% { opacity: .55; filter: hue-rotate(0deg); }
+}
+.bot-screenlight { animation: bot-screenlight 3.7s ease-in-out infinite; }
+@keyframes bot-hello { 0% { opacity: 0; transform: translate(-50%, 6px) scale(.9); } 15% { opacity: 1; transform: translate(-50%, 0) scale(1); } 85% { opacity: 1; } 100% { opacity: 0; } }
+.bot-hello { animation: bot-hello 3.2s ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .amb-sway, .amb-flicker, .amb-twinkle, .amb-flutter, .amb-bob, .bot-glyph, .bot-screenlight { animation: none; }
+  .amb-confetti { display: none; }
+}

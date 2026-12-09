@@ -1,5 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BOT_MEMBER, BOT_SEATED_SRC, botAsleep } from '../bot/bot';
+import { BOT_MEMBER, botAsleep } from '../bot/bot';
+import { BotSeat } from '../bot/BotSeat';
+import { DiwaniyaAmbience } from './DiwaniyaAmbience';
+import { useDiwaniyaMood } from '../diwaniya/season';
 import {
   Bell,
   CalendarHeart,
@@ -374,6 +377,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
     getPreloadedCharAspects()
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const mood = useDiwaniyaMood();
   // Keep the seat labels from sitting on each other (every render: names, seats and sizes change).
   useLayoutEffect(() => {
     unstackSeatLabels();
@@ -907,6 +911,9 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           className="block h-full w-full object-cover pointer-events-none"
         />
 
+        {/* Time of day and the Islamic year: light, the window, Ramadan and Eid (drawn in code) */}
+        <DiwaniyaAmbience mood={mood} />
+
         {/* Live wall clock (Baghdad time) and the TV, above the background, under everyone */}
         <DiwaniyaClock />
         <DiwaniyaTV members={members} visible={assetsReady} />
@@ -1069,58 +1076,26 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           </button>
         ) : (
           <>
-          {!isGuest && (() => {
-            const asleep = botAsleep(onlineUids, currentUid, nowMs);
-            return (
-              <button
-                type="button"
-                onClick={() => onStartPrivateChat(BOT_MEMBER)}
-                aria-label={asleep ? 'بوت عبدالعزيز (نايم)' : 'بوت عبدالعزيز'}
-                style={{
-                  left: `${GUEST_SEAT_COORDS.leftPct}%`,
-                  width: `${GUEST_SEAT_COORDS.widthPct}%`,
-                  top: `${GUEST_SEAT_COORDS.feetYPct}%`,
-                  transform: 'translateY(-100%)',
-                }}
-                className="group absolute cursor-pointer focus:outline-none"
-              >
-                <div
-                  dir="rtl"
-                  data-seat-label=""
-                  style={{ transform: 'translate(-50%, 0px)' }}
-                  className={`pointer-events-none absolute -top-[18px] sm:-top-6 left-1/2 z-20 inline-flex items-center gap-[3px] rounded-full px-1.5 py-[1px] text-[8.5px] sm:text-[10px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
-                    asleep
-                      ? 'border border-white/10 bg-[#120A06]/70 text-[#B9A590] opacity-75'
-                      : 'border border-[#D4AF37]/35 bg-[#140C07]/90 text-[#F7EFE4]'
-                  }`}
-                >
-                  <span className="text-[9px] leading-none">🤖</span>
-                  <span>{asleep ? 'البوت نايم' : 'البوت'}</span>
-                </div>
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[1%] w-[90%] h-[11%] rounded-full"
-                  style={{ background: 'radial-gradient(ellipse at center, rgba(10, 6, 3, 0.72) 0%, rgba(10, 6, 3, 0.32) 55%, transparent 80%)' }}
-                />
-                <img
-                  src={BOT_SEATED_SRC}
-                  alt=""
-                  draggable={false}
-                  // 85% of the seat, to the right and a touch lower: his head stays clear of صقر's face.
-                  className="relative ml-auto block w-[85%] translate-y-[4%] select-none transition-[filter] duration-700 group-active:scale-[0.98]"
-                  style={{ filter: asleep ? 'brightness(0.55) saturate(0.6)' : undefined }}
-                />
-                {asleep && (
-                  <span
-                    aria-hidden="true"
-                    className="bot-zzz pointer-events-none absolute right-[12%] top-[6%] text-[11px] sm:text-[14px] font-black text-[#F3D98B]"
-                  >
-                    Z<span className="text-[0.8em]">z</span><span className="text-[0.6em]">z</span>
-                  </span>
-                )}
-              </button>
-            );
-          })()}
+          {!isGuest && (
+            <BotSeat
+              asleep={botAsleep(onlineUids, currentUid, nowMs)}
+              onlineUids={onlineUids}
+              currentUid={currentUid}
+              members={members}
+              onOpen={() => onStartPrivateChat(BOT_MEMBER)}
+              style={{
+                left: `${GUEST_SEAT_COORDS.leftPct}%`,
+                width: `${GUEST_SEAT_COORDS.widthPct}%`,
+                top: `${GUEST_SEAT_COORDS.feetYPct}%`,
+                transform: 'translateY(-100%)',
+              }}
+              labelClass={`pointer-events-none absolute -top-[18px] sm:-top-6 left-1/2 z-20 inline-flex items-center gap-[3px] rounded-full px-1.5 py-[1px] text-[8.5px] sm:text-[10px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
+                botAsleep(onlineUids, currentUid, nowMs)
+                  ? 'border border-white/10 bg-[#120A06]/70 text-[#B9A590] opacity-75'
+                  : 'border border-[#D4AF37]/35 bg-[#140C07]/90 text-[#F7EFE4]'
+              }`}
+            />
+          )}
           {isAdmin && (
             <button
               type="button"

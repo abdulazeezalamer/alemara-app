@@ -5,6 +5,7 @@ import { DhikrLine } from './DhikrLine';
 import { WeatherWindow } from './WeatherWindow';
 import { PrayerBoard } from './PrayerBoard';
 import { AdhanNotifySettings } from './AdhanSettings';
+import { HijriOffsetSettings } from './HijriOffsetSettings';
 import { EventInvite } from './EventInvite';
 import { NoticeBoard } from './NoticeBoard';
 import { JamiaChest } from './JamiaChest';
@@ -50,7 +51,14 @@ export const FloorObjects: React.FC<FloorObjectsProps> = ({
           <PrayerBoard
             box={b.prayer}
             canRead={!isGuest}
-            sheetExtra={!isGuest && currentUid ? <AdhanNotifySettings uid={currentUid} compact /> : undefined}
+            sheetExtra={
+              !isGuest && currentUid ? (
+                <>
+                  <AdhanNotifySettings uid={currentUid} compact />
+                  {isAdmin && <HijriOffsetSettings />}
+                </>
+              ) : undefined
+            }
           />
         )}
         {b.dhikr && <DhikrLine box={b.dhikr} />}

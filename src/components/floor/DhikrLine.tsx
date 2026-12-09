@@ -4,6 +4,7 @@ import type { FloorBox } from './DiwaniyaFloor';
 import { FloorSlot } from './DiwaniyaFloor';
 import { FloorSheet } from './FloorSheet';
 import { dhikrOfTheDay } from './dhikrList';
+import { seasonLine, useDiwaniyaMood } from '../../diwaniya/season';
 
 const AMIRI = "'Amiri', 'Traditional Arabic', serif";
 
@@ -25,6 +26,8 @@ export const DhikrLine: React.FC<{ box: FloorBox }> = ({ box }) => {
   const u = box.u;
   const isAyah = item.kind === 'ayah';
   const shown = isAyah ? `﴿${item.text}﴾` : item.text;
+  // Ramadan, Arafah and Eid: the strip says so (tapping still opens the dhikr of the day).
+  const special = seasonLine(useDiwaniyaMood().season);
 
   const copy = async () => {
     const full = `${shown}\n— ${item.source}`;
@@ -60,7 +63,7 @@ export const DhikrLine: React.FC<{ box: FloorBox }> = ({ box }) => {
             className="min-w-0 truncate text-[#F3D98B]"
             style={{ fontFamily: AMIRI, fontWeight: 700, lineHeight: 1.2 }}
           >
-            {shown}
+            {special || shown}
           </span>
           <span aria-hidden className="shrink-0 text-[#D4AF37]" style={{ fontSize: '0.9em' }}>۞</span>
         </span>
