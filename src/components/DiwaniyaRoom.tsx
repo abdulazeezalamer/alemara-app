@@ -266,6 +266,9 @@ const GatheringFeedCard: React.FC<{
 /** First name only on the seat labels («ضاري الامير» → «ضاري»): «الامير» is everyone's. */
 const seatFirstName = (name: string) => name.trim().split(/\s+/)[0] || name;
 
+/** Seat labels nudged sideways (% of the seat's width) so they clear their neighbours. Only the label moves. */
+const SEAT_LABEL_SHIFT_PCT: Partial<Record<string, number>> = { eisa: 28, saqr: 26, mishari: -24 };
+
 /**
  * Seat labels that still overlap after shortening: the higher one is lifted just above the other.
  * Measured on the page (names and seat sizes vary), runs before paint so nothing jumps.
@@ -273,6 +276,7 @@ const seatFirstName = (name: string) => name.trim().split(/\s+/)[0] || name;
 function unstackSeatLabels() {
   const els = Array.from(document.querySelectorAll<HTMLElement>('[data-seat-label]'));
   els.forEach((el) => (el.style.transform = 'translate(-50%, 0px)'));
+  // (the sideways nudge is in `left`, so lifting only touches the vertical)
   const items = els
     .map((el) => ({ el, r: el.getBoundingClientRect() }))
     .filter((x) => x.r.width > 0)
@@ -948,10 +952,14 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
               <div
                 dir="rtl"
                 data-seat-label=""
-                style={{ transition: 'opacity 0.6s ease, border-color 0.6s ease', transform: 'translate(-50%, 0px)' }}
-                className={`pointer-events-none absolute -top-[18px] sm:-top-6 left-1/2 z-20 inline-flex items-center gap-[3px] rounded-full px-1.5 py-[1px] text-[8.5px] sm:text-[10px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
+                style={{
+                  transition: 'opacity 0.6s ease, border-color 0.6s ease',
+                  transform: 'translate(-50%, 0px)',
+                  left: `${50 + (SEAT_LABEL_SHIFT_PCT[char.id] || 0)}%`,
+                }}
+                className={`pointer-events-none absolute -top-[18px] sm:-top-6 z-20 inline-flex items-center gap-[3px] rounded-full px-1.5 py-[1px] ${isSelf ? 'text-[8px] sm:text-[9.5px]' : 'text-[8.5px] sm:text-[10px]'} font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
                   isSelf
-                    ? 'border border-[#D4AF37] bg-[#140C07]/95 text-[#F3D98B] shadow-[0_0_10px_rgba(212,175,55,0.45)]'
+                    ? 'border border-[#D4AF37]/80 bg-[#140C07]/95 text-[#F3D98B]'
                     : isOnline
                       ? 'border border-[#D4AF37]/30 bg-[#140C07]/90 text-[#F7EFE4]'
                       : 'border border-white/10 bg-[#120A06]/70 text-[#B9A590] opacity-65'
@@ -1098,7 +1106,8 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                   src={BOT_SEATED_SRC}
                   alt=""
                   draggable={false}
-                  className="relative block w-full select-none transition-[filter] duration-700 group-active:scale-[0.98]"
+                  // 85% of the seat, to the right and a touch lower: his head stays clear of صقر's face.
+                  className="relative ml-auto block w-[85%] translate-y-[4%] select-none transition-[filter] duration-700 group-active:scale-[0.98]"
                   style={{ filter: asleep ? 'brightness(0.55) saturate(0.6)' : undefined }}
                 />
                 {asleep && (
