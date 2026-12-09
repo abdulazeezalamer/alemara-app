@@ -596,7 +596,7 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; uid?: string; onExit: ()
                         </button>
                         <input
                           type="range"
-                          min={0}
+                          min={0.1}
                           max={1}
                           step={0.05}
                           value={vol.volume}

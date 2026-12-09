@@ -18,7 +18,8 @@ export function loadGameVolume(): GameVolume {
   try {
     const v = JSON.parse(localStorage.getItem(VOL_KEY) || 'null') as Partial<GameVolume> | null;
     return {
-      volume: typeof v?.volume === 'number' ? Math.max(0, Math.min(1, v.volume)) : 0.8,
+      // A slider left at 0 made the games silent with the speaker icon still «on»: silence is «mute» only.
+      volume: typeof v?.volume === 'number' && v.volume >= 0.1 ? Math.min(1, v.volume) : 0.8,
       muted: !!v?.muted,
     };
   } catch {
