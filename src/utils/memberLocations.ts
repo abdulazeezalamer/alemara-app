@@ -236,6 +236,13 @@ export function fetchAreaName(lat: number, lng: number): Promise<string | null> 
 export const directionsUrl = (lat: number, lng: number) =>
   `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
 
+/** «وديني له»: the same point in Waze, Google Maps or Apple Maps (they open the app if it's installed). */
+export const NAV_APPS = [
+  { id: 'waze', label: 'Waze', url: (lat: number, lng: number) => `https://waze.com/ul?ll=${lat},${lng}&navigate=yes` },
+  { id: 'google', label: 'خرائط Google', url: (lat: number, lng: number) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving` },
+  { id: 'apple', label: 'خرائط آبل', url: (lat: number, lng: number) => `https://maps.apple.com/?daddr=${lat},${lng}&dirflg=d` },
+] as const;
+
 /** "🔥 ٣ من الربع مجتمعين الحين قرب حي النرجس". */
 export const gatheringLabel = (count: number, area?: string | null) =>
   `🔥 ${countOfFriends(count)} مجتمعين الحين${area ? ` قرب ${area}` : ''}`;

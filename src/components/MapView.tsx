@@ -26,7 +26,7 @@ import {
   MAJLIS_RADIUS_M,
   NEAR_ME_RADIUS_M,
   agoLabel,
-  directionsUrl,
+  NAV_APPS,
   distanceLabel,
   distanceMeters,
   gatheringLabel,
@@ -326,6 +326,9 @@ const MemberSheet: React.FC<{
   const area = useAreaName(p.lat, p.lng);
   const status = getStatusMeta(p.member.statusLocation);
   const gold = (I: typeof MapPin) => <I weight="duotone" color={GOLD} className="h-[18px] w-[18px]" />;
+  // «وديني له»: asks every time which app (Waze / Google / Apple). For an approximate location it goes
+  // to that same approximate point (the area), never more exact than what he chose to share.
+  const [pickNav, setPickNav] = useState(false);
 
   return (
     <SheetShell onClose={onClose}>
@@ -380,7 +383,7 @@ const MemberSheet: React.FC<{
       </div>
 
       {!p.isMe && (
-        <div className={`grid gap-2 ${p.precise ? 'grid-cols-3' : 'grid-cols-2'}`}>
+        <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => onMessage(p.member)}
@@ -397,17 +400,38 @@ const MemberSheet: React.FC<{
             <Phone weight="duotone" color={GOLD} className="h-6 w-6" />
             اتصال
           </button>
-          {p.precise && (
-            <a
-              href={directionsUrl(p.lat, p.lng)}
-              target="_blank"
-              rel="noreferrer"
-              className="flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-2xl border border-[#D4AF37]/35 bg-[#2B1D13] text-[13px] font-extrabold text-[#F3D98B] active:scale-[0.97]"
-            >
-              <NavigationArrow weight="duotone" color={GOLD} className="h-6 w-6 -scale-x-100" />
-              وديني له
-            </a>
-          )}
+          <button
+            type="button"
+            onClick={() => setPickNav((v) => !v)}
+            aria-expanded={pickNav}
+            className={`flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-2xl border text-[13px] font-extrabold text-[#F3D98B] active:scale-[0.97] ${
+              pickNav ? 'border-[#D4AF37] bg-[#3A2717]' : 'border-[#D4AF37]/35 bg-[#2B1D13]'
+            }`}
+          >
+            <NavigationArrow weight="duotone" color={GOLD} className="h-6 w-6 -scale-x-100" />
+            {p.precise ? 'وديني له' : 'وديني للمنطقة'}
+          </button>
+        </div>
+      )}
+      {!p.isMe && pickNav && (
+        <div className="chat-fade-in space-y-2 rounded-2xl border border-[#D4AF37]/25 bg-[#140C07] p-3">
+          <p className="text-[12.5px] font-bold text-[#CDBA9C]">
+            {p.precise ? 'وش تفتح فيه الطريق؟' : 'موقعه تقريبي: يوديك للمنطقة، والباقي اتصل عليه 📞'}
+          </p>
+          <div className="grid grid-cols-3 gap-2">
+            {NAV_APPS.map((a) => (
+              <a
+                key={a.id}
+                href={a.url(p.lat, p.lng)}
+                target="_blank"
+                rel="noreferrer"
+                onClick={() => setPickNav(false)}
+                className="flex min-h-[48px] items-center justify-center rounded-xl border border-[#D4AF37]/35 bg-[#2B1D13] px-1 text-center text-[13px] font-extrabold text-[#F3D98B] active:scale-[0.97]"
+              >
+                {a.label}
+              </a>
+            ))}
+          </div>
         </div>
       )}
     </SheetShell>
