@@ -222,16 +222,25 @@ export const GamesView: React.FC<{
         <button
           type="button"
           onClick={() => setActiveGame('retro')}
-          className="relative overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-gradient-to-l from-[#0B2A5B] via-[#1E130C] to-[#5B0B12] p-5 text-right space-y-3 shadow-lg hover:border-[#D4AF37] transition-colors md:col-span-2"
+          className="relative min-h-[190px] overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#0B1430] text-right shadow-lg hover:border-[#D4AF37] transition-colors md:col-span-2 md:min-h-[260px]"
         >
-          <GameController weight="duotone" className="h-9 w-9 text-[#D4AF37]" />
-          <h2 className="font-display text-base font-extrabold text-[#F7EFE4]">
-            ألعاب سيجا ونينتندو
-          </h2>
-          <p className="text-xs leading-relaxed text-[#E8DAC6]">
-            ميغا درايف، ماستر سيستم، قيم قير، NES، سوبر نينتندو، قيم بوي و GBA — ضيف ألعابك والعبها هنا مع أزرار وحفظ.
-          </p>
-          <span className="inline-block text-xs font-extrabold text-[#D4AF37]">افتح الألعاب</span>
+          {/* Art: a 90s console in the majlis (Azeez's picture); the right side is dark for the text. */}
+          <img
+            src="/retro/card.webp"
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover object-left"
+          />
+          <div aria-hidden className="absolute inset-0 bg-[linear-gradient(to_left,rgba(11,20,48,0.96)_0%,rgba(11,20,48,0.88)_50%,rgba(11,20,48,0.35)_72%,rgba(11,20,48,0)_88%)] md:bg-[linear-gradient(to_left,rgba(11,20,48,0.95)_0%,rgba(11,20,48,0.7)_40%,rgba(11,20,48,0)_65%)]" />
+          <div className="relative ml-auto flex w-[62%] flex-col items-start gap-2 p-5 md:w-[50%]" dir="rtl">
+            <GameController weight="duotone" className="h-8 w-8 text-[#D4AF37]" />
+            <h2 className="font-display text-base font-extrabold text-[#F7EFE4] [text-shadow:0_1px_6px_rgba(0,0,0,0.8)]">
+              ألعاب سيجا ونينتندو
+            </h2>
+            <p className="text-xs leading-relaxed text-[#E8DAC6] [text-shadow:0_1px_4px_rgba(0,0,0,0.9)]">
+              ميغا درايف، ماستر سيستم، قيم قير، NES، سوبر نينتندو، قيم بوي و GBA — ضيف ألعابك والعبها هنا مع أزرار وحفظ.
+            </p>
+            <span className="inline-block text-xs font-extrabold text-[#D4AF37]">افتح الألعاب</span>
+          </div>
         </button>
       </GamesSection>
     </div>
