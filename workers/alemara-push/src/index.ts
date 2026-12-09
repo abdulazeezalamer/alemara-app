@@ -62,6 +62,8 @@ import {
   systemPrompt,
   takeFace,
   takeGroup,
+  hijriToday,
+  EID_LINES,
   type BotFace,
   type Turn,
 } from './bot';
@@ -111,6 +113,7 @@ export default {
       if (url.pathname === '/push') return await handlePush(req, env, ctx, claims, cors);
       if (url.pathname === '/turn') return await handleTurn(env, claims, cors);
       if (url.pathname === '/bot') return await handleBot(req, env, claims, cors);
+      if (url.pathname === '/hijri') return await handleHijri(req, env, claims, cors);
       return json({ error: 'not found' }, 404, cors);
     } catch (err) {
       console.error('request failed', err);
@@ -123,6 +126,7 @@ export default {
     ctx.waitUntil(runAdhan(env, at).catch((e) => console.error('adhan failed', e)));
     // The cron runs every minute for the adhan; the reminders run once an hour (fewer Firestore reads).
     ctx.waitUntil(botIntroOnce(env).catch((e) => console.error('bot intro failed', e)));
+    ctx.waitUntil(botEidGreeting(env).catch((e) => console.error('bot eid failed', e)));
     if (new Date(at).getUTCMinutes() === 0) {
       ctx.waitUntil(runReminders(env).catch((e) => console.error('reminders failed', e)));
       ctx.waitUntil(sweepTempMedia(env).catch((e) => console.error('media sweep failed', e)));
@@ -320,6 +324,52 @@ async function handleBot(req: Request, env: Env, claims: Claims, cors: Record<st
   );
   await kvPut(env, countKey, String(used + 1), 2 * DAY_S);
   return json({ ok: true, did: 'answer' }, 200, cors);
+}
+
+/* ============================== /hijri ============================== */
+
+const HIJRI_KEY = 'hijri:offset';
+async function hijriOffset(env: Env): Promise<number> {
+  // KV, kept 10 minutes in this isolate (the admin changes it maybe twice a year).
+  const hit = mem.get(HIJRI_KEY);
+  let raw: unknown = hit && Date.now() - hit.at < 600_000 ? hit.value : undefined;
+  if (raw === undefined) {
+    raw = (env.ALEMARA_KV ? await env.ALEMARA_KV.get(HIJRI_KEY).catch(() => null) : null) || '0';
+    mem.set(HIJRI_KEY, { at: Date.now(), value: raw });
+  }
+  const v = Number(raw);
+  return Number.isFinite(v) ? Math.max(-2, Math.min(2, Math.round(v))) : 0;
+}
+
+/** POST {}: the admin's Hijri day shift (Iraq's sighting vs Umm al-Qura). POST {offset} (admin): set it. */
+async function handleHijri(req: Request, env: Env, claims: Claims, cors: Record<string, string>) {
+  const caller = await loadCaller(env, claims);
+  if (!caller.approved && !caller.guest) return json({ error: 'not a member' }, 403, cors);
+  const body = (await req.json().catch(() => null)) as { offset?: unknown } | null;
+  if (body && body.offset !== undefined) {
+    if (!caller.admin) return json({ error: 'admin only' }, 403, cors);
+    const v = Math.max(-2, Math.min(2, Math.round(Number(body?.offset) || 0)));
+    await env.ALEMARA_KV?.put(HIJRI_KEY, String(v));
+    mem.set(HIJRI_KEY, { at: Date.now(), value: String(v) });
+    return json({ ok: true, offset: v }, 200, cors);
+  }
+  return json({ offset: await hijriOffset(env) }, 200, { ...cors, 'Cache-Control': 'no-store' });
+}
+
+/** First day of each Eid, from 8 am Baghdad: the bot greets the group once (KV mark per Hijri year). */
+async function botEidGreeting(env: Env) {
+  if (!env.GEMINI_API_KEY) return; // the bot isn't set up
+  if (new Date(Date.now() + 3 * 3600_000).getUTCHours() < 8) return;
+  const h = hijriToday(await hijriOffset(env));
+  if (!h) return;
+  const kind = h.month === 10 && h.day === 1 ? 'fitr' : h.month === 12 && h.day === 10 ? 'adha' : null;
+  if (!kind) return;
+  const mark = `bot:eid:${kind}:${h.year}`;
+  if (await kvGet(env, mark)) return;
+  await kvPut(env, mark, '1', 400 * DAY_S);
+  await writeBotMessage(env, 'group', '', EID_LINES[kind], 'party', `bot_eid_${kind}_${h.year}`).catch((e) => {
+    if (!/ALREADY_EXISTS|FAILED_PRECONDITION|\b409\b/.test(String((e as Error)?.message || e))) throw e;
+  });
 }
 
 /* ============================== Caller ============================== */

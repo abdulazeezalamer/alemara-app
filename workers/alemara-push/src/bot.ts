@@ -163,3 +163,26 @@ export const LINES = {
   limit: 'خلّصت رسايلك معي اليوم 😅 نكمل بكرة إن شاء الله.',
   wake: 'هاه؟ 😴 صحيتني… أبشر، ',
 };
+
+/* ---- Hijri (Umm al-Qura, shifted by the admin's offset in KV) ---- */
+export function hijriToday(offsetDays: number, ms = Date.now()): { year: number; month: number; day: number } | null {
+  try {
+    const f = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', {
+      day: 'numeric',
+      month: 'numeric',
+      year: 'numeric',
+      timeZone: 'Asia/Baghdad',
+    });
+    const parts = f.formatToParts(new Date(ms + offsetDays * 86_400_000));
+    const n = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+    const r = { year: n('year'), month: n('month'), day: n('day') };
+    return Number.isFinite(r.month) && Number.isFinite(r.day) ? r : null;
+  } catch {
+    return null;
+  }
+}
+
+export const EID_LINES = {
+  fitr: 'عيدكم مبارك يا الربع 🎉\nتقبّل الله منا ومنكم صالح الأعمال، وكل عام وأنتم بخير وعساكم من عوّاده 🤍',
+  adha: 'عيدكم مبارك يا الربع 🐑🎉\nتقبّل الله منا ومنكم ومن الحجاج، وكل عام وأنتم بخير 🤍',
+};
