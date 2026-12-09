@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { MapPin, MapTrifold, NavigationArrow } from '@phosphor-icons/react';
 import { useAreaName } from '../utils/LocationSharing';
+import { NAV_APPS } from '../utils/memberLocations';
 
 /**
  * Location messages: a small static OpenStreetMap picture (free standard tiles, a few
@@ -120,6 +121,17 @@ export const LocationBubble: React.FC<{
     );
   }
   const name = placeName || looked;
+  return <LocationBubbleBody lat={lat!} lng={lng!} name={name} onOpen={onOpen} />;
+};
+
+/** The bubble itself: map, place name, «افتح بالخريطة» and «وديني له» (asks Waze / Google / Apple every time). */
+const LocationBubbleBody: React.FC<{ lat: number; lng: number; name?: string | null; onOpen?: () => void }> = ({
+  lat,
+  lng,
+  name,
+  onOpen,
+}) => {
+  const [pickNav, setPickNav] = useState(false);
   return (
     <div className="w-[240px] max-w-full overflow-hidden rounded-[14px]">
       <button type="button" onClick={onOpen} className="block w-full" aria-label="افتح الموقع بالخريطة">
@@ -129,14 +141,43 @@ export const LocationBubble: React.FC<{
         <MapPin weight="duotone" color={GOLD} className="h-4 w-4 shrink-0" />
         <span className="truncate text-[13px] font-bold text-[#F1E6D4]">{name || 'موقع'}</span>
       </div>
-      <button
-        type="button"
-        onClick={onOpen}
-        className="mx-2 mb-1 mt-1.5 flex h-9 w-[calc(100%-1rem)] items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/35 bg-black/20 text-[13px] font-extrabold text-[#F3D98B] active:scale-[0.98]"
-      >
-        <MapTrifold weight="duotone" className="h-4 w-4" />
-        افتح بالخريطة
-      </button>
+      <div className="mx-2 mb-1 mt-1.5 grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="flex h-9 items-center justify-center gap-1 rounded-xl border border-[#D4AF37]/35 bg-black/20 text-[12.5px] font-extrabold text-[#F3D98B] active:scale-[0.98]"
+        >
+          <MapTrifold weight="duotone" className="h-4 w-4" />
+          بالخريطة
+        </button>
+        <button
+          type="button"
+          onClick={() => setPickNav((v) => !v)}
+          aria-expanded={pickNav}
+          className={`flex h-9 items-center justify-center gap-1 rounded-xl border text-[12.5px] font-extrabold text-[#F3D98B] active:scale-[0.98] ${
+            pickNav ? 'border-[#D4AF37] bg-[#3A2717]' : 'border-[#D4AF37]/35 bg-black/20'
+          }`}
+        >
+          <NavigationArrow weight="duotone" className="h-4 w-4 -scale-x-100" />
+          وديني له
+        </button>
+      </div>
+      {pickNav && (
+        <div className="chat-fade-in mx-2 mb-1.5 grid grid-cols-3 gap-1.5">
+          {NAV_APPS.map((a) => (
+            <a
+              key={a.id}
+              href={a.url(lat, lng)}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => setPickNav(false)}
+              className="flex h-9 items-center justify-center rounded-xl border border-[#D4AF37]/35 bg-[#2B1D13] px-0.5 text-center text-[11.5px] font-extrabold leading-tight text-[#F3D98B] active:scale-[0.97]"
+            >
+              {a.label}
+            </a>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
