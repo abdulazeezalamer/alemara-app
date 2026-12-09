@@ -8,16 +8,19 @@ import { BOT_SEATED_SRC, BOT_UID } from './bot';
  *    online list, which every phone already gets: nothing is read or written for this);
  *  - with nothing going on for a while, opens his laptop: code bits float up and the screen's light
  *    plays on his face;
+ *  - every minute or so he sips his tea (steam drawn in code), then goes back to what he was doing;
  *  - asleep at night (dimmed, Zzz).
  */
 
 const WAVE_SRC = '/bot/seated-wave.webp';
 const LAPTOP_SRC = '/bot/seated-laptop.webp';
+const TEA_SRC = '/bot/seated-tea.webp';
+const SIP_MS = 2600;
 const WAVE_MS = 3200;
 const IDLE_MS = 20_000;
 const GLYPHS = ['</>', '{ }', '01', '⚙', '10', '=>', '#', '()'];
 
-type Pose = 'idle' | 'wave' | 'laptop';
+type Pose = 'idle' | 'wave' | 'laptop' | 'tea';
 
 const firstName = (n: string) => n.trim().split(/\s+/)[0] || n;
 
@@ -52,6 +55,29 @@ export const BotSeat: React.FC<{
       scheduleIdle();
     }, WAVE_MS);
   };
+
+  // A sip of tea every 50–80 s (idle or at the laptop), then back to what he was doing.
+  const poseRef = useRef<Pose>('wave');
+  poseRef.current = pose;
+  useEffect(() => {
+    let t: number | undefined;
+    let back: number | undefined;
+    const next = () => {
+      t = window.setTimeout(() => {
+        const was = poseRef.current;
+        if (!asleep && (was === 'idle' || was === 'laptop')) {
+          setPose('tea');
+          back = window.setTimeout(() => setPose((p) => (p === 'tea' ? was : p)), SIP_MS);
+        }
+        next();
+      }, 50_000 + Math.random() * 30_000);
+    };
+    next();
+    return () => {
+      window.clearTimeout(t);
+      window.clearTimeout(back);
+    };
+  }, [asleep]);
 
   // Opening the diwaniya: a wave for me.
   useEffect(() => {
@@ -114,6 +140,7 @@ export const BotSeat: React.FC<{
         <img src={BOT_SEATED_SRC} alt="" draggable={false} className={imgClass} style={{ opacity: shown === 'idle' ? 1 : 0 }} />
         <img src={WAVE_SRC} alt="" draggable={false} className={imgClass} style={{ opacity: shown === 'wave' ? 1 : 0 }} />
         <img src={LAPTOP_SRC} alt="" draggable={false} className={imgClass} style={{ opacity: shown === 'laptop' ? 1 : 0 }} />
+        <img src={TEA_SRC} alt="" draggable={false} className={imgClass} style={{ opacity: shown === 'tea' ? 1 : 0 }} />
       </div>
 
       {/* Effects, above the night darkness (z 14), in the picture's own box */}
@@ -168,6 +195,18 @@ export const BotSeat: React.FC<{
               </span>
             ))}
           </>
+        )}
+        {shown === 'tea' && (
+          // Steam off the tea glass (held at his visor)
+          <span className="absolute" style={{ left: '44%', top: '19%', width: '10%', height: '12%' }}>
+            {[0, 1, 2].map((i) => (
+              <span
+                key={i}
+                className="bot-steam absolute bottom-0 block rounded-full"
+                style={{ left: `${i * 32}%`, width: '28%', height: '100%', animationDelay: `${i * 0.45}s` }}
+              />
+            ))}
+          </span>
         )}
         {asleep && (
           <span className="bot-zzz absolute right-[14%] top-[2%] text-[11px] font-black text-[#F3D98B] sm:text-[14px]">

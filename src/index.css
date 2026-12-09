@@ -659,3 +659,17 @@ select {
   .amb-sway, .amb-flicker, .amb-twinkle, .amb-flutter, .amb-bob, .bot-glyph, .bot-screenlight { animation: none; }
   .amb-confetti { display: none; }
 }
+/* Steam off the bot's tea (BotSeat.tsx) */
+@keyframes bot-steam {
+  0% { opacity: 0; transform: translateY(40%) scaleY(.6); }
+  30% { opacity: .75; }
+  100% { opacity: 0; transform: translateY(-90%) translateX(15%) scaleY(1.2); }
+}
+.bot-steam {
+  background: linear-gradient(to top, rgba(255,255,255,0), rgba(255,255,255,.95) 45%, rgba(255,255,255,0));
+  filter: blur(1.5px);
+  border-radius: 50%;
+  animation: bot-steam 1.6s ease-out infinite;
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) { .bot-steam { animation: none; } }
