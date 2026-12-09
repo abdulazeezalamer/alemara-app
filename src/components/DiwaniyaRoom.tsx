@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BOT_MEMBER, BOT_SEATED_SRC, botAsleep } from '../bot/bot';
 import {
   Bell,
@@ -263,6 +263,35 @@ const GatheringFeedCard: React.FC<{
   );
 };
 
+/** First name only on the seat labels («ضاري الامير» → «ضاري»): «الامير» is everyone's. */
+const seatFirstName = (name: string) => name.trim().split(/\s+/)[0] || name;
+
+/**
+ * Seat labels that still overlap after shortening: the higher one is lifted just above the other.
+ * Measured on the page (names and seat sizes vary), runs before paint so nothing jumps.
+ */
+function unstackSeatLabels() {
+  const els = Array.from(document.querySelectorAll<HTMLElement>('[data-seat-label]'));
+  els.forEach((el) => (el.style.transform = 'translate(-50%, 0px)'));
+  const items = els
+    .map((el) => ({ el, r: el.getBoundingClientRect() }))
+    .filter((x) => x.r.width > 0)
+    .sort((a, b) => b.r.bottom - a.r.bottom);
+  const placed: { left: number; right: number; top: number; bottom: number }[] = [];
+  for (const { el, r } of items) {
+    let top = r.top;
+    const h = r.height;
+    for (let pass = 0; pass < 6; pass++) {
+      const hit = placed.find((p) => r.left < p.right + 2 && r.right > p.left - 2 && top < p.bottom + 1 && top + h > p.top - 1);
+      if (!hit) break;
+      top = hit.top - h - 2;
+    }
+    const lift = Math.round(r.top - top);
+    if (lift > 0) el.style.transform = `translate(-50%, -${lift}px)`;
+    placed.push({ left: r.left, right: r.right, top, bottom: top + h });
+  }
+}
+
 export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   currentUid,
   currentMember,
@@ -341,6 +370,15 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
     getPreloadedCharAspects()
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  // Keep the seat labels from sitting on each other (every render: names, seats and sizes change).
+  useLayoutEffect(() => {
+    unstackSeatLabels();
+  });
+  useEffect(() => {
+    const onResize = () => unstackSeatLabels();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const showStoriesStrip = stories.enabled && !isGuest;
   const roomShiftPx = useMemo(() => {
@@ -909,8 +947,9 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
               {/* Name & status pill directly above character's head */}
               <div
                 dir="rtl"
-                style={{ transition: 'opacity 0.6s ease, border-color 0.6s ease' }}
-                className={`pointer-events-none absolute -top-5 sm:-top-6 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
+                data-seat-label=""
+                style={{ transition: 'opacity 0.6s ease, border-color 0.6s ease', transform: 'translate(-50%, 0px)' }}
+                className={`pointer-events-none absolute -top-[18px] sm:-top-6 left-1/2 z-20 inline-flex items-center gap-[3px] rounded-full px-1.5 py-[1px] text-[8.5px] sm:text-[10px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
                   isSelf
                     ? 'border border-[#D4AF37] bg-[#140C07]/95 text-[#F3D98B] shadow-[0_0_10px_rgba(212,175,55,0.45)]'
                     : isOnline
@@ -921,11 +960,11 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                 {linkedMember && (
                   <StatusPhosphorIcon
                     status={linkedMember.statusLocation}
-                    className="h-3 w-3 shrink-0"
+                    className="h-2.5 w-2.5 shrink-0"
                   />
                 )}
-                <span className="max-w-[66px] sm:max-w-[78px] truncate">
-                  {labelName}
+                <span className="max-w-[58px] sm:max-w-[72px] truncate">
+                  {seatFirstName(labelName)}
                 </span>
                 {linkedMember && majlisUids.has(linkedMember.uid) && (
                   <span aria-label="بالمجلس الصوتي" className="text-[10px] leading-none">🎙</span>
@@ -992,7 +1031,8 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           >
             <div
               dir="rtl"
-              style={{ transition: 'opacity 0.6s ease' }}
+              data-seat-label=""
+              style={{ transition: 'opacity 0.6s ease', transform: 'translate(-50%, 0px)' }}
               className={`pointer-events-none absolute -top-5 sm:-top-6 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
                 activeGuest.uid === currentUid
                   ? 'border border-[#D4AF37] bg-[#140C07]/95 text-[#F3D98B]'
@@ -1038,14 +1078,16 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
               >
                 <div
                   dir="rtl"
-                  className={`pointer-events-none absolute -top-5 sm:-top-6 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
+                  data-seat-label=""
+                  style={{ transform: 'translate(-50%, 0px)' }}
+                  className={`pointer-events-none absolute -top-[18px] sm:-top-6 left-1/2 z-20 inline-flex items-center gap-[3px] rounded-full px-1.5 py-[1px] text-[8.5px] sm:text-[10px] font-bold leading-tight whitespace-nowrap shadow-md backdrop-blur-sm ${
                     asleep
                       ? 'border border-white/10 bg-[#120A06]/70 text-[#B9A590] opacity-75'
                       : 'border border-[#D4AF37]/35 bg-[#140C07]/90 text-[#F7EFE4]'
                   }`}
                 >
-                  <span>🤖</span>
-                  <span>{asleep ? 'البوت نايم' : 'بوت عبدالعزيز'}</span>
+                  <span className="text-[9px] leading-none">🤖</span>
+                  <span>{asleep ? 'البوت نايم' : 'البوت'}</span>
                 </div>
                 <div
                   aria-hidden="true"
@@ -1086,7 +1128,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
             >
               <span
                 dir="rtl"
-                className="inline-flex items-center gap-1 rounded-full border border-dashed border-[#D4AF37]/65 bg-[#140C07]/85 px-2 py-1 text-[9px] sm:text-[10px] font-bold text-[#F3D98B] shadow-lg group-hover:bg-[#2A1B12] group-active:scale-95 transition-transform"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-dashed border-[#D4AF37]/65 bg-[#140C07]/85 px-2 py-1 text-[9px] sm:text-[10px] font-bold text-[#F3D98B] shadow-lg group-hover:bg-[#2A1B12] group-active:scale-95 transition-transform"
               >
                 <UserPlus weight="duotone" className="h-3.5 w-3.5 text-[#D4AF37] shrink-0" />
                 <span>اعزم ضيف</span>
