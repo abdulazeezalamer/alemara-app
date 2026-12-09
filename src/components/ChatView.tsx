@@ -1520,6 +1520,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
       .filter((t) => t.targetId === activeThreadId)
       .map((t) => ({ uid: t.uid, name: t.name, targetId: t.targetId, isTyping: true, updatedAt: null }) as TypingIndicator),
   ];
+  // «يكتب…» shows under the last message: bring it up above the composer when I'm at the bottom
+  // (group and private; from the live hub, nothing read or written).
+  const typersKey = activeTypers.map((t) => t.uid).sort().join(',');
+  useEffect(() => {
+    if (typersKey && stickToBottomRef.current) {
+      // After the bubble has rendered.
+      requestAnimationFrame(() => scrollFeedToBottom(true));
+    }
+  }, [typersKey, scrollFeedToBottom]);
   // Each member's colour in the diwaniya chat (worked out from the member list, nothing stored).
   const colorByUid = useMemo(() => memberColors(members), [members]);
   const approvedPeers = members.filter(
