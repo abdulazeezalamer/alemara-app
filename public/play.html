@@ -59,7 +59,7 @@
   </head>
   <body>
     <div id="game"></div>
-    <div id="status">يجهّز المحاكي...</div>
+    <div id="status" hidden></div>
     <script>
       /*
        * الإمارة — one game, isolated from the app (React, the service worker).
@@ -79,6 +79,36 @@
         var CDN = 'https://cdn.emulatorjs.org/' + EJS_VERSION + '/data/';
         var ORIGIN = location.origin;
         var statusEl = document.getElementById('status');
+
+        /*
+         * Every AudioContext the emulator makes, whatever it calls it inside (versions differ):
+         * the constructor is wrapped before EmulatorJS loads, so a tap can always resume them.
+         */
+        var madeContexts = [];
+        ['AudioContext', 'webkitAudioContext'].forEach(function (name) {
+          var Orig = window[name];
+          if (typeof Orig !== 'function') return;
+          var Wrapped = function (opts) {
+            var ctx = opts === undefined ? new Orig() : new Orig(opts);
+            madeContexts.push(ctx);
+            try {
+              ctx.addEventListener('statechange', function () {
+                setTimeout(reportAudio, 50);
+              });
+            } catch (err) {}
+            // Made during (or right after) a tap: try at once.
+            try {
+              if (ctx.state !== 'running') ctx.resume().catch(function () {});
+            } catch (err) {}
+            setTimeout(reportAudio, 300);
+            return ctx;
+          };
+          Wrapped.prototype = Orig.prototype;
+          try {
+            Object.setPrototypeOf(Wrapped, Orig);
+          } catch (err) {}
+          window[name] = Wrapped;
+        });
         var booted = false;
         var started = false;
         var volume = 1;
@@ -105,7 +135,9 @@
         }
         function audioContexts() {
           var e = emu();
-          var out = [];
+          var out = madeContexts.filter(function (c) {
+            return c && c.state !== 'closed';
+          });
           try {
             var AL = e && e.Module && e.Module.AL;
             if (AL && AL.currentCtx && AL.currentCtx.audioCtx) out.push(AL.currentCtx.audioCtx);
@@ -124,7 +156,8 @@
           return false;
         }
         function reportAudio() {
-          post({ t: 'audio', locked: started && !paused && audioLocked() });
+          if (!started) return;
+          post({ t: 'audio', locked: !paused && audioLocked() });
         }
         /* Called synchronously from a tap (here or in the app). */
         /* iPhone on silent mutes game sound: mark this as playback (like a video) inside the tap. */
@@ -321,14 +354,13 @@
             setTimeout(reportAudio, 300);
           };
 
-          // Loading text and errors are shown by the app, in Arabic.
+          // Loading text is shown by the app, in Arabic (this page stays quiet so they don't overlap).
           var watch = setInterval(function () {
             var e = emu();
             if (!e) return;
             if (e.failedToStart) {
               clearInterval(watch);
               var why = (e.textElem && e.textElem.innerText) || '';
-              setStatus('ما اشتغلت اللعبة 😕');
               post({ t: 'error', msg: why });
               return;
             }
@@ -343,7 +375,6 @@
           s.src = CDN + 'loader.js';
           s.onerror = function () {
             clearInterval(watch);
-            setStatus('ما قدرت أحمّل المحاكي، تأكد من النت.');
             post({ t: 'error', msg: 'loader' });
           };
           document.body.appendChild(s);
