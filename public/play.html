@@ -55,11 +55,44 @@
       #status[hidden] {
         display: none;
       }
+      /* iPhone: the sound opens only with a tap on THIS page (taps on the app's pad don't count). */
+      #sound {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        background: rgba(0, 0, 0, 0.45);
+        border: 0;
+        color: #fff;
+        font: 800 17px/1.4 Tajawal, Cairo, system-ui, sans-serif;
+        direction: rtl;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #sound[hidden] {
+        display: none;
+      }
+      #sound .pill {
+        padding: 12px 22px;
+        border-radius: 999px;
+        background: linear-gradient(#f0cf7c, #c99a3a);
+        color: #1a110b;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+      }
+      #sound .diag {
+        font: 500 10px/1.3 ui-monospace, Menlo, monospace;
+        color: rgba(255, 255, 255, 0.55);
+        direction: ltr;
+      }
     </style>
   </head>
   <body>
     <div id="game"></div>
     <div id="status" hidden></div>
+    <button id="sound" type="button" hidden><span class="pill">🔊 اضغط عشان يطلع الصوت</span><span class="diag"></span></button>
     <script>
       /*
        * الإمارة — one game, isolated from the app (React, the service worker).
@@ -155,9 +188,21 @@
           for (var i = 0; i < list.length; i++) if (list[i].state !== 'running') return true;
           return false;
         }
+        var soundBtn = document.getElementById('sound');
+        function diagText() {
+          var list = audioContexts();
+          var e = emu();
+          var t = 'ctx ' + list.length + ': ' + list.map(function (c) { return c.state + '@' + (c.sampleRate || '?'); }).join(', ');
+          try { t += ' | session ' + (navigator.audioSession ? navigator.audioSession.type : '-'); } catch (err) {}
+          t += ' | vol ' + (e && typeof e.volume === 'number' ? e.volume : '?') + (muted ? ' muted' : '');
+          return t;
+        }
         function reportAudio() {
           if (!started) return;
-          post({ t: 'audio', locked: !paused && audioLocked() });
+          var locked = !paused && !muted && audioLocked();
+          soundBtn.hidden = !locked;
+          if (locked) soundBtn.querySelector('.diag').textContent = diagText();
+          post({ t: 'audio', locked: locked });
         }
         /* Called synchronously from a tap (here or in the app). */
         /* iPhone on silent mutes game sound: mark this as playback (like a video) inside the tap. */
@@ -185,10 +230,25 @@
           playThroughSilentSwitch();
           if (paused) return;
           audioContexts().forEach(function (c) {
-            if (c.state !== 'running') c.resume().catch(function () {});
+            try {
+              if (c.state !== 'running') c.resume().catch(function () {});
+              // iPhone wants a sound actually started inside the tap: one silent sample.
+              var src = c.createBufferSource();
+              src.buffer = c.createBuffer(1, 1, c.sampleRate || 44100);
+              src.connect(c.destination);
+              src.start(0);
+            } catch (err) {}
           });
           setTimeout(reportAudio, 120);
+          setTimeout(reportAudio, 600);
         };
+        ['touchend', 'click'].forEach(function (ev) {
+          soundBtn.addEventListener(ev, function (e) {
+            e.preventDefault();
+            window.alemaraUnlockAudio();
+          });
+        });
+        setInterval(reportAudio, 1500);
         document.addEventListener('pointerdown', window.alemaraUnlockAudio, true);
         document.addEventListener('touchend', window.alemaraUnlockAudio, true);
 

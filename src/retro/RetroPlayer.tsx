@@ -423,7 +423,9 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; uid?: string; onExit: ()
           src="/play.html"
           title={game.title}
           allow="autoplay; fullscreen"
-          className="absolute border-0"
+          // While the sound is locked the frame comes above the pad: its own «اضغط للصوت» button
+          // must get the tap itself (iPhone ignores taps made outside the frame).
+          className={`absolute border-0 ${status === 'playing' && audioLocked && running && !vol.muted ? 'z-[4]' : ''}`}
           style={{ left: s.x, top: s.y, width: s.w, height: s.h }}
           data-testid="game-frame"
         />
@@ -466,17 +468,7 @@ export const RetroPlayer: React.FC<{ game: PlayRequest; uid?: string; onExit: ()
           </button>
         )}
 
-        {status === 'playing' && audioLocked && running && !vol.muted && (
-          <button
-            type="button"
-            onClick={unlock}
-            dir="rtl"
-            className="absolute z-[3] rounded-full bg-black/70 px-3 py-1.5 text-xs font-bold text-white ring-1 ring-white/20"
-            style={{ left: s.x + s.w / 2, top: s.y + s.h - 40, transform: 'translateX(-50%)' }}
-          >
-            🔊 اضغط عشان يطلع الصوت
-          </button>
-        )}
+        {/* The «اضغط للصوت» button is drawn inside the frame (play.html), so the tap counts there. */}
 
         {!editing && (
           <button
