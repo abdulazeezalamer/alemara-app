@@ -125,8 +125,7 @@ export interface DiwaniyaCharacterSlot {
   breathDelaySec: number;
 }
 
-export const DIWANIYA_ASSETS_BASE_URL =
-  'https://cdn.jsdelivr.net/gh/abdulazeezalamer/alemara-assets@2feff8e';
+export const DIWANIYA_ASSETS_BASE_URL = '/diwaniya';
 
 export const DIWANIYA_ROOM_BG = `${DIWANIYA_ASSETS_BASE_URL}/diwaniya_bg.webp`;
 
@@ -166,8 +165,8 @@ export const DIWANIYA_CHARACTERS: DiwaniyaCharacterSlot[] = [
   {
     id: 'dhari',
     name: 'ضاري',
-    // With the bisht (Dec 2026): kept in the app (public/diwaniya), not the assets CDN.
-    imageSrc: '/diwaniya/dhari.webp',
+    // With the bisht (Dec 2026).
+    imageSrc: `${DIWANIYA_ASSETS_BASE_URL}/dhari.webp`,
     leftPct: 51.59,
     widthPct: 16.67,
     feetYPct: 39.77,
