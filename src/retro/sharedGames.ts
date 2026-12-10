@@ -40,8 +40,11 @@ export function useSharedGamesState(enabled: boolean): { list: SharedGame[]; rea
   const [state, setState] = useState<{ list: SharedGame[]; ready: boolean }>({ list: [], ready: false });
   useEffect(() => {
     if (!enabled) return;
+    // includeMetadataChanges: the "from the server now" answer comes even when nothing changed
+    // (without it, the admin's sync waited forever when the list on his phone was already right).
     return onSnapshot(
       query(collection(db, 'sharedGames'), limit(100)),
+      { includeMetadataChanges: true },
       (snap) =>
         setState({
           ready: !snap.metadata.fromCache,
