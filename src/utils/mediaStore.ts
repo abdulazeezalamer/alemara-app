@@ -37,6 +37,9 @@ export function r2Enabled(): boolean {
 }
 
 /** Uploads to R2. Returns null (never throws) when R2 isn't available, so the caller falls back. */
+/** Why the last R2 upload failed (status or error), for the admin's shelf box. */
+export let lastR2Error = '';
+
 export async function uploadToR2(
   blob: Blob,
   kind: string,
@@ -63,15 +66,21 @@ export async function uploadToR2(
     });
     if (res.status === 503) {
       r2Ready = false;
+      lastR2Error = 'R2 503';
       return null;
     }
-    if (!res.ok) return null;
+    if (!res.ok) {
+      lastR2Error = `R2 ${res.status}${res.status === 413 ? ' (كبيرة)' : res.status === 403 ? ' (ممنوع)' : ''}`;
+      return null;
+    }
+    lastR2Error = '';
     const j = (await res.json()) as { key?: string; size?: number };
     if (!j.key) return null;
     r2Ready = true;
     return { key: j.key, size: Number(j.size || blob.size) };
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') throw e;
+    lastR2Error = `R2: ${String((e as Error)?.message || e).slice(0, 60)}`;
     return null;
   }
 }

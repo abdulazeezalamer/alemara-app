@@ -204,7 +204,10 @@ body {
 body {
   -webkit-user-select: none;
   user-select: none;
-  touch-action: manipulation;
+  /* Scroll freely, no pinch or double-tap zoom. This replaced a document-wide touchmove listener
+     ({passive:false}) that made Android Chrome wait for the page on every finger move: scrolling
+     stopped half-way on heavy pages (the games page) unless flung hard. */
+  touch-action: pan-x pan-y;
 }
 *,
 *::before,

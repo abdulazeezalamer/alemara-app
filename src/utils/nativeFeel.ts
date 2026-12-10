@@ -30,17 +30,40 @@ export function installNativeAppBehaviour(): void {
   document.addEventListener('gesturechange', stopGesture, { passive: false });
   document.addEventListener('gestureend', stopGesture, { passive: false });
 
-  // Multi-finger pinch on browsers that ignore user-scalable=no.
-  document.addEventListener(
-    'touchmove',
-    (e) => {
+  // Multi-finger pinch: `touch-action: pan-x pan-y` on body (index.css) stops it everywhere.
+  // Only iPhones (which may ignore it for pinch) get a listener, and only while two fingers are
+  // down: a {passive:false} touchmove on the whole page made Android Chrome wait for the page on
+  // every finger move, so scrolling stopped half-way on heavy pages.
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (ios) {
+    const stopPinch = (e: TouchEvent) => {
       if (e.touches.length > 1) e.preventDefault();
-    },
-    { passive: false }
-  );
+    };
+    let on = false;
+    document.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length > 1 && !on) {
+          on = true;
+          document.addEventListener('touchmove', stopPinch, { passive: false });
+        }
+      },
+      { passive: true }
+    );
+    document.addEventListener(
+      'touchend',
+      (e) => {
+        if (e.touches.length < 2 && on) {
+          on = false;
+          document.removeEventListener('touchmove', stopPinch);
+        }
+      },
+      { passive: true }
+    );
+  }
 
-  // Double-tap zoom is disabled by `touch-action: manipulation` on body (index.css),
-  // which keeps fast repeated taps on buttons working.
+  // Double-tap zoom is off too with `touch-action: pan-x pan-y` on body (index.css), which keeps
+  // fast repeated taps on buttons working.
   document.addEventListener('dblclick', (e) => {
     if (!isEditable(e.target)) e.preventDefault();
   });

@@ -214,12 +214,16 @@ const RetroLauncher: React.FC<{
   const mine = useMemo(() => games.filter((g) => !g.sharedId), [games]);
 
   // «رف عبدالعزيز»: the admin's shelf goes up for everyone by itself (new games, covers, deletions).
-  useEffect(() => {
+  const [syncErrors, setSyncErrors] = useState<string[]>([]);
+  const runSync = () => {
     if (!isAdmin || !currentUid || !loaded || !sharedReady) return;
     void syncShelf(currentUid, mine, sharedAll, setSyncNote).then((errs) => {
-      if (errs.length) setErrors((cur) => [...cur, ...errs]);
+      if (errs.length) setSyncErrors(errs);
     });
-  }, [isAdmin, currentUid, loaded, sharedReady, mine, sharedAll]);
+  };
+  useEffect(runSync, [isAdmin, currentUid, loaded, sharedReady, mine, sharedAll]); // eslint-disable-line react-hooks/exhaustive-deps
+  const upCount = mine.filter((g) => sharedAll.some((s) => s.sourceId === g.id)).length;
+  const notUp = mine.filter((g) => !sharedAll.some((s) => s.sourceId === g.id));
   const visible = useMemo(() => sortGames(mine.filter(match), sort), [mine, sort, q]); // eslint-disable-line react-hooks/exhaustive-deps
   const favorites = visible.filter((g) => g.favorite);
   const sharedVisible = sortGames(sharedGames.filter(match), sort);
@@ -344,7 +348,38 @@ const RetroLauncher: React.FC<{
         </p>
       )}
       {busy && <p className="text-xs font-bold text-[#F3D98B]">{busy}</p>}
-      {syncNote && <p className="text-[11px] font-bold text-[#B9A590]">⬆️ {syncNote}</p>}
+      {/* The admin's view of «رف عبدالعزيز»: how much of his shelf his brothers have */}
+      {isAdmin && loaded && mine.length > 0 && (
+        <div className="rounded-2xl border border-[#D4AF37]/30 bg-[#1E130C] p-3 text-right">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-extrabold text-[#F3D98B]">
+              {!sharedReady
+                ? '⏳ رفّك عند الشباب: ينتظر رد السيرفر…'
+                : upCount === mine.length
+                  ? `✅ رفّك كامل عند الشباب (${mine.length})`
+                  : `رفّك عند الشباب: ${upCount} من ${mine.length}`}
+            </p>
+            {sharedReady && upCount < mine.length && !syncNote && (
+              <button
+                type="button"
+                onClick={runSync}
+                className="shrink-0 rounded-xl bg-[#D4AF37] px-3 py-1.5 text-xs font-extrabold text-[#1A110B]"
+              >
+                ارفع الحين
+              </button>
+            )}
+          </div>
+          {syncNote && <p className="mt-1.5 text-[11px] font-bold text-[#B9A590]">⬆️ {syncNote}</p>}
+          {!syncNote && notUp.length > 0 && sharedReady && (
+            <p className="mt-1.5 text-[11px] text-[#B9A590]">ما ارتفعت: {notUp.map((g) => g.title).join('، ')}</p>
+          )}
+          {syncErrors.map((e) => (
+            <p key={e} className="mt-1 text-[11px] font-bold text-red-300">
+              {e}
+            </p>
+          ))}
+        </div>
+      )}
       {errors.map((e) => (
         <p key={e} className="text-xs font-bold text-red-300">
           {e}

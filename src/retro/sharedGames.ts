@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { collection, deleteDoc, doc, getDoc, limit, onSnapshot, query, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
 import { deleteMediaAsset, fetchChunkedBlobUrl, uploadChunkedBlobAsset } from '../utils/media';
+import { lastR2Error } from '../utils/mediaStore';
 import { identifyRom, displayName } from './identify';
 import { readRomFile, titleFromFileName } from './romFile';
 import { getRom, kvGet, kvSet, putRom, type RetroGame } from './romStore';
@@ -179,13 +180,18 @@ export async function publishShelfGame(uid: string, g: RetroGame, onProgress?: (
   // Already up (a list that was a step behind): never send the whole file twice.
   if ((await getDoc(doc(db, 'sharedGames', shelfDocId(g.id))).catch(() => null))?.exists()) return;
   if (rom.size > SHARED_MAX_BYTES) throw new Error(`${g.title}: أكبر من 64 ميقا.`);
-  const mediaId = await uploadChunkedBlobAsset({
-    ownerUid: uid,
-    kind: 'game_rom',
-    mimeType: 'application/octet-stream',
-    blob: rom,
-    onProgress,
-  });
+  let mediaId = '';
+  try {
+    mediaId = await uploadChunkedBlobAsset({
+      ownerUid: uid,
+      kind: 'game_rom',
+      mimeType: 'application/octet-stream',
+      blob: rom,
+      onProgress,
+    });
+  } catch (e) {
+    throw new Error(`${(e as Error).message || 'ما انرفعت'}${lastR2Error ? ` [${lastR2Error}]` : ''}`);
+  }
   let coverMediaId = '';
   if (g.customCover) coverMediaId = await uploadCover(uid, g.customCover).catch(() => '');
   const data: Record<string, unknown> = {

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { hubBusy } from '../realtime/hub';
 
 /**
@@ -30,11 +30,34 @@ function typing(): boolean {
   return Boolean((el as HTMLInputElement).value || el.textContent);
 }
 
-async function reloadToNew(build: string) {
-  // Never loop: one try per new build per tab.
+/* A newer build waiting while the screen is busy (e.g. the games tab): the games page shows
+   «نزل تحديث جديد، اضغط عشان تكمّل» and the member taps it himself. Never reloads by itself. */
+let waitingBuild: string | null = null;
+const waitingListeners = new Set<() => void>();
+function setWaiting(b: string | null) {
+  if (b === waitingBuild) return;
+  waitingBuild = b;
+  waitingListeners.forEach((fn) => fn());
+}
+export function useWaitingUpdate(): string | null {
+  return useSyncExternalStore(
+    (fn) => {
+      waitingListeners.add(fn);
+      return () => waitingListeners.delete(fn);
+    },
+    () => waitingBuild
+  );
+}
+/** The member tapped the bar: update now (his own tap, so no loop guard). */
+export function applyWaitingUpdate() {
+  if (waitingBuild) void reloadToNew(waitingBuild, true);
+}
+
+async function reloadToNew(build: string, tapped = false) {
+  // Never loop: one try per new build per tab (a tap on the bar may always try again).
   const key = `alemara:updated-to:${build}`;
   try {
-    if (sessionStorage.getItem(key)) return;
+    if (sessionStorage.getItem(key) && !tapped) return;
     sessionStorage.setItem(key, '1');
   } catch {
     // no storage: still fine, the build check below stops a loop once the new copy runs
@@ -74,9 +97,11 @@ export function useAppUpdate(busy: boolean) {
       window.clearTimeout(retry);
       if (!pending || stopped) return;
       if (busyRef.current || hubBusy() || typing() || document.visibilityState !== 'visible') {
+        setWaiting(busyRef.current ? pending : null);
         retry = window.setTimeout(tryApply, BUSY_RETRY_MS);
         return;
       }
+      setWaiting(null);
       void reloadToNew(pending);
     };
 

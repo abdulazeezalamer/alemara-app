@@ -7,6 +7,7 @@ import { Se2d } from '../games/se2d/Se2dGame';
 import type { Member } from '../types/diwaniya';
 
 import { RetroLauncherLazy as RetroLauncher } from '../lazyParts';
+import { UpdateBar } from './UpdateBar';
 import { ChunkBoundary } from '../utils/lazyChunk';
 import { GameController } from '@phosphor-icons/react';
 
@@ -110,6 +111,10 @@ export const GamesView: React.FC<{
 
   if (activeGame === 'retro') {
     return (
+      <>
+      <div className="mx-auto mb-3 max-w-3xl">
+        <UpdateBar />
+      </div>
       <ChunkBoundary>
       <React.Suspense
         fallback={<div className="py-16 text-center text-sm text-[#B9A590]">يجهّز الألعاب...</div>}
@@ -122,12 +127,14 @@ export const GamesView: React.FC<{
         />
       </React.Suspense>
       </ChunkBoundary>
+      </>
     );
   }
 
 
   return (
     <div className="space-y-4 pb-6 max-w-3xl mx-auto">
+      <UpdateBar />
       <div className="flex items-center gap-2.5">
         <GameController weight="duotone" className="h-7 w-7 text-[#D4AF37] shrink-0" />
         <div>
@@ -145,7 +152,7 @@ export const GamesView: React.FC<{
       <GamesSection emoji="🃏" title="الورق">
         {/* Not playable yet: the cover with «قريباً… جار العمل». */}
         <div className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg" aria-label="هاند ٧٥، قريباً">
-          <img src="/hand/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" />
+          <img src="/hand/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
           <div className="flex items-center justify-between gap-2 p-4">
             <h2 className="sr-only">هاند 75</h2>
             <p className="text-xs leading-relaxed text-[#E8DAC6]">الهاند على قوانينا: النزول بـ٧٥، اثنين أو أربعة، ضد الربع أو الكمبيوتر.</p>
@@ -161,7 +168,7 @@ export const GamesView: React.FC<{
             onClick={() => setActiveGame('plot4')}
             className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#0E0B09] text-right shadow-lg hover:border-[#D4AF37] transition-colors"
           >
-            <img src="/plot4/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" />
+            <img src="/plot4/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
             <div className="space-y-1.5 p-4">
               <h2 className="sr-only">Plot4</h2>
               <p className="text-xs leading-relaxed text-[#E8DAC6]">
@@ -177,7 +184,7 @@ export const GamesView: React.FC<{
             onClick={() => setActiveGame('colorize')}
             className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#070B16] text-right shadow-lg hover:border-[#D4AF37] transition-colors"
           >
-            <img src="/colorize/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" />
+            <img src="/colorize/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
             <div className="space-y-1.5 p-4">
               <h2 className="sr-only">Colorize</h2>
               <p className="text-xs leading-relaxed text-[#E8DAC6]">
@@ -193,7 +200,7 @@ export const GamesView: React.FC<{
             onClick={() => setActiveGame('arcane')}
             className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg hover:border-[#D4AF37] transition-colors"
           >
-            <img src="/arcane/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" />
+            <img src="/arcane/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
             <div className="space-y-1.5 p-4">
               <h2 className="sr-only">Arcane Decks</h2>
               <p className="text-xs leading-relaxed text-[#E8DAC6]">
@@ -209,7 +216,7 @@ export const GamesView: React.FC<{
             onClick={() => setActiveGame('se2d')}
             className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#15171A] text-right shadow-lg hover:border-[#D4AF37] transition-colors"
           >
-            <img src="/se2d/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" />
+            <img src="/se2d/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
             <div className="space-y-1.5 p-4">
               <h2 className="sr-only">SE2D</h2>
               <p className="text-xs leading-relaxed text-[#E8DAC6]">
