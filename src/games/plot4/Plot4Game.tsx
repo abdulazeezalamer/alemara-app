@@ -39,6 +39,7 @@ import {
   watchPair,
   type Plot4Game as OnlineGame,
   markRematch,
+  newMatchId,
 } from './online';
 import { buzz, settings, sfx, unlockAudio } from './sfx';
 import { INVITE_SECONDS } from '../invites';
@@ -1198,7 +1199,8 @@ function OnlineMatch(props: { id: string; uid: string; members: Member[]; onBack
             theirName={name(oppIdx)}
             api={{
               watch: watchGame,
-              create: () => challenge({ uid: props.uid, name: name(oppIdx === 1 ? 0 : 1) }, { uid: g.players[oppIdx], name: name(oppIdx) }),
+              newId: newMatchId,
+              create: (id: string) => challenge({ uid: props.uid, name: name(oppIdx === 1 ? 0 : 1) }, { uid: g.players[oppIdx], name: name(oppIdx) }, id),
               mark: markRematch,
               answer,
               cancel: (x) => resign(x, props.uid),

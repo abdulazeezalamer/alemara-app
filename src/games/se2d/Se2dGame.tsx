@@ -33,7 +33,7 @@ import {
   type TableState,
   type TurnResult,
 } from './engine';
-import { answer, challenge, finishGame, indexOf, joinShots, leave, markRematch, rematch, starterOf, watchGame, watchMyGames, type Se2dGame } from './online';
+import { answer, challenge, finishGame, indexOf, joinShots, leave, markRematch, newMatchId, rematch, starterOf, watchGame, watchMyGames, type Se2dGame } from './online';
 
 /**
  * SE2D — three discs each on a street floor with a manhole in the middle (rules and numbers from
@@ -1080,7 +1080,8 @@ function OnlineSe2d({ id, uid, members, onBack, onSwitch }: { id: string; uid: s
               theirName={name}
               api={{
                 watch: watchGame,
-                create: () => challenge({ uid, name: members.find((x) => x.uid === uid)?.displayName || g.names[me as 0 | 1] || 'واحد' }, { uid: g.players[them], name }),
+                newId: newMatchId,
+                create: (id: string) => challenge({ uid, name: members.find((x) => x.uid === uid)?.displayName || g.names[me as 0 | 1] || 'واحد' }, { uid: g.players[them], name }, id),
                 mark: markRematch,
                 answer,
                 cancel: (x) => leave(x, uid),

@@ -179,10 +179,12 @@ interface RematchMatch extends MatchLike {
 
 export interface RematchApi<G extends RematchMatch> {
   watch: (id: string, cb: (g: G | null) => void) => () => void;
-  /** A new challenge from me to him (sends the banner and the push too). */
-  create: () => Promise<string>;
-  /** Points the finished match at the new one. */
-  mark: (oldId: string, newId: string) => Promise<void>;
+  /** A fresh match id, claimed on the old match before the match is made. */
+  newId: () => string;
+  /** A new challenge from me to him with that id (sends the banner and the push too). */
+  create: (id: string) => Promise<string>;
+  /** Points the finished match at the new one; fails if he asked first (first ask wins). */
+  mark: (oldId: string, newId: string, uid: string) => Promise<void>;
   answer: (g: G, accept: boolean) => Promise<void>;
   cancel: (g: G) => Promise<void>;
 }
@@ -197,6 +199,7 @@ export function RematchBar<G extends RematchMatch>(props: { old: G; uid: string;
   const [mine, setMine] = useState('');
   const [busy, setBusy] = useState(false);
   const [next, setNext] = useState<G | null>(null);
+  const [tooSoon, setTooSoon] = useState(false);
   // His ask (on the old match) wins over mine if we both pressed at once.
   const id = old.rematch && old.rematch !== mine ? old.rematch : mine || old.rematch;
 
@@ -230,12 +233,22 @@ export function RematchBar<G extends RematchMatch>(props: { old: G; uid: string;
   useSecondTick(Boolean(waiting));
   const secs = next ? Math.max(0, Math.ceil(inviteLeftMs(next) / 1000)) : 0;
 
+  // Claim first, then make the match: if we both press at once the server keeps only the first
+  // claim, so only one match (and one banner, one push) ever exists. The loser sees «يبي إعادة».
   const ask = async () => {
     setBusy(true);
+    setTooSoon(false);
     try {
-      const nid = await api.create();
+      const nid = api.newId();
+      try {
+        await api.mark(old.id, nid, uid);
+      } catch {
+        // He asked first: his ask shows here on its own. Otherwise it's just too soon after his.
+        setTooSoon(true);
+        return;
+      }
       setMine(nid);
-      await api.mark(old.id, nid);
+      await api.create(nid);
     } finally {
       setBusy(false);
     }
@@ -280,7 +293,7 @@ export function RematchBar<G extends RematchMatch>(props: { old: G; uid: string;
   }
   const refused = next && next.players[0] === uid && (next.status === 'declined' || next.status === 'invite');
   return row(
-    refused ? 'ما قبل هالمرة' : '',
+    refused ? 'ما قبل هالمرة' : tooSoon ? 'استنّ شوي وحاول مرة ثانية' : '',
     <button type="button" disabled={busy} className={gold} onClick={() => void ask()}>
       <ArrowClockwise weight="bold" className="h-4 w-4" /> {busy ? '…' : refused ? 'اطلب مرة ثانية' : 'إعادة التحدي'}
     </button>

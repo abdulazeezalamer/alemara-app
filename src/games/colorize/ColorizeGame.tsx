@@ -25,7 +25,7 @@ import {
 } from './engine';
 import { INVITE_SECONDS } from '../invites';
 import { InviteCard, RematchBar, inviteLabel, useLiveMatches } from '../challengeKit';
-import { answer, challenge, finishCleared, indexOf, joinLive, leave, markRematch, reportFinal, watchGame, watchMyGames, type ColorizeGame } from './online';
+import { answer, challenge, finishCleared, indexOf, joinLive, leave, markRematch, newMatchId, reportFinal, watchGame, watchMyGames, type ColorizeGame } from './online';
 
 const toAr = (n: number) => n.toLocaleString('ar-EG');
 
@@ -839,7 +839,8 @@ function OnlineColorize({ id, uid, members, onBack, onSwitch }: { id: string; ui
               theirName={name}
               api={{
                 watch: watchGame,
-                create: () => challenge({ uid, name: meName }, { uid: g.players[them], name }),
+                newId: newMatchId,
+                create: (id: string) => challenge({ uid, name: meName }, { uid: g.players[them], name }, id),
                 mark: markRematch,
                 answer,
                 cancel: (x) => leave(x, uid),

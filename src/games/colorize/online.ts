@@ -53,8 +53,14 @@ export const indexOf = (g: ColorizeGame, uid: string): 0 | 1 | -1 => (g.players[
 const TITLE = 'Colorize 🔵';
 const ref = (id: string) => doc(db, 'colorizeGames', id);
 
-export async function challenge(me: { uid: string; name: string }, them: { uid: string; name: string }): Promise<string> {
-  const id = createSafeId('cz');
+/** A new match id (a rematch claims it on the old match before the match is made). */
+export const newMatchId = () => createSafeId('cz');
+
+export async function challenge(
+  me: { uid: string; name: string },
+  them: { uid: string; name: string },
+  id: string = newMatchId()
+): Promise<string> {
   await setDoc(ref(id), {
     players: [me.uid, them.uid],
     names: [me.name.slice(0, 60), them.name.slice(0, 60)],
@@ -180,8 +186,9 @@ export function watchMyGames(uid: string, cb: (list: ColorizeGame[]) => void) {
 }
 
 /** «إعادة التحدي» from the end screen (see challengeKit's RematchBar). */
-export async function markRematch(oldId: string, newId: string) {
-  await updateDoc(ref(oldId), { rematch: newId, updatedAt: serverTimestamp() });
+/** Claims the rematch on the finished match. Fails if he asked first (rules: first ask wins). */
+export async function markRematch(oldId: string, newId: string, uid: string) {
+  await updateDoc(ref(oldId), { rematch: newId, rematchBy: uid, updatedAt: serverTimestamp() });
 }
 
 /* ---------------- the live line (hub) ---------------- */

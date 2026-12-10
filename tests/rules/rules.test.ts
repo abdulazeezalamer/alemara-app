@@ -569,10 +569,14 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('se2d: second match on', assertSucceeds(updateDoc(doc(B, 'se2dGames/s3'), { status: 'playing', updatedAt: serverTimestamp() })));
   await t('se2d: the end', assertSucceeds(updateDoc(doc(A, 'se2dGames/s1'), { status: 'done', winner: 'p0', reason: 'ten', updatedAt: serverTimestamp() })));
   await t('se2d: after the end denied', assertFails(updateDoc(doc(B, 'se2dGames/s1'), { winner: 'p1', updatedAt: serverTimestamp() })));
-  await t('se2d: rematch pointer on a finished match', assertSucceeds(updateDoc(doc(B, 'se2dGames/s1'), { rematch: 's9', updatedAt: serverTimestamp() })));
-  await t('se2d: rematch pointer can\'t carry other changes', assertFails(updateDoc(doc(B, 'se2dGames/s1'), { rematch: 's8', winner: 'p1', updatedAt: serverTimestamp() })));
-  await t('se2d: outsider rematch pointer denied', assertFails(updateDoc(doc(C, 'se2dGames/s1'), { rematch: 's7', updatedAt: serverTimestamp() })));
-  await t('se2d: rematch pointer on a match still on denied', assertFails(updateDoc(doc(A, 'se2dGames/s3'), { rematch: 's7', updatedAt: serverTimestamp() })));
+  await t('se2d: rematch pointer on a finished match', assertSucceeds(updateDoc(doc(B, 'se2dGames/s1'), { rematch: 's9', rematchBy: 'bob', updatedAt: serverTimestamp() })));
+  await t('se2d: rematch pointer can\'t carry other changes', assertFails(updateDoc(doc(B, 'se2dGames/s1'), { rematch: 's8', rematchBy: 'bob', winner: 'p1', updatedAt: serverTimestamp() })));
+  await t('se2d: outsider rematch pointer denied', assertFails(updateDoc(doc(C, 'se2dGames/s1'), { rematch: 's7', rematchBy: 'carol', updatedAt: serverTimestamp() })));
+  await t('se2d: rematch pointer on a match still on denied', assertFails(updateDoc(doc(A, 'se2dGames/s3'), { rematch: 's7', rematchBy: 'alice', updatedAt: serverTimestamp() })));
+  await t('se2d: both ask at once, the second ask denied', assertFails(updateDoc(doc(A, 'se2dGames/s1'), { rematch: 's8', rematchBy: 'alice', updatedAt: serverTimestamp() })));
+  await t('se2d: rematch in his name denied', assertFails(updateDoc(doc(A, 'se2dGames/s1'), { rematch: 's8', rematchBy: 'bob', updatedAt: serverTimestamp() })));
+  await t('se2d: rematch pointer without who denied', assertFails(updateDoc(doc(B, 'se2dGames/s1'), { rematch: 's8', updatedAt: serverTimestamp() })));
+  await t('se2d: asking again after his no', assertSucceeds(updateDoc(doc(B, 'se2dGames/s1'), { rematch: 's10', rematchBy: 'bob', updatedAt: serverTimestamp() })));
   await t('se2d: invite to the inbox', assertSucceeds(setDoc(doc(A, 'gameInvites/bob'), { game: 'se2d', gameId: 's1', from: 'alice', fromName: 'A', at: serverTimestamp() })));
 
   // Colorize between two members (the live race goes through the hub).
@@ -588,7 +592,8 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('colorize: outsider reads denied', assertFails(getDoc(doc(C, 'colorizeGames/c1'))));
   await t('colorize: the end', assertSucceeds(updateDoc(doc(B, 'colorizeGames/c1'), { final: [7, 9], status: 'done', winner: 'p0', reason: 'time', updatedAt: serverTimestamp() })));
   await t('colorize: after the end denied', assertFails(updateDoc(doc(B, 'colorizeGames/c1'), { winner: 'p1', updatedAt: serverTimestamp() })));
-  await t('colorize: rematch pointer', assertSucceeds(updateDoc(doc(A, 'colorizeGames/c1'), { rematch: 'c9', updatedAt: serverTimestamp() })));
+  await t('colorize: rematch pointer', assertSucceeds(updateDoc(doc(A, 'colorizeGames/c1'), { rematch: 'c9', rematchBy: 'alice', updatedAt: serverTimestamp() })));
+  await t('colorize: second ask at once denied', assertFails(updateDoc(doc(B, 'colorizeGames/c1'), { rematch: 'c8', rematchBy: 'bob', updatedAt: serverTimestamp() })));
   await t('colorize: invite to the inbox', assertSucceeds(setDoc(doc(A, 'gameInvites/bob'), { game: 'colorize', gameId: 'c1', from: 'alice', fromName: 'A', at: serverTimestamp() })));
 
   // Challenge inbox: the challenger writes it, the challenged reads and clears it.

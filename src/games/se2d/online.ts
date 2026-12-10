@@ -49,8 +49,14 @@ export const starterOf = (g: Se2dGame): 0 | 1 => (g.seed % 2 === 0 ? 0 : 1);
 
 const TITLE = 'SE2D 🪙';
 
-export async function challenge(me: { uid: string; name: string }, them: { uid: string; name: string }): Promise<string> {
-  const id = createSafeId('se');
+/** A new match id (a rematch claims it on the old match before the match is made). */
+export const newMatchId = () => createSafeId('se');
+
+export async function challenge(
+  me: { uid: string; name: string },
+  them: { uid: string; name: string },
+  id: string = newMatchId()
+): Promise<string> {
   await setDoc(doc(db, 'se2dGames', id), {
     players: [me.uid, them.uid],
     names: [me.name.slice(0, 60), them.name.slice(0, 60)],
@@ -238,6 +244,7 @@ export function joinShots(gid: string, to: string, cb: ShotLine) {
 
 /** «إعادة التحدي» from the end screen: the finished match points at the new one (one write), so
  * the other phone, already watching it, sees the ask right there. */
-export async function markRematch(oldId: string, newId: string) {
-  await updateDoc(doc(db, 'se2dGames', oldId), { rematch: newId, updatedAt: serverTimestamp() });
+/** Claims the rematch on the finished match. Fails if he asked first (rules: first ask wins). */
+export async function markRematch(oldId: string, newId: string, uid: string) {
+  await updateDoc(doc(db, 'se2dGames', oldId), { rematch: newId, rematchBy: uid, updatedAt: serverTimestamp() });
 }

@@ -48,8 +48,14 @@ function toGame(id: string, d: Record<string, unknown>): ArcaneGame {
 
 export const indexOf = (g: ArcaneGame, uid: string): 0 | 1 | -1 => (g.players[0] === uid ? 0 : g.players[1] === uid ? 1 : -1);
 
-export async function challenge(me: { uid: string; name: string }, them: { uid: string; name: string }): Promise<string> {
-  const id = createSafeId('ad');
+/** A new match id (a rematch claims it on the old match before the match is made). */
+export const newMatchId = () => createSafeId('ad');
+
+export async function challenge(
+  me: { uid: string; name: string },
+  them: { uid: string; name: string },
+  id: string = newMatchId()
+): Promise<string> {
   await setDoc(doc(db, 'arcaneGames', id), {
     players: [me.uid, them.uid],
     names: [me.name.slice(0, 60), them.name.slice(0, 60)],
@@ -193,6 +199,7 @@ export function watchMyGames(uid: string, cb: (list: ArcaneGame[]) => void) {
 
 /** «إعادة التحدي» from the end screen: the finished match points at the new one (one write), so
  * the other phone, already watching it, sees the ask right there. */
-export async function markRematch(oldId: string, newId: string) {
-  await updateDoc(doc(db, 'arcaneGames', oldId), { rematch: newId, updatedAt: serverTimestamp() });
+/** Claims the rematch on the finished match. Fails if he asked first (rules: first ask wins). */
+export async function markRematch(oldId: string, newId: string, uid: string) {
+  await updateDoc(doc(db, 'arcaneGames', oldId), { rematch: newId, rematchBy: uid, updatedAt: serverTimestamp() });
 }

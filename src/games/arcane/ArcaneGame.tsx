@@ -4,7 +4,7 @@ import type { Member } from '../../types/diwaniya';
 import { FaceCircle } from '../../components/FaceCircle';
 import { recordGameResult } from '../gameStats';
 import { buzz, settings, sfx, unlockAudio } from '../plot4/sfx';
-import { answer, challenge, indexOf, leave, markRematch, rematch, reportLeft, sendAttack, watchGame, watchMyGames, type ArcaneGame } from './online';
+import { answer, challenge, indexOf, leave, markRematch, newMatchId, rematch, reportLeft, sendAttack, watchGame, watchMyGames, type ArcaneGame } from './online';
 import { INVITE_SECONDS } from '../invites';
 import { InviteCard, RematchBar, inviteLabel, useLiveMatches } from '../challengeKit';
 import { Sword } from '@phosphor-icons/react';
@@ -686,7 +686,8 @@ function OnlineArcane({ id, uid, members, onBack, onSwitch }: { id: string; uid:
               theirName={name}
               api={{
                 watch: watchGame,
-                create: () => challenge({ uid, name: members.find((x) => x.uid === uid)?.displayName || g.names[me as 0 | 1] || 'واحد' }, { uid: g.players[them], name }),
+                newId: newMatchId,
+                create: (id: string) => challenge({ uid, name: members.find((x) => x.uid === uid)?.displayName || g.names[me as 0 | 1] || 'واحد' }, { uid: g.players[them], name }, id),
                 mark: markRematch,
                 answer,
                 cancel: (x) => leave(x, uid),

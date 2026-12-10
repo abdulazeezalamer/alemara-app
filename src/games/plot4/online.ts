@@ -70,8 +70,14 @@ function toGame(id: string, d: Record<string, unknown>): Plot4Game {
   };
 }
 
-export async function challenge(me: { uid: string; name: string }, them: { uid: string; name: string }): Promise<string> {
-  const id = createSafeId('p4');
+/** A new match id (a rematch claims it on the old match before the match is made). */
+export const newMatchId = () => createSafeId('p4');
+
+export async function challenge(
+  me: { uid: string; name: string },
+  them: { uid: string; name: string },
+  id: string = newMatchId()
+): Promise<string> {
   await setDoc(doc(db, 'plot4Games', id), {
     players: [me.uid, them.uid],
     names: [me.name.slice(0, 60), them.name.slice(0, 60)],
@@ -312,6 +318,7 @@ export function watchMyGames(uid: string, cb: (games: Plot4Game[]) => void) {
 
 /** «إعادة التحدي» from the end screen: the finished match points at the new one (one write), so
  * the other phone, already watching it, sees the ask right there. */
-export async function markRematch(oldId: string, newId: string) {
-  await updateDoc(doc(db, 'plot4Games', oldId), { rematch: newId, updatedAt: serverTimestamp() });
+/** Claims the rematch on the finished match. Fails if he asked first (rules: first ask wins). */
+export async function markRematch(oldId: string, newId: string, uid: string) {
+  await updateDoc(doc(db, 'plot4Games', oldId), { rematch: newId, rematchBy: uid, updatedAt: serverTimestamp() });
 }

@@ -1135,12 +1135,18 @@ service cloud.firestore {
 
     // «إعادة التحدي» from the end screen: a finished match may only gain a pointer to the new
     // match (one of its two players writes it), so the other phone sees the ask in place.
+    // First ask wins: the pointer is written before the new match exists, and only if nobody else
+    // asked in the last 75 s (an invite lives 60 s). Both pressing at once used to make two matches.
     function isRematchMark() {
       return existing().status in ['done', 'declined'] &&
         request.auth.uid in existing().players &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rematch', 'updatedAt']) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rematch', 'rematchBy', 'updatedAt']) &&
         incoming().rematch is string && isValidId(incoming().rematch) &&
-        incoming().updatedAt == request.time;
+        incoming().rematchBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (existing().get('rematch', '') == '' ||
+          existing().get('rematchBy', '') == request.auth.uid ||
+          request.time > existing().updatedAt + duration.value(75, 's'));
     }
 
     // 11a. «Plot4»: one match between two members (players[0] is red and starts).
