@@ -12,7 +12,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebaseConfig';
 import { VALIDATION_LIMITS } from '../types/diwaniya';
-import { cacheDelete, cacheGet, cachePut, deleteFromR2, disableR2, downloadFromR2, r2Enabled, uploadToR2 } from './mediaStore';
+import { boxartToR2, cacheDelete, cacheGet, cachePut, deleteFromR2, disableR2, downloadFromR2, r2Enabled, uploadToR2 } from './mediaStore';
 
 const memoryMediaCache = new Map<string, string>();
 const memoryVoiceBlobUrlCache = new Map<string, string>();
@@ -42,6 +42,14 @@ async function writeR2MediaDoc(params: {
     disableR2();
     return false;
   }
+}
+
+/** Admin: a game's automatic cover, kept in our R2 as a chat_image media doc (one write). */
+export async function saveBoxartAsMedia(ownerUid: string, url: string): Promise<{ mediaId: string; size: number }> {
+  const r2 = await boxartToR2(url);
+  const mediaId = createSafeId('mx');
+  await writeR2Doc({ mediaId, ownerUid, kind: 'chat_image', mimeType: r2.type, r2: { key: r2.key, size: r2.size } });
+  return { mediaId, size: r2.size };
 }
 
 async function writeR2Doc(params: {

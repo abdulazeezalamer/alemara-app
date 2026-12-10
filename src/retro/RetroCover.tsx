@@ -101,7 +101,6 @@ export const RetroCover: React.FC<{
         <img
           src={src}
           alt={title}
-          loading="lazy"
           decoding="async"
           draggable={false}
           referrerPolicy="no-referrer"

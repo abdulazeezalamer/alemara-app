@@ -57,7 +57,8 @@ const sharedAsGame = (sg: SharedGame, local?: RetroGame): RetroGame =>
     size: sg.size,
     officialName: sg.officialName,
     year: sg.year,
-    addedAt: 0,
+    // When he put it up (so «آخر لعب» sorts it with the rest)
+    addedAt: (sg as SharedGame & { createdAt?: { toMillis?: () => number } }).createdAt?.toMillis?.() || 0,
     plays: 0,
     sharedId: sg.id,
   };
@@ -224,9 +225,10 @@ const RetroLauncher: React.FC<{
   useEffect(runSync, [isAdmin, currentUid, loaded, sharedReady, mine, sharedAll]); // eslint-disable-line react-hooks/exhaustive-deps
   const upCount = mine.filter((g) => sharedAll.some((s) => s.sourceId === g.id)).length;
   const notUp = mine.filter((g) => !sharedAll.some((s) => s.sourceId === g.id));
-  const visible = useMemo(() => sortGames(mine.filter(match), sort), [mine, sort, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  // His shelf's games sit in the same console rows as everyone's own (same sections as on his phone).
+  const visible = useMemo(() => sortGames([...mine, ...sharedGames].filter(match), sort), [mine, sharedGames, sort, q]); // eslint-disable-line react-hooks/exhaustive-deps
   const favorites = visible.filter((g) => g.favorite);
-  const sharedVisible = sortGames(sharedGames.filter(match), sort);
+
 
   // The last game played (his own or a shared one that's still there).
   const last = useMemo(() => {
@@ -460,16 +462,8 @@ const RetroLauncher: React.FC<{
         />
       ))}
 
-      {sharedVisible.length > 0 && (
-        <ShelfRow
-          title={<h2 className="font-display text-sm font-extrabold text-[#F3D98B]">🎮 رف عبدالعزيز</h2>}
-          games={sharedVisible}
-          onOpen={open}
-          onScrolled={soundFlip}
-        />
-      )}
 
-      {q && visible.length === 0 && sharedVisible.length === 0 && (
+      {q && visible.length === 0 && (
         <p className="py-6 text-center text-xs text-[#8E7963]">ما لقيت لعبة بهالاسم.</p>
       )}
 

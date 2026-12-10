@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { collection, deleteDoc, doc, getDoc, limit, onSnapshot, query, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
-import { deleteMediaAsset, fetchChunkedBlobUrl, uploadChunkedBlobAsset } from '../utils/media';
+import { deleteMediaAsset, fetchChunkedBlobUrl, saveBoxartAsMedia, uploadChunkedBlobAsset } from '../utils/media';
 import { lastR2Error } from '../utils/mediaStore';
-import { identifyRom, displayName } from './identify';
+import { boxartUrl, identifyRom, displayName } from './identify';
 import { readRomFile, titleFromFileName } from './romFile';
 import { getRom, kvGet, kvSet, putRom, type RetroGame } from './romStore';
 import { isSystemId, type SystemId } from './systems';
@@ -173,12 +173,13 @@ async function uploadCover(uid: string, cover: Blob): Promise<string> {
   return uploadChunkedBlobAsset({ ownerUid: uid, kind: 'chat_image', mimeType: cover.type || 'image/webp', blob: cover });
 }
 
-/** Puts one game of his shelf up for everyone (the file, the cover, the details). */
-export async function publishShelfGame(uid: string, g: RetroGame, onProgress?: (f: number) => void): Promise<void> {
+/** Puts one game of his shelf up for everyone (the file and the details; the cover comes next). */
+export async function publishShelfGame(uid: string, g: RetroGame, onProgress?: (f: number) => void): Promise<SharedGame | null> {
   const rom = await getRom(g.id);
-  if (!rom) return;
+  if (!rom) return null;
   // Already up (a list that was a step behind): never send the whole file twice.
-  if ((await getDoc(doc(db, 'sharedGames', shelfDocId(g.id))).catch(() => null))?.exists()) return;
+  const there = await getDoc(doc(db, 'sharedGames', shelfDocId(g.id))).catch(() => null);
+  if (there?.exists()) return { id: there.id, ...(there.data() as Omit<SharedGame, 'id'>) };
   if (rom.size > SHARED_MAX_BYTES) throw new Error(`${g.title}: أكبر من 64 ميقا.`);
   let mediaId = '';
   try {
@@ -192,8 +193,6 @@ export async function publishShelfGame(uid: string, g: RetroGame, onProgress?: (
   } catch (e) {
     throw new Error(`${(e as Error).message || 'ما انرفعت'}${lastR2Error ? ` [${lastR2Error}]` : ''}`);
   }
-  let coverMediaId = '';
-  if (g.customCover) coverMediaId = await uploadCover(uid, g.customCover).catch(() => '');
   const data: Record<string, unknown> = {
     title: (g.title || titleFromFileName(g.fileName)).slice(0, 80),
     system: g.system,
@@ -207,20 +206,22 @@ export async function publishShelfGame(uid: string, g: RetroGame, onProgress?: (
   };
   if (g.officialName) data.officialName = g.officialName.slice(0, 200);
   if (g.year && /^[0-9]{4}$/.test(g.year)) data.year = g.year;
-  if (coverMediaId && g.customCover) {
-    data.coverMediaId = coverMediaId;
-    data.coverSize = g.customCover.size;
-  }
   try {
     await setDoc(doc(db, 'sharedGames', shelfDocId(g.id)), data);
   } catch (e) {
     await deleteMediaAsset(mediaId).catch(() => {});
-    if (coverMediaId) await deleteMediaAsset(coverMediaId).catch(() => {});
     throw e;
   }
+  return { id: shelfDocId(g.id), ...(data as unknown as Omit<SharedGame, 'id'>) };
 }
 
-/** He changed the cover (or the name) on his shelf: the same on everyone's. */
+/** Automatic covers that aren't there (no box art for this game): tried once per session. */
+const boxartTried = new Set<string>();
+
+/**
+ * The cover and the name on his brothers' shelf = the ones on his: the picture he chose (uploaded from
+ * his phone), else the automatic box art (the Worker keeps a copy in our R2). Also when he changes them.
+ */
 async function refreshShelfGame(uid: string, sg: SharedGame, g: RetroGame): Promise<void> {
   const patch: Record<string, unknown> = {};
   const title = (g.title || '').slice(0, 80);
@@ -230,6 +231,15 @@ async function refreshShelfGame(uid: string, sg: SharedGame, g: RetroGame): Prom
     newCover = await uploadCover(uid, g.customCover);
     patch.coverMediaId = newCover;
     patch.coverSize = g.customCover.size;
+  } else if (!g.customCover && !sg.coverMediaId && g.officialName && !boxartTried.has(g.id)) {
+    const url = boxartUrl(g.system, g.officialName);
+    if (url) {
+      boxartTried.add(g.id);
+      const saved = await saveBoxartAsMedia(uid, url);
+      newCover = saved.mediaId;
+      patch.coverMediaId = saved.mediaId;
+      patch.coverSize = saved.size || 1;
+    }
   }
   if (!Object.keys(patch).length) return;
   try {
@@ -287,7 +297,8 @@ export async function syncShelf(
       const head = todo.length > 1 ? `يرفع رفّك للشباب ${i + 1} من ${todo.length}` : 'يرفع رفّك للشباب';
       onStatus(`${head}… ${g.title}`);
       try {
-        await publishShelfGame(uid, g, (p) => onStatus(`${head}… ${g.title} ${Math.round(p * 100)}٪`));
+        const made = await publishShelfGame(uid, g, (p) => onStatus(`${head}… ${g.title} ${Math.round(p * 100)}٪`));
+        if (made) bySource.set(g.id, made);
       } catch (e) {
         errors.push(`${g.title}: ${(e as Error).message || 'ما انرفعت للشباب'}`);
       }
@@ -295,7 +306,8 @@ export async function syncShelf(
     for (const g of mine) {
       const sg = bySource.get(g.id);
       if (!sg) continue;
-      await refreshShelfGame(uid, sg, g).catch((e) => errors.push(`${g.title}: ${(e as Error).message || 'الغلاف ما تحدّث'}`));
+      if (!sg.coverMediaId && (g.customCover || g.officialName)) onStatus(`يرفع الأغلفة… ${g.title}`);
+      await refreshShelfGame(uid, sg, g).catch((e) => errors.push(`${g.title}: ${(e as Error).message || 'الغلاف ما ارتفع'}`));
     }
   } finally {
     syncing = false;

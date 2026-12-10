@@ -37,6 +37,24 @@ export function r2Enabled(): boolean {
 }
 
 /** Uploads to R2. Returns null (never throws) when R2 isn't available, so the caller falls back. */
+/**
+ * Admin: has the Worker fetch a libretro box art and keep it in R2 («رف عبدالعزيز» covers).
+ * Throws with the reason (e.g. no box art for this game).
+ */
+export async function boxartToR2(url: string): Promise<{ key: string; size: number; type: string }> {
+  const user = auth.currentUser;
+  if (!user || !MEDIA_BASE) throw new Error('ما فيه اتصال بالسيرفر');
+  const token = await user.getIdToken();
+  const res = await fetch(`${MEDIA_BASE}/media/boxart`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  const j = (await res.json().catch(() => ({}))) as { key?: string; size?: number; type?: string; error?: string };
+  if (!res.ok || !j.key) throw new Error(`الغلاف: ${j.error || res.status}`);
+  return { key: j.key, size: Number(j.size || 0), type: j.type || 'image/png' };
+}
+
 /** Why the last R2 upload failed (status or error), for the admin's shelf box. */
 export let lastR2Error = '';
 
