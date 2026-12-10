@@ -333,7 +333,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
         {/* ألعاب الربع المجانية: games for everyone (free / homebrew only) */}
         <section className="space-y-3 border-t border-[#D4AF37]/15 pt-4">
-          <h3 className="font-display text-sm font-bold text-[#F7EFE4]">🎮 ألعاب الربع المجانية</h3>
+          <h3 className="font-display text-sm font-bold text-[#F7EFE4]">🎮 رف عبدالعزيز (للشباب)</h3>
           {showGames ? (
             <React.Suspense fallback={<p className="text-xs text-[#B9A590]">...</p>}>
               <AdminGames uid={currentUid} />

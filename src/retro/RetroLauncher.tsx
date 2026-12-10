@@ -6,7 +6,7 @@ import { RetroPlayer, type LaunchFrom, type PlayRequest } from './RetroPlayer';
 import { setUiSounds, soundFlip, soundOpen, uiSoundsOn } from './retroSounds';
 import { getGame, getRom, listSaves, putGame, updateGame, type RetroGame, type RetroSave } from './romStore';
 import { backupOn, listBackups, restoreBackups, setBackupOn, type BackupEntry } from './saveBackup';
-import { fetchSharedRom, sharedLocalId, useSharedGames, type SharedGame } from './sharedGames';
+import { fetchSharedRom, sharedLocalId, syncShelf, useSharedCovers, useSharedGamesState, type SharedGame } from './sharedGames';
 import { ShelfRow, SystemBadge } from './Shelf';
 import { isBrokenIOS, SYSTEM_ORDER, SYSTEMS } from './systems';
 import { addFilesToShelf, useShelf } from './useShelf';
@@ -160,9 +160,11 @@ const RetroLauncher: React.FC<{
   isAdmin?: boolean;
   canPlay?: boolean;
   onBack: () => void;
-}> = ({ currentUid, canPlay = false, onBack }) => {
+}> = ({ currentUid, isAdmin = false, canPlay = false, onBack }) => {
   const { games, saves, loaded } = useShelf();
-  const shared = useSharedGames(canPlay);
+  const { list: sharedAll, ready: sharedReady } = useSharedGamesState(canPlay);
+  const covers = useSharedCovers(sharedAll);
+  const [syncNote, setSyncNote] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
@@ -191,12 +193,33 @@ const RetroLauncher: React.FC<{
   };
 
   const byId = useMemo(() => new Map(games.map((g) => [g.id, g])), [games]);
-  const sharedGames = useMemo(() => shared.map((sg) => sharedAsGame(sg, byId.get(sharedLocalId(sg.id)))), [shared, byId]);
+  // On the admin's phone his own games are already on his shelf: don't show them twice.
+  const shared = useMemo(
+    () => sharedAll.filter((sg) => !(isAdmin && sg.sourceId && sg.addedBy === currentUid && byId.has(sg.sourceId))),
+    [sharedAll, isAdmin, currentUid, byId]
+  );
+  const sharedGames = useMemo(
+    () =>
+      shared.map((sg) => {
+        const g = sharedAsGame(sg, byId.get(sharedLocalId(sg.id)));
+        const cover = covers.get(sg.id);
+        return cover ? { ...g, customCover: cover } : g;
+      }),
+    [shared, byId, covers]
+  );
   const q = search.trim().toLowerCase();
   const match = (g: RetroGame) =>
     !q || g.title.toLowerCase().includes(q) || (g.officialName || '').toLowerCase().includes(q) || SYSTEMS[g.system].name.includes(q);
 
   const mine = useMemo(() => games.filter((g) => !g.sharedId), [games]);
+
+  // «رف عبدالعزيز»: the admin's shelf goes up for everyone by itself (new games, covers, deletions).
+  useEffect(() => {
+    if (!isAdmin || !currentUid || !loaded || !sharedReady) return;
+    void syncShelf(currentUid, mine, sharedAll, setSyncNote).then((errs) => {
+      if (errs.length) setErrors((cur) => [...cur, ...errs]);
+    });
+  }, [isAdmin, currentUid, loaded, sharedReady, mine, sharedAll]);
   const visible = useMemo(() => sortGames(mine.filter(match), sort), [mine, sort, q]); // eslint-disable-line react-hooks/exhaustive-deps
   const favorites = visible.filter((g) => g.favorite);
   const sharedVisible = sortGames(sharedGames.filter(match), sort);
@@ -321,6 +344,7 @@ const RetroLauncher: React.FC<{
         </p>
       )}
       {busy && <p className="text-xs font-bold text-[#F3D98B]">{busy}</p>}
+      {syncNote && <p className="text-[11px] font-bold text-[#B9A590]">⬆️ {syncNote}</p>}
       {errors.map((e) => (
         <p key={e} className="text-xs font-bold text-red-300">
           {e}
@@ -403,7 +427,7 @@ const RetroLauncher: React.FC<{
 
       {sharedVisible.length > 0 && (
         <ShelfRow
-          title={<h2 className="font-display text-sm font-extrabold text-[#F3D98B]">🎁 ألعاب الربع المجانية</h2>}
+          title={<h2 className="font-display text-sm font-extrabold text-[#F3D98B]">🎮 رف عبدالعزيز</h2>}
           games={sharedVisible}
           onOpen={open}
           onScrolled={soundFlip}

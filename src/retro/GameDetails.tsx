@@ -4,6 +4,7 @@ import { SheetPortal } from '../components/SheetPortal';
 import { snapUrl } from './identify';
 import { RetroCover } from './RetroCover';
 import { deleteGame, updateGame, type RetroGame } from './romStore';
+import { markShelfDelete } from './sharedGames';
 import { SYSTEMS } from './systems';
 
 /** A picture from the member's photos, made small enough for the shelf (JPEG, ≤ 600 px). */
@@ -218,6 +219,8 @@ export const GameDetails: React.FC<{
                   type="button"
                   onClick={async () => {
                     await deleteGame(game.id);
+                    // On the admin's phone: comes off his brothers' shelf too (the next sync).
+                    await markShelfDelete(game.id);
                     onClose();
                   }}
                   className="flex-1 rounded-xl bg-red-700 py-2.5 text-sm font-extrabold text-white"

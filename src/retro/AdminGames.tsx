@@ -2,12 +2,13 @@ import React, { useRef, useState } from 'react';
 import { Plus, Trash } from '@phosphor-icons/react';
 import { SHEET_PANEL, SheetPortal } from '../components/SheetPortal';
 import { RetroCover } from './RetroCover';
-import { deleteSharedGame, SHARED_MAX_BYTES, uploadSharedGame, useSharedGames, type SharedGame } from './sharedGames';
+import { deleteSharedGameFully, SHARED_MAX_BYTES, uploadSharedGame, useSharedGames, type SharedGame } from './sharedGames';
 import { SYSTEMS } from './systems';
 
 /** Admin panel: «ألعاب الربع المجانية» — add free / homebrew games for everyone. */
 const AdminGames: React.FC<{ uid: string }> = ({ uid }) => {
-  const games = useSharedGames(true);
+  // Games from his own shelf are managed there (they go up and come off by themselves).
+  const games = useSharedGames(true).filter((g) => !g.sourceId);
   const inputRef = useRef<HTMLInputElement>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -20,7 +21,7 @@ const AdminGames: React.FC<{ uid: string }> = ({ uid }) => {
     setError(null);
     for (const [i, f] of list.entries()) {
       if (f.size > SHARED_MAX_BYTES * 2) {
-        setError(`${f.name}: أكبر من 8 ميقا.`);
+        setError(`${f.name}: أكبر من 64 ميقا.`);
         continue;
       }
       try {
@@ -36,7 +37,7 @@ const AdminGames: React.FC<{ uid: string }> = ({ uid }) => {
   return (
     <div className="space-y-3">
       <p className="text-xs text-[#B9A590]">
-        ألعاب تنحط للكل بقسم «ألعاب الربع المجانية». بس الألعاب المجانية أو الـ homebrew، وحدها 8 ميقا.
+        ألعاب رفّك تطلع للشباب لحالها بقسم «رف عبدالعزيز». ومن هنا تقدر تضيف أو تحذف لعبة للكل بدون ما تحطها برفّك. وحدها 64 ميقا.
       </p>
       {games.length > 0 && (
         <ul className="grid grid-cols-3 gap-2">
@@ -115,7 +116,7 @@ const AdminGames: React.FC<{ uid: string }> = ({ uid }) => {
                       onClick={() => {
                         const g = removing;
                         setRemoving(null);
-                        deleteSharedGame(g).catch(() => setError('ما انحذفت، جرّب مرة ثانية.'));
+                        deleteSharedGameFully(g).catch(() => setError('ما انحذفت، جرّب مرة ثانية.'));
                       }}
                       className="flex-1 rounded-2xl bg-red-700 py-3 text-sm font-extrabold text-white"
                     >
