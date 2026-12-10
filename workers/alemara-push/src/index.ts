@@ -528,7 +528,7 @@ const MEDIA_KINDS: Record<string, number> = {
   radio_audio: 12 << 20,
   sticker: 600 << 10,
   sticker_src: 8 << 20,
-  game_rom: 9 << 20,
+  game_rom: 64 << 20, // the admin's shelf (Game Boy Advance games reach 32 MB)
 };
 
 /** Who may upload: approved members and active guests (kept 10 min per uid, so most uploads cost no read). */

@@ -708,7 +708,15 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('shared game: admin adds', assertSucceeds(setDoc(doc(BOSS, 'sharedGames/sg1'), sg('grom1', { officialName: 'Game (World)', year: '1991' }))));
   await t('shared game: member adds denied', assertFails(setDoc(doc(A, 'sharedGames/sg2'), sg('grom1', { addedBy: 'alice' }))));
   await t('shared game: not a game rom denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg3'), sg('vn1'))));
-  await t('shared game: 9 MB denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg4'), sg('grom1', { size: 9 * 1024 * 1024 }))));
+  await t('shared game: 65 MB denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg4'), sg('grom1', { size: 65 * 1024 * 1024 }))));
+  await t('shared game: 32 MB from his shelf, with a cover', assertSucceeds(setDoc(doc(BOSS, 'sharedGames/sg6'), sg('grom1', { size: 32 * 1024 * 1024, sourceId: 'g_abc-1', coverMediaId: 'grom1', coverSize: 5000 }))));
+  await t('shared game: someone else\'s cover denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg7'), sg('grom1', { coverMediaId: 'vn1', coverSize: 5000 }))));
+  await t('shared game: admin changes the cover', assertSucceeds(updateDoc(doc(BOSS, 'sharedGames/sg6'), { coverMediaId: 'grom1', coverSize: 6000 })));
+  await t('shared game: admin changes the file denied', assertFails(updateDoc(doc(BOSS, 'sharedGames/sg6'), { size: 1000 })));
+  await t('shared game: member changes the cover denied', assertFails(updateDoc(doc(A, 'sharedGames/sg6'), { coverSize: 7000 })));
+  await t('game rom: 40 MB in R2', assertSucceeds(setDoc(doc(BOSS, 'media/grom9'), { ownerUid: 'boss', kind: 'game_rom', mimeType: 'application/octet-stream', dataUrl: 'r2file', r2Key: 'game_rom/0123456789abcdef0123456789abcdef0123', size: 40 * 1024 * 1024, createdAt: serverTimestamp() })));
+  await t('game rom: 70 MB in R2 denied', assertFails(setDoc(doc(BOSS, 'media/grom8'), { ownerUid: 'boss', kind: 'game_rom', mimeType: 'application/octet-stream', dataUrl: 'r2file', r2Key: 'game_rom/0123456789abcdef0123456789abcdef0124', size: 70 * 1024 * 1024, createdAt: serverTimestamp() })));
+  await t('chat file: 30 MB in R2 still denied', assertFails(setDoc(doc(A, 'media/cf9'), { ownerUid: 'alice', kind: 'chat_file', mimeType: 'application/pdf', dataUrl: 'r2file', r2Key: 'chat_file/0123456789abcdef0123456789abcdef0125', size: 30 * 1024 * 1024, createdAt: serverTimestamp() })));
   await t('shared game: bad console denied', assertFails(setDoc(doc(BOSS, 'sharedGames/sg5'), sg('grom1', { system: 'psx' }))));
   await t('shared game: member lists', assertSucceeds(getDocs(query(collection(A, 'sharedGames'), limit(100)))));
   await t('shared game: pending lists denied', assertFails(getDocs(query(collection(P, 'sharedGames'), limit(100)))));

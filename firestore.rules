@@ -449,17 +449,17 @@ service cloud.firestore {
         // A file kept in Cloudflare R2 (the Worker checked its size): the doc holds only its key.
         (!('r2Key' in data) || (data.dataUrl == 'r2file' && isValidString(data.r2Key, 20, 120) &&
           data.r2Key.matches('^[a-z_]+/[0-9a-f-]{36,60}$') &&
-          data.size is int && data.size > 0 && data.size <= 26214400 && !('chunkCount' in data))) &&
+          data.size is int && data.size > 0 && data.size <= (data.kind == 'game_rom' ? 67108864 : 26214400) && !('chunkCount' in data))) &&
         (data.dataUrl != 'r2file' || 'r2Key' in data) &&
         // A sticker is a WebP of at most 500 KB: chunked (2 chunks at most) or in R2.
         (data.kind != 'sticker' ||
           (data.mimeType == 'image/webp' && (
             (data.dataUrl == 'chunked' && 'chunkCount' in data && data.chunkCount <= 2) ||
             (data.dataUrl == 'r2file' && data.size <= 614400)))) &&
-        // A shared game (ألعاب الربع المجانية) is at most 8 MB: chunked (19 chunks at most) or in R2.
+        // A game on the admin's shelf (shared with everyone): chunked (≤ 8 MB) or in R2 (≤ 64 MB).
         (data.kind != 'game_rom' ||
           (data.dataUrl == 'chunked' && 'chunkCount' in data && data.chunkCount <= 19) ||
-          (data.dataUrl == 'r2file' && data.size <= 9437184)) &&
+          (data.dataUrl == 'r2file' && data.size <= 67108864)) &&
         data.createdAt is timestamp;
     }
 
@@ -1398,12 +1398,17 @@ service cloud.firestore {
 
     function isValidSharedGame(d) {
       return d.keys().hasAll(['title', 'system', 'fileName', 'crc', 'size', 'mediaId', 'addedBy', 'createdAt']) &&
-        d.keys().hasOnly(['title', 'system', 'fileName', 'crc', 'size', 'mediaId', 'officialName', 'year', 'addedBy', 'createdAt']) &&
+        d.keys().hasOnly(['title', 'system', 'fileName', 'crc', 'size', 'mediaId', 'officialName', 'year', 'addedBy', 'createdAt',
+          'sourceId', 'coverMediaId', 'coverSize']) &&
+        // From the admin's own shelf: his game's id there, and his own cover picture (a media doc of his).
+        (!('sourceId' in d) || (isValidString(d.sourceId, 1, 100) && d.sourceId.matches('^[A-Za-z0-9_-]+$'))) &&
+        (!('coverMediaId' in d) || (isValidId(d.coverMediaId) && d.coverSize is int && d.coverSize > 0 &&
+          get(/databases/$(database)/documents/media/$(d.coverMediaId)).data.ownerUid == request.auth.uid)) &&
         isValidString(d.title, 1, 80) &&
         d.system in ['md', 'sms', 'gg', 'nes', 'snes', 'gb', 'gbc', 'gba'] &&
         isValidString(d.fileName, 1, 120) &&
         d.crc is string && d.crc.matches('^[0-9A-F]{8}$') &&
-        d.size is number && d.size > 0 && d.size <= 8388608 &&
+        d.size is number && d.size > 0 && d.size <= 67108864 &&
         isValidId(d.mediaId) &&
         (!('officialName' in d) || isValidString(d.officialName, 1, 200)) &&
         (!('year' in d) || (d.year is string && d.year.matches('^[0-9]{4}$'))) &&
@@ -1417,7 +1422,9 @@ service cloud.firestore {
       allow list: if isApprovedMember() && request.query.limit <= 100;
       allow create: if isValidId(gameId) && isAdmin() && isValidSharedGame(incoming()) &&
         incoming().createdAt == request.time;
-      allow update: if false;
+      // The admin changes a game's cover (or its name) on his shelf.
+      allow update: if isValidId(gameId) && isAdmin() && isValidSharedGame(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['coverMediaId', 'coverSize', 'title']);
       allow delete: if isValidId(gameId) && isAdmin();
     }
 
