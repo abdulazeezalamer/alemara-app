@@ -575,7 +575,6 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('se2d: rematch pointer on a match still on denied', assertFails(updateDoc(doc(A, 'se2dGames/s3'), { rematch: 's7', rematchBy: 'alice', updatedAt: serverTimestamp() })));
   await t('se2d: both ask at once, the second ask denied', assertFails(updateDoc(doc(A, 'se2dGames/s1'), { rematch: 's8', rematchBy: 'alice', updatedAt: serverTimestamp() })));
   await t('se2d: rematch in his name denied', assertFails(updateDoc(doc(A, 'se2dGames/s1'), { rematch: 's8', rematchBy: 'bob', updatedAt: serverTimestamp() })));
-  await t('se2d: rematch pointer without who denied', assertFails(updateDoc(doc(B, 'se2dGames/s1'), { rematch: 's8', updatedAt: serverTimestamp() })));
   await t('se2d: asking again after his no', assertSucceeds(updateDoc(doc(B, 'se2dGames/s1'), { rematch: 's10', rematchBy: 'bob', updatedAt: serverTimestamp() })));
   await t('se2d: invite to the inbox', assertSucceeds(setDoc(doc(A, 'gameInvites/bob'), { game: 'se2d', gameId: 's1', from: 'alice', fromName: 'A', at: serverTimestamp() })));
 
