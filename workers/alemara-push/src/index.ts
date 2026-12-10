@@ -118,6 +118,7 @@ export default {
 
       if (url.pathname === '/media') return await handleMediaUpload(req, env, claims, cors);
       if (url.pathname === '/media/delete') return await handleMediaDelete(req, env, claims, cors);
+      if (url.pathname === '/media/boxart') return await handleBoxart(req, env, claims, cors);
       if (url.pathname === '/preview') return await handlePreview(req, claims, cors, ctx);
       if (url.pathname === '/push') return await handlePush(req, env, ctx, claims, cors);
       if (url.pathname === '/turn') return await handleTurn(env, claims, cors);
@@ -571,6 +572,35 @@ async function handleMediaUpload(req: Request, env: Env, claims: Claims, cors: R
 }
 
 const MEDIA_KEY_RE = /^[a-z_]+\/[0-9a-f-]{36,60}$/;
+
+/**
+ * «رف عبدالعزيز»: a game's automatic cover (libretro box art) kept in our R2 once, so his brothers'
+ * phones get it from us like his own covers (admin only; libretro's thumbnails only; ≤ 3 MB image).
+ */
+async function handleBoxart(req: Request, env: Env, claims: Claims, cors: Record<string, string>) {
+  if (!env.MEDIA) return json({ error: 'media off' }, 503, cors);
+  const who = await canUpload(env, claims);
+  if (!who.ok || !who.admin) return json({ error: 'forbidden' }, 403, cors);
+  let src = '';
+  try {
+    src = String(((await req.json()) as { url?: unknown }).url || '');
+  } catch {
+    return json({ error: 'bad' }, 400, cors);
+  }
+  if (!/^https:\/\/thumbnails\.libretro\.com\/[^?#]{1,300}\.png$/.test(src)) return json({ error: 'url' }, 400, cors);
+  const res = await fetch(src, { cf: { cacheTtl: 86400 } } as RequestInit).catch(() => null);
+  if (!res || !res.ok) return json({ error: `boxart ${res?.status || 'fetch'}` }, 404, cors);
+  const type = (res.headers.get('Content-Type') || 'image/png').slice(0, 64);
+  if (!type.startsWith('image/')) return json({ error: 'not an image' }, 415, cors);
+  const body = await res.arrayBuffer();
+  if (body.byteLength === 0 || body.byteLength > 3 << 20) return json({ error: 'size' }, 413, cors);
+  const key = `chat_image/${crypto.randomUUID()}${crypto.randomUUID().slice(0, 8)}`;
+  await env.MEDIA.put(key, body, {
+    httpMetadata: { contentType: type, cacheControl: 'public, max-age=31536000, immutable' },
+    customMetadata: { owner: claims.uid },
+  });
+  return json({ key, size: body.byteLength, type }, 200, cors);
+}
 
 /** The owner deletes one of their files for good (R2 and this edge's cached copy). */
 async function handleMediaDelete(req: Request, env: Env, claims: Claims, cors: Record<string, string>) {
