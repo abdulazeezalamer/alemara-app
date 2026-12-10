@@ -66,6 +66,7 @@ import {
   baghdadDay,
   callsBot,
   isGreeting,
+  lightsCommand,
   isNight,
   systemPrompt,
   takeFace,
@@ -196,6 +197,21 @@ async function kvPut(env: Env, key: string, value: string, ttlS: number) {
   await env.ALEMARA_KV?.put(key, value, { expirationTtl: Math.max(60, ttlS) }).catch(() => {});
 }
 
+/** The diwaniya's lights for everyone (the hub keeps them off 30 minutes at most). */
+async function switchLights(env: Env, off: boolean, by: string): Promise<boolean> {
+  if (!env.HUB) return false;
+  try {
+    const res = await env.HUB.get(env.HUB.idFromName('family')).fetch('https://hub/lights', {
+      method: 'POST',
+      headers: { 'X-Internal': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ off, by }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /** Anyone in the app besides this member (and the bot)? From the live hub. */
 async function othersOnline(env: Env, uid: string): Promise<boolean> {
   if (!env.HUB) return true;
@@ -270,7 +286,7 @@ async function botIntroOnce(env: Env) {
 async function handleBot(req: Request, env: Env, claims: Claims, cors: Record<string, string>) {
   const caller = await loadCaller(env, claims);
   if (!caller.approved) return json({ error: 'not a member' }, 403, cors);
-  const body = (await req.json().catch(() => null)) as { where?: unknown; text?: unknown; history?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { where?: unknown; text?: unknown; history?: unknown; replyToBot?: unknown } | null;
   const where: 'group' | 'dm' = body?.where === 'group' ? 'group' : 'dm';
   const text = clip(body?.text, 1500);
   if (!text) return json({ error: 'text' }, 400, cors);
@@ -279,14 +295,25 @@ async function handleBot(req: Request, env: Env, claims: Claims, cors: Record<st
 
   if (where === 'group') {
     // A greeting gets «وعليكم السلام» once a day per member (no AI); otherwise he answers only when called.
-    if (isGreeting(text) && !callsBot(text)) {
+    // A swipe-reply to one of his messages calls him too.
+    const called = callsBot(text) || body?.replyToBot === true;
+    if (isGreeting(text) && !called) {
       const k = `bot:salam:${caller.uid}:${day}`;
       if (await kvGet(env, k)) return json({ ok: true, skipped: 'salam' }, 200, cors);
       await kvPut(env, k, '1', 2 * DAY_S);
       await writeBotMessage(env, 'group', caller.uid, BOT_LINES.salam(firstName, text), 'salam');
       return json({ ok: true, did: 'salam' }, 200, cors);
     }
-    if (!callsBot(text)) return json({ ok: true, skipped: 'not for him' }, 200, cors);
+    if (!called) return json({ ok: true, skipped: 'not for him' }, 200, cors);
+  }
+
+  // «طفّ النور» / «ولّع»: for everyone, through the hub (no AI, not counted).
+  const lights = lightsCommand(text);
+  if (lights) {
+    const ok = await switchLights(env, lights === 'off', firstName);
+    const line = !ok ? BOT_LINES.lightsFail : lights === 'off' ? BOT_LINES.lightsOff(firstName) : BOT_LINES.lightsOn(firstName);
+    await writeBotMessage(env, where, caller.uid, line, ok ? (lights === 'off' ? 'sleep' : 'thumbs') : 'shrug');
+    return json({ ok: true, did: `lights-${lights}` }, 200, cors);
   }
 
   const countKey = `bot:n:${caller.uid}:${day}`;

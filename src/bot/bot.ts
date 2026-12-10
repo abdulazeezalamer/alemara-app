@@ -55,7 +55,12 @@ export interface BotTurn {
 }
 
 /** Tells the bot about a message; his answer arrives as a normal chat message. */
-export async function askBot(where: 'dm' | 'group', text: string, history: BotTurn[] = []): Promise<boolean> {
+export async function askBot(
+  where: 'dm' | 'group',
+  text: string,
+  history: BotTurn[] = [],
+  opts: { replyToBot?: boolean } = {}
+): Promise<boolean> {
   const url = endpoint();
   const user = auth.currentUser;
   if (!url || !user || !text.trim()) return false;
@@ -64,7 +69,7 @@ export async function askBot(where: 'dm' | 'group', text: string, history: BotTu
     const res = await fetch(url, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ where, text: text.slice(0, 1500), history: history.slice(-10) }),
+      body: JSON.stringify({ where, text: text.slice(0, 1500), history: history.slice(-10), replyToBot: opts.replyToBot === true }),
     });
     return res.ok;
   } catch {

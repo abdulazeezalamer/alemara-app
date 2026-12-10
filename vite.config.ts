@@ -127,7 +127,14 @@ export default defineConfig(() => {
         name: 'app-version-file',
         apply: 'build',
         generateBundle() {
-          this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: BUILD_ID }) });
+          // `release` is what the bot tells the admin about this update, once (workers/alemara-push/src/release.ts).
+          let release: unknown = undefined;
+          try {
+            release = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'release.json'), 'utf8'));
+          } catch {
+            /* no note this time */
+          }
+          this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: BUILD_ID, release }) });
         },
       },
       {

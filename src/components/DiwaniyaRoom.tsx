@@ -3,6 +3,7 @@ import { BOT_MEMBER, botAsleep } from '../bot/bot';
 import { BotSeat } from '../bot/BotSeat';
 import { DiwaniyaAmbience } from './DiwaniyaAmbience';
 import { useDiwaniyaMood } from '../diwaniya/season';
+import { useHubLights } from '../realtime/hub';
 import {
   Bell,
   CalendarHeart,
@@ -378,6 +379,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const mood = useDiwaniyaMood();
+  const lights = useHubLights();
   // Keep the seat labels from sitting on each other (every render: names, seats and sizes change).
   useLayoutEffect(() => {
     unstackSeatLabels();
@@ -912,7 +914,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
         />
 
         {/* Time of day and the Islamic year: light, the window, Ramadan and Eid (drawn in code) */}
-        <DiwaniyaAmbience mood={mood} />
+        <DiwaniyaAmbience mood={mood} lightsOff={lights.off} />
 
         {/* Live wall clock (Baghdad time) and the TV, above the background, under everyone */}
         <DiwaniyaClock />
@@ -1079,6 +1081,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           {!isGuest && (
             <BotSeat
               asleep={botAsleep(onlineUids, currentUid, nowMs)}
+              lightsOff={lights.off}
               onlineUids={onlineUids}
               currentUid={currentUid}
               members={members}

@@ -6,7 +6,8 @@ import { ArcaneDecks } from '../games/arcane/ArcaneGame';
 import { Se2d } from '../games/se2d/Se2dGame';
 import type { Member } from '../types/diwaniya';
 
-const RetroLauncher = React.lazy(() => import('../retro/RetroLauncher'));
+import { RetroLauncherLazy as RetroLauncher } from '../lazyParts';
+import { ChunkBoundary } from '../utils/lazyChunk';
 import { GameController } from '@phosphor-icons/react';
 
 type ActiveGame = 'hub' | 'retro' | 'plot4' | 'colorize' | 'arcane' | 'se2d';
@@ -109,6 +110,7 @@ export const GamesView: React.FC<{
 
   if (activeGame === 'retro') {
     return (
+      <ChunkBoundary>
       <React.Suspense
         fallback={<div className="py-16 text-center text-sm text-[#B9A590]">يجهّز الألعاب...</div>}
       >
@@ -119,6 +121,7 @@ export const GamesView: React.FC<{
           onBack={() => setActiveGame('hub')}
         />
       </React.Suspense>
+      </ChunkBoundary>
     );
   }
 

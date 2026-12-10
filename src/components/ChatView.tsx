@@ -105,7 +105,8 @@ import { LinkifiedText, LinkPreviewCard } from './LinkPreview';
 import { ChatMediaSheet } from './ChatMediaSheet';
 import { rememberSavedNames, useMemberNames } from '../utils/memberNames';
 
-const LocationPickerSheet = React.lazy(() => import('./LocationPickerSheet'));
+import { LocationPickerSheetLazy as LocationPickerSheet } from '../lazyParts';
+import { ChunkBoundary } from '../utils/lazyChunk';
 const StickerMakerLazy = React.lazy(() => import('../stickers/maker/MakerEntry'));
 const StickerManagerLazy = React.lazy(() => import('../stickers/manage/ManagerEntry'));
 
@@ -1139,7 +1140,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
       if (payload.type === 'text' && !isGuest) {
         if (mode === 'group') {
-          if (groupMessageForBot(payload.text)) void askBot('group', payload.text);
+          // A swipe-reply to one of his messages calls him too, with that message as the context.
+          const replyToBot = replyTo?.senderUid === BOT_UID;
+          if (replyToBot && replyTo) {
+            void askBot('group', payload.text, replyTo.text.trim() ? [{ role: 'bot', text: replyTo.text }] : [], { replyToBot: true });
+          } else if (groupMessageForBot(payload.text)) void askBot('group', payload.text);
         } else if (activePeer?.uid === BOT_UID) {
           const history: BotTurn[] = privateMessages
             .filter((m) => m.type === 'text' && m.text.trim())
@@ -3285,9 +3290,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       {showLocationPicker && (
+        <ChunkBoundary compact>
         <React.Suspense fallback={null}>
           <LocationPickerSheet onSend={handleSendLocation} onClose={() => setShowLocationPicker(false)} />
         </React.Suspense>
+        </ChunkBoundary>
       )}
 
       {/* Long-press menu */}

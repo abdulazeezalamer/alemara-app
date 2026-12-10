@@ -6,13 +6,13 @@ import type { Member } from '../types/diwaniya';
 
 /**
  * The Diwaniya TV: plays the latest stories on the black screen painted in the
- * background. Measured on diwaniya_bg.webp (1080×2341): the black panel runs from
- * x 466–625 and y 619–715; the picture sits 1 px inside it on every side
- * (x 467–624 → 158 px, y 620–714 → 95 px), so no frame and no black edge shows.
+ * background. Measured on diwaniya_bg.webp (1080×2341), after the TV was made bigger
+ * (10 Dec 2026: it fills the wall between the two portraits, under the clock): the
+ * screen sits 1 px inside the black panel, x 442–652 (210 px) and y 552–678 (126 px).
  */
 const IMG_W = 1080;
 const IMG_H = 2341;
-const SCREEN = { x: 467, y: 620, w: 158, h: 95 };
+const SCREEN = { x: 442, y: 552, w: 210, h: 126 };
 const ROTATE_MS = 8000;
 const FADE_MS = 900;
 

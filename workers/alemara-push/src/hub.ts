@@ -10,6 +10,7 @@
  *   - «قرأ الرسالة»: how far each member has read each chat               (read)
  *   - one-vs-one game shots (SE2D): kept per match so a phone can catch up (g:*)
  *   - live race-game state (Colorize: rows left, attacks): passed on, not kept (g:rel)
+ *   - the diwaniya's lights, switched off by the bot («طفّ النور») for 30 minutes at most (lights)
  *
  * Free-plan friendly: SQLite-backed class, the WebSocket Hibernation API (an idle hub isn't billed),
  * and "ping"→"pong" answered by Cloudflare itself without waking the hub.
@@ -76,6 +77,13 @@ const MAX_MSG = 64 * 1024;
 
 const isUid = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
 
+/** Lights off until `until` (ms); they come back on by themselves after this long. */
+interface Lights {
+  until: number;
+  by: string;
+}
+const LIGHTS_OFF_MS = 30 * 60_000;
+
 export class Hub extends DurableObject {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
@@ -87,6 +95,14 @@ export class Hub extends DurableObject {
     // Internal (only the Worker can reach this object): who's online now.
     if (req.headers.get('X-Internal') === '1' && new URL(req.url).pathname === '/online') {
       return new Response(JSON.stringify({ online: this.online() }), { headers: { 'Content-Type': 'application/json' } });
+    }
+    // Internal: the bot switches the diwaniya's lights for everyone (only the Worker can call this).
+    if (req.headers.get('X-Internal') === '1' && new URL(req.url).pathname === '/lights' && req.method === 'POST') {
+      const b = (await req.json().catch(() => null)) as { off?: unknown; by?: unknown } | null;
+      const lights: Lights = b?.off === true ? { until: Date.now() + LIGHTS_OFF_MS, by: String(b?.by || '').slice(0, 60) } : { until: 0, by: String(b?.by || '').slice(0, 60) };
+      await this.ctx.storage.put('lights', lights);
+      this.broadcast({ t: 'lights', ...lights });
+      return new Response(JSON.stringify({ ok: true, ...lights }), { headers: { 'Content-Type': 'application/json' } });
     }
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
     const uid = req.headers.get('X-Hub-Uid') || '';
@@ -105,7 +121,9 @@ export class Hub extends DurableObject {
 
     const rings = (await this.pendingRings(uid)).map((r) => ({ ...r.msg, queued: true }));
     const reads = await this.readsFor(uid);
-    server.send(JSON.stringify({ t: 'hello', uid, online: this.online(), majlis: this.majlis(), views: this.views(), reads, rings }));
+    const lit = await this.ctx.storage.get<Lights>('lights');
+    const lights = lit && lit.until > Date.now() ? lit : null;
+    server.send(JSON.stringify({ t: 'hello', uid, online: this.online(), majlis: this.majlis(), views: this.views(), reads, rings, lights }));
     this.broadcast({ t: 'online', uids: this.online() }, server);
     return new Response(null, { status: 101, webSocket: client });
   }

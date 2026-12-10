@@ -9,7 +9,8 @@ import { BOT_SEATED_SRC, BOT_UID } from './bot';
  *  - with nothing going on for a while, opens his laptop: code bits float up and the screen's light
  *    plays on his face;
  *  - every minute or so he sips his tea (steam drawn in code), then goes back to what he was doing;
- *  - asleep at night (dimmed, Zzz).
+ *  - asleep at night (dimmed, Zzz);
+ *  - lights off («طفّ النور»): at his laptop, its light the only light on his face.
  */
 
 const WAVE_SRC = '/bot/seated-wave.webp';
@@ -26,13 +27,14 @@ const firstName = (n: string) => n.trim().split(/\s+/)[0] || n;
 
 export const BotSeat: React.FC<{
   asleep: boolean;
+  lightsOff?: boolean;
   onlineUids: string[] | null;
   currentUid: string;
   members: Member[];
   onOpen: () => void;
   style: React.CSSProperties;
   labelClass: string;
-}> = ({ asleep, onlineUids, currentUid, members, onOpen, style, labelClass }) => {
+}> = ({ asleep, lightsOff = false, onlineUids, currentUid, members, onOpen, style, labelClass }) => {
   const [pose, setPose] = useState<Pose>('wave');
   const [hello, setHello] = useState('يا هلا 👋');
   const waveTimer = useRef<number | undefined>(undefined);
@@ -111,7 +113,7 @@ export const BotSeat: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onlineUids, currentUid]);
 
-  const shown: Pose = asleep ? 'idle' : pose;
+  const shown: Pose = asleep ? 'idle' : lightsOff && pose !== 'wave' ? 'laptop' : pose;
   const imgClass = 'absolute inset-0 block h-full w-full select-none transition-opacity duration-300';
 
   return (
@@ -155,6 +157,20 @@ export const BotSeat: React.FC<{
         )}
         {shown === 'laptop' && (
           <>
+            {lightsOff && (
+              // In the dark the screen is the only light: a stronger glow over his face and chest
+              <span
+                className="bot-screenlight absolute rounded-[45%]"
+                style={{
+                  left: '18%',
+                  top: '4%',
+                  width: '66%',
+                  height: '52%',
+                  background: 'radial-gradient(ellipse at 45% 45%, rgba(140,210,255,0.55), rgba(90,150,255,0.18) 50%, transparent 72%)',
+                  mixBlendMode: 'screen',
+                }}
+              />
+            )}
             {/* The screen's light on his visor and chest, always shifting */}
             <span
               className="bot-screenlight absolute rounded-[45%]"

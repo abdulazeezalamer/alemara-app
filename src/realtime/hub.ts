@@ -168,6 +168,7 @@ async function connect() {
     if (typeof m.t !== 'string') return;
     if (m.t === 'hello') {
       myUid = String(m.uid || '');
+      setLights(m.lights);
       views.clear();
       const vs = m.views as Record<string, unknown> | undefined;
       if (vs && typeof vs === 'object') {
@@ -194,6 +195,7 @@ async function connect() {
       if (typeof m.v === 'string' && m.v) views.set(m.uid, m.v);
       else views.delete(m.uid);
     }
+    if (m.t === 'lights') setLights(m);
     if (Array.isArray(m.online)) setOnline(m.online as string[]);
     if (m.t === 'online' && Array.isArray(m.uids)) setOnline(m.uids as string[]);
     emit(m);
@@ -402,4 +404,34 @@ export function onHubOnline(fn: (uids: string[]) => void): () => void {
   return () => {
     onlineListeners.delete(fn);
   };
+}
+
+/* ---- the diwaniya's lights (the bot switches them for everyone: «طفّ النور» / «ولّع») ---- */
+
+let lightsOffUntil = 0;
+let lightsBy = '';
+const lightsListeners = new Set<() => void>();
+let lightsTimer: number | undefined;
+
+function setLights(v: unknown) {
+  const l = v as { until?: unknown; by?: unknown } | null | undefined;
+  const until = typeof l?.until === 'number' && l.until > Date.now() ? l.until : 0;
+  lightsOffUntil = until;
+  lightsBy = until && typeof l?.by === 'string' ? l.by : '';
+  window.clearTimeout(lightsTimer);
+  // Back on by themselves when the time is up (no message needed).
+  if (until) lightsTimer = window.setTimeout(() => setLights(null), Math.min(until - Date.now() + 500, 31 * 60_000));
+  lightsListeners.forEach((fn) => fn());
+}
+
+/** Lights off right now? (and who asked the bot) */
+export function useHubLights(): { off: boolean; by: string } {
+  const until = useSyncExternalStore(
+    (fn) => {
+      lightsListeners.add(fn);
+      return () => lightsListeners.delete(fn);
+    },
+    () => lightsOffUntil
+  );
+  return { off: until > 0, by: lightsBy };
 }

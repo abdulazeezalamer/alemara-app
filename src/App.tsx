@@ -80,7 +80,8 @@ import {
 type NavTab = 'room' | 'chat' | 'map' | 'events' | 'jamia' | 'games';
 
 // Leaflet only loads when the map is opened.
-const MapView = React.lazy(() => import('./components/MapView'));
+import { MapViewLazy as MapView, RetroLauncherLazy, LocationPickerSheetLazy } from './lazyParts';
+import { ChunkBoundary, preloadSoon } from './utils/lazyChunk';
 import type { MapPinRequest } from './components/MapView';
 
 const DEFAULT_SETTINGS: DiwaniyaSettings = {
@@ -358,6 +359,13 @@ function DiwaniyaAppShell() {
   );
   const isActiveGuest = Boolean(!isApproved && currentGuest);
   const canEnterRoom = Boolean(user && (isApproved || isActiveGuest));
+
+  // The map and the retro games are loaded only when opened: fetch them quietly once, a few seconds in,
+  // so an update that lands meanwhile can't leave this app without them (utils/lazyChunk.tsx).
+  useEffect(() => {
+    if (!isApproved) return;
+    preloadSoon([MapView, LocationPickerSheetLazy, RetroLauncherLazy]);
+  }, [isApproved]);
 
   // 3. Real-time Presence & Privacy-Safe Approximate Location on Open
   useEffect(() => {
@@ -809,6 +817,7 @@ function DiwaniyaAppShell() {
           assetsReady={assetsReady}
         />
       ) : activeTab === 'map' && isApproved ? (
+        <ChunkBoundary>
         <React.Suspense
           fallback={
             <div className="fixed inset-x-0 top-0 bottom-14 flex items-center justify-center bg-[#0E0A07]">
@@ -836,6 +845,7 @@ function DiwaniyaAppShell() {
             }}
           />
         </React.Suspense>
+        </ChunkBoundary>
       ) : (
         <main
           className={

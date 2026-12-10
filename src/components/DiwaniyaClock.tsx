@@ -5,7 +5,8 @@ import { SheetPortal } from './SheetPortal';
  * The wall clock painted in the Diwaniya background, brought to life: the painted
  * hands are covered with the face colour and SVG hands show Baghdad time.
  *
- * Measured on diwaniya_bg.webp (1080×2341): centre dot at (545.2, 522.0), white face
+ * Measured on diwaniya_bg.webp (1080×2341): centre dot at (545.2, 481.0) (moved up under the
+ * ceiling beam on 10 Dec 2026, same size), white face
  * radius ≈ 45 px, numerals start ≈ 29.5 px from the centre, painted hands end at
  * r ≈ 23 (hour, → 10) and r ≈ 29 (minute, → 2, touching the "2").
  * Everything is in % of the room box, so it follows the object-cover background.
@@ -13,7 +14,7 @@ import { SheetPortal } from './SheetPortal';
 const IMG_W = 1080;
 const IMG_H = 2341;
 const CX = 545.2;
-const CY = 522.0;
+const CY = 481.0;
 /** Half-size of the SVG box, in image px. */
 const BOX = 45;
 /** Cover over the painted hands: solid to 27.5 px, soft edge out to 30 px. */

@@ -26,6 +26,18 @@ const GREETING = /(^|\s)(السلام|سلام عليكم|السلام عليك�
 const CALLS_BOT = /(بوت|البوت|@?بوت عبدالعزيز|يا روبوت|روبوت)/;
 
 export const isGreeting = (text: string) => GREETING.test(text.trim());
+
+/** «طفّ النور» / «ولّع النور»: done by the Worker itself (no AI), for everyone, through the hub. */
+const NO_MARKS = /[\u064B-\u0652\u0640]/g;
+const LIGHTS_OFF = /(طف|طفي|اطف|اطفي|سكر|سكري|بند|بندي)(ه|ها|و)?\s*(لنا\s*)?(ال)?(نور|انوار|أنوار|اضاءه|اضاءة|إضاءة|ليت|لايت|اللمبات|لمبات)/;
+const LIGHTS_ON = /((ولع|شغل|افتح|رجع)(ه|ها|و)?\s*(لنا\s*)?(ال)?(نور|انوار|أنوار|اضاءه|اضاءة|إضاءة|ليت|لايت|اللمبات|لمبات))|(^|\s)ولع(ها|ه)?(\s|$|[!.؟?،])/;
+export function lightsCommand(text: string): 'off' | 'on' | null {
+  const t = ` ${text.replace(NO_MARKS, '')} `;
+  if (/(^|\s)(لا|ما)\s+(ت|ن)?(طف|ولع|سكر)/.test(t)) return null; // «لا تطفي النور»
+  if (LIGHTS_OFF.test(t)) return 'off';
+  if (LIGHTS_ON.test(t)) return 'on';
+  return null;
+}
 export const callsBot = (text: string) => CALLS_BOT.test(text);
 
 /** Baghdad hour (UTC+3, no DST). */
@@ -43,6 +55,7 @@ export function systemPrompt(members: string[], askerName: string, where: 'dm' |
     'أنت من أهل الديوانية: محترم، كريم، تمزح بأدب، ما تتكلم بالسياسة ولا الطائفية ولا تسب أحد، وتحترم الدين والعادات.',
     'إذا سألوك عن شي ما تعرفه أو يحتاج معلومة حديثة (أسعار، أخبار، نتائج)، قل إنك ما تقدر تتأكد منه.',
     'لا تعطي نصائح طبية أو قانونية أو مالية جازمة، انصحهم يسألون مختص.',
+    'نور الديوانية يطفّونه بأمر «يا بوت طفّ النور» ويولّعونه بـ«يا بوت ولّع»، والنظام ينفذه لحاله. لا تقول إنك طفيت أو ولّعت شي بنفسك.',
     members.length ? `شباب الديوانية: ${members.join('، ')}.` : '',
     `اللي يكلمك الحين: ${askerName || 'واحد من الشباب'}.`,
     where === 'group'
@@ -165,6 +178,9 @@ export const LINES = {
   tired: 'تعبت اليوم والله 😮‍💨 طاقتي خلصت، كلمني بعدين ونكمل.',
   limit: 'خلّصت رسايلك معي اليوم 😅 نكمل بكرة إن شاء الله.',
   wake: 'هاه؟ 😴 صحيتني… أبشر، ',
+  lightsOff: (name: string) => `أبشر${name ? ` يا ${name}` : ''}، طفّيتها 🌑\nوإذا نسيتوها تولّع لحالها بعد نص ساعة.`,
+  lightsOn: (name: string) => `ولّعناها 💡${name ? ` على هواك يا ${name}` : ''}`,
+  lightsFail: 'حاولت أطفيها وما ضبطت معي 😅 جرّبوا بعد شوي.',
 };
 
 /* ---- Hijri (Umm al-Qura, shifted by the admin's offset in KV) ---- */

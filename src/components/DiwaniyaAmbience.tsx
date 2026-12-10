@@ -20,7 +20,6 @@ const FADE_END = 0.585 * H;
 /** Where the lights are in diwaniya_bg (measured on the picture). */
 const LAMPS = [
   { x: 540, y: 322, r: 150, k: 1 }, // big chandelier globe
-  { x: 540, y: 412, r: 95, k: 0.8 }, // small globe under it
   { x: 335, y: 515, r: 120, k: 0.7 }, // niche light over the left portrait
   { x: 745, y: 515, r: 120, k: 0.7 }, // niche light over the right portrait
   { x: 64, y: 590, r: 70, k: 0.55 }, // wall niches on the left
@@ -190,10 +189,13 @@ function useConfettiOncePerDay(on: boolean, dayKey: string): boolean {
 
 /* ---------- the overlay ---------- */
 
-export const DiwaniyaAmbience: React.FC<{ mood: Mood }> = ({ mood }) => {
+/** The bot switched the lights off («طفّ النور»): dark room, no lamps; the window keeps its own light. */
+const LIGHTS_OFF_TINT = { color: '#03040A', opacity: 0.86, lamps: 0 };
+
+export const DiwaniyaAmbience: React.FC<{ mood: Mood; lightsOff?: boolean }> = ({ mood, lightsOff = false }) => {
   const { phase, season } = mood;
-  const tint = TINT[phase];
-  const lit = phase === 'night' || phase === 'maghrib' || phase === 'fajr';
+  const tint = lightsOff ? LIGHTS_OFF_TINT : TINT[phase];
+  const lit = !lightsOff && (phase === 'night' || phase === 'maghrib' || phase === 'fajr');
   const dayKey = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
   const confetti = useConfettiOncePerDay(Boolean(season.eid), dayKey);
 
@@ -238,13 +240,15 @@ export const DiwaniyaAmbience: React.FC<{ mood: Mood }> = ({ mood }) => {
             style={{ transition: 'opacity 2s ease' }}
           />
           {/* The window's sky, multiplied so the wooden lattice still shows */}
-          <rect
+          {phase !== 'day' && <rect
             x={WINDOW.x}
             y={WINDOW.y}
             width={WINDOW.w}
             height={WINDOW.h}
             fill={phase === 'night' ? 'url(#ambNightSky)' : phase === 'fajr' ? 'url(#ambDawnSky)' : 'url(#ambDuskSky)'}
-          />
+          />}
+          {/* Lights off in the daytime: the window still lets the day in */}
+          {lightsOff && phase === 'day' && <rect x={WINDOW.x} y={WINDOW.y} width={WINDOW.w} height={WINDOW.h} fill="#fff" />}
         </svg>
       )}
 
