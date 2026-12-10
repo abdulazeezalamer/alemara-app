@@ -232,12 +232,14 @@ export const FloorSlot: React.FC<{
 export const DiwaniyaFloor: React.FC<{
   /** Changes when the room moves (e.g. the stories strip shift), to measure again. */
   remeasureKey?: unknown;
+  /** Above the lights-off dark (z 12). */
+  raised?: boolean;
   render: (boxes: Partial<Record<FloorSlotKey, FloorBox>>, roomW: number) => React.ReactNode;
-}> = ({ remeasureKey, render }) => {
+}> = ({ remeasureKey, raised, render }) => {
   const { hostRef, probeRef, boxes, roomW } = useFloorLayout(remeasureKey);
   return (
     <>
-      <div ref={hostRef} className="pointer-events-none absolute inset-0 z-[5]">
+      <div ref={hostRef} className={`pointer-events-none absolute inset-0 ${raised ? 'z-[14]' : 'z-[5]'}`}>
         {roomW > 0 && render(boxes, roomW)}
       </div>
       {/* Where "above the tab bar" is, on this phone right now (portalled: the room box is

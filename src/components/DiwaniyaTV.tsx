@@ -148,7 +148,11 @@ const TVSlide: React.FC<{
   );
 };
 
-export const DiwaniyaTV: React.FC<{ members: Member[]; visible: boolean }> = ({ members, visible }) => {
+export const DiwaniyaTV: React.FC<{ members: Member[]; visible: boolean; lightsOff?: boolean }> = ({
+  members,
+  visible,
+  lightsOff = false,
+}) => {
   const { enabled, latest, openViewer } = useStories();
   const pageVisible = usePageVisible();
   const onScreen = visible && pageVisible;
@@ -204,8 +208,11 @@ export const DiwaniyaTV: React.FC<{ members: Member[]; visible: boolean }> = ({ 
       dir="ltr"
       aria-label={story ? `ستوري ${owner?.displayName || ''}` : 'تلفزيون الإمارة'}
       onClick={() => story && openViewer(story.uid, story.id)}
-      className="chat-no-callout absolute overflow-hidden bg-[#050302] focus:outline-none"
+      className={`chat-no-callout absolute overflow-hidden bg-[#050302] focus:outline-none ${lightsOff ? 'z-[14]' : ''}`}
       style={{
+        // In the dark the screen is a light of its own: above the dark, glowing on the wall
+        boxShadow: lightsOff ? '0 0 14px 5px rgba(150,190,255,0.22), 0 0 40px 14px rgba(120,160,255,0.12)' : undefined,
+        transition: 'box-shadow 2s ease',
         left: `${(SCREEN.x / IMG_W) * 100}%`,
         top: `${(SCREEN.y / IMG_H) * 100}%`,
         width: `${(SCREEN.w / IMG_W) * 100}%`,

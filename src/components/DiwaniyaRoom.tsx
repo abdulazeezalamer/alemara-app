@@ -918,7 +918,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
 
         {/* Live wall clock (Baghdad time) and the TV, above the background, under everyone */}
         <DiwaniyaClock />
-        <DiwaniyaTV members={members} visible={assetsReady} />
+        <DiwaniyaTV members={members} visible={assetsReady} lightsOff={lights.off} />
 
         {/* The majlis floor: prayer times, next event, notices, the جمعية box… */}
         <FloorObjects
@@ -933,6 +933,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           onCreateEvent={() => (onOpenEvent ? onOpenEvent(null) : onNavigateEvents())}
           onNavigateJamia={() => onNavigateJamia?.()}
           roomShiftPx={roomShiftPx}
+          raised={lights.off}
         />
 
         {/* 9 Family Member Characters in exact back-to-front order */}

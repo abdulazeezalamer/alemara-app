@@ -27,6 +27,13 @@ const LAMPS = [
   { x: 188, y: 630, r: 55, k: 0.45 },
 ];
 const WINDOW = { x: 0.843 * W, y: 0.214 * H, w: (0.954 - 0.843) * W, h: (0.359 - 0.214) * H };
+/**
+ * The window's openings, measured pixel by pixel from diwaniya_bg.webp (10 Dec 2026): white where the
+ * glass/view is, black for the wooden lattice, the frame and the wall. The window sits at an angle,
+ * so a rectangle painted the wall and the wood too. Covers x 900–1040, y 500–840.
+ */
+const GLASS = { href: '/diwaniya/window_glass.png', x: 900, y: 500, w: 140, h: 340 };
+const BG_HREF = '/diwaniya/diwaniya_bg.webp';
 
 const TINT: Record<Mood['phase'], { color: string; opacity: number; lamps: number }> = {
   day: { color: '#000', opacity: 0, lamps: 0 },
@@ -189,12 +196,33 @@ function useConfettiOncePerDay(on: boolean, dayKey: string): boolean {
 
 /* ---------- the overlay ---------- */
 
+/** The window's sky after sunset (one set per SVG; ids are prefixed). */
+const SkyGradients: React.FC<{ prefix: string }> = ({ prefix }) => (
+  <>
+            <linearGradient id={`${prefix}NightSky`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#060A22" />
+              <stop offset="1" stopColor="#1A2350" />
+            </linearGradient>
+            <linearGradient id={`${prefix}DawnSky`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#2B3A6E" />
+              <stop offset="1" stopColor="#E9A56B" />
+            </linearGradient>
+            <linearGradient id={`${prefix}DuskSky`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#3A2D5C" />
+              <stop offset="1" stopColor="#F08A45" />
+            </linearGradient>
+  </>
+);
+
 /** The bot switched the lights off («طفّ النور»): dark room, no lamps; the window keeps its own light. */
-const LIGHTS_OFF_TINT = { color: '#03040A', opacity: 0.86, lamps: 0 };
+const LIGHTS_OFF_TINT = { color: '#04050B', opacity: 0.8, lamps: 0 };
 
 export const DiwaniyaAmbience: React.FC<{ mood: Mood; lightsOff?: boolean }> = ({ mood, lightsOff = false }) => {
   const { phase, season } = mood;
   const tint = lightsOff ? LIGHTS_OFF_TINT : TINT[phase];
+  const skyId = phase === 'night' ? 'NightSky' : phase === 'fajr' ? 'DawnSky' : 'DuskSky';
+  const sky = `url(#amb${skyId})`;
+  const skyOff = `url(#off${skyId})`;
   const lit = !lightsOff && (phase === 'night' || phase === 'maghrib' || phase === 'fajr');
   const dayKey = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
   const confetti = useConfettiOncePerDay(Boolean(season.eid), dayKey);
@@ -202,7 +230,7 @@ export const DiwaniyaAmbience: React.FC<{ mood: Mood; lightsOff?: boolean }> = (
   return (
     <>
       {/* Darkness / warmth over the room and the people */}
-      {tint.opacity > 0 && (
+      {tint.opacity > 0 && !lightsOff && (
         <svg
           aria-hidden
           viewBox={`0 0 ${W} ${H}`}
@@ -215,20 +243,12 @@ export const DiwaniyaAmbience: React.FC<{ mood: Mood; lightsOff?: boolean }> = (
               <stop offset={FADE_TOP / H} stopColor="#fff" />
               <stop offset={FADE_END / H} stopColor="#000" />
             </linearGradient>
-            <linearGradient id="ambNightSky" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="#060A22" />
-              <stop offset="1" stopColor="#1A2350" />
-            </linearGradient>
-            <linearGradient id="ambDawnSky" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="#2B3A6E" />
-              <stop offset="1" stopColor="#E9A56B" />
-            </linearGradient>
-            <linearGradient id="ambDuskSky" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="#3A2D5C" />
-              <stop offset="1" stopColor="#F08A45" />
-            </linearGradient>
+            <SkyGradients prefix="amb" />
             <mask id="ambMask">
               <rect width={W} height={H} fill="url(#ambFade)" />
+            </mask>
+            <mask id="ambGlass" maskUnits="userSpaceOnUse" x={GLASS.x} y={GLASS.y} width={GLASS.w} height={GLASS.h}>
+              <image href={GLASS.href} x={GLASS.x} y={GLASS.y} width={GLASS.w} height={GLASS.h} preserveAspectRatio="none" />
             </mask>
           </defs>
           <rect
@@ -239,16 +259,37 @@ export const DiwaniyaAmbience: React.FC<{ mood: Mood; lightsOff?: boolean }> = (
             mask="url(#ambMask)"
             style={{ transition: 'opacity 2s ease' }}
           />
-          {/* The window's sky, multiplied so the wooden lattice still shows */}
-          {phase !== 'day' && <rect
-            x={WINDOW.x}
-            y={WINDOW.y}
-            width={WINDOW.w}
-            height={WINDOW.h}
-            fill={phase === 'night' ? 'url(#ambNightSky)' : phase === 'fajr' ? 'url(#ambDawnSky)' : 'url(#ambDuskSky)'}
-          />}
-          {/* Lights off in the daytime: the window still lets the day in */}
-          {lightsOff && phase === 'day' && <rect x={WINDOW.x} y={WINDOW.y} width={WINDOW.w} height={WINDOW.h} fill="#fff" />}
+          {/* The window's sky, through the glass only (multiplied, so the view still shows) */}
+          {phase !== 'day' && (
+            <rect x={GLASS.x} y={GLASS.y} width={GLASS.w} height={GLASS.h} fill={sky} mask="url(#ambGlass)" />
+          )}
+        </svg>
+      )}
+
+      {/* Lights off: a plain dark layer (no blending, so it darkens everyone the same on iPhone too)
+          over the whole room; only the window's glass keeps the light from outside. */}
+      {lightsOff && (
+        <svg
+          aria-hidden
+          viewBox={`0 0 ${W} ${H}`}
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 z-[12] h-full w-full"
+        >
+          <defs>
+            <SkyGradients prefix="off" />
+            <mask id="ambGlassOff" maskUnits="userSpaceOnUse" x={GLASS.x} y={GLASS.y} width={GLASS.w} height={GLASS.h}>
+              <image href={GLASS.href} x={GLASS.x} y={GLASS.y} width={GLASS.w} height={GLASS.h} preserveAspectRatio="none" />
+            </mask>
+          </defs>
+          <rect width={W} height={H} fill={LIGHTS_OFF_TINT.color} opacity={LIGHTS_OFF_TINT.opacity} />
+          <g mask="url(#ambGlassOff)">
+            {/* the picture's own glass and view, back in full light… */}
+            <image href={BG_HREF} x={0} y={0} width={W} height={H} preserveAspectRatio="none" />
+            {/* …tinted by the sky after sunset */}
+            {phase !== 'day' && (
+              <rect x={GLASS.x} y={GLASS.y} width={GLASS.w} height={GLASS.h} fill={skyOff} style={{ mixBlendMode: 'multiply' }} />
+            )}
+          </g>
         </svg>
       )}
 

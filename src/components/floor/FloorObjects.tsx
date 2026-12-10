@@ -24,6 +24,8 @@ export interface FloorObjectsProps {
   onNavigateJamia: () => void;
   /** The room's vertical shift (stories strip): the floor is measured again when it moves. */
   roomShiftPx: number;
+  /** Lights off: the floor's objects stay above the dark, readable. */
+  raised?: boolean;
 }
 
 /**
@@ -32,6 +34,7 @@ export interface FloorObjectsProps {
  */
 export const FloorObjects: React.FC<FloorObjectsProps> = ({
   roomShiftPx,
+  raised,
   isGuest,
   isAdmin,
   currentUid,
@@ -44,6 +47,7 @@ export const FloorObjects: React.FC<FloorObjectsProps> = ({
 }) => (
   <DiwaniyaFloor
     remeasureKey={roomShiftPx}
+    raised={raised}
     render={(b, roomW) => (
       <>
         <WeatherWindow roomW={roomW} />

@@ -74,7 +74,9 @@
 
 ### النور («يا بوت طفّ النور» / «ولّع»)
 - الـ Worker يلقط الأمر بدون ذكاء (`lightsCommand` في `bot.ts`، ما ينحسب من الـ٥٠)، ويقول للـ Hub (`POST /lights` داخلي). الـ Hub يحفظه (`lights`: `until` و`by`) ويبثه `{t:'lights'}` للكل، ويرسله مع `hello` للي يفتح بعدين. يرجع لحاله بعد ٣٠ دقيقة (الجوال يحسبها من `until`).
-- التطبيق: `useHubLights()` في `src/realtime/hub.ts`، و`DiwaniyaAmbience lightsOff` (ظلام كامل، والشباك يبقى فيه ضوء النهار)، و`BotSeat lightsOff` (يقعد على اللابتوب وضوءه على وجهه). صفر Firebase.
+- التطبيق: `useHubLights()` في `src/realtime/hub.ts`، و`DiwaniyaAmbience lightsOff`، و`BotSeat lightsOff` (يقعد على اللابتوب وضوءه على وجهه). صفر Firebase.
+- ظلام النور المطفي طبقة عادية (بدون `mix-blend-mode`) على الغرفة كاملة: الـ multiply على الآيفون ما يظلّم الشباب المتصلين (صورهم متحركة). التلفزيون (`DiwaniyaTV lightsOff`) وأغراض الأرض (`FloorObjects raised`) فوقه بـ z 14.
+- الشباك مايل بالمنظور، فالسما ما تنرسم مربع: `public/diwaniya/window_glass.png` قناع الزجاج بس (x 900–1040، y 500–840) مقاس من الصورة، ويُستخدم للسما بالليل وللنور المطفي.
 - السوايب على رسالة البوت بالقروب = نداء له (`replyToBot`)، والجوال يرسل الرسالة اللي رد عليها كسياق.
 
 ### الأجزاء اللي تنحمّل وقت الفتح
