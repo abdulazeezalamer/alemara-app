@@ -33,7 +33,16 @@ export interface Env {
   HUB?: DurableObjectNamespace;
   /** Secret: Google Gemini API key (free tier) for «بوت عبدالعزيز» (see bot.ts). */
   GEMINI_API_KEY?: string;
+  /** Secrets: the bot's free fallbacks when Gemini says no (see ai.ts). Each one is optional. */
+  GROQ_API_KEY?: string;
+  MISTRAL_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
+  /** Workers AI (free daily allowance): the last fallback. Bound by the deploy Action when the token allows it. */
+  AI?: { run(model: string, input: unknown): Promise<unknown> };
 }
+
+import { askAi } from './ai';
+import { WORKER_RELEASE, type Release } from './release';
 
 export { Hub } from './hub';
 
@@ -54,7 +63,6 @@ import {
   BOT_NAME,
   BOT_UID,
   LINES as BOT_LINES,
-  askGemini,
   baghdadDay,
   callsBot,
   isGreeting,
@@ -127,6 +135,7 @@ export default {
     // The cron runs every minute for the adhan; the reminders run once an hour (fewer Firestore reads).
     ctx.waitUntil(botIntroOnce(env).catch((e) => console.error('bot intro failed', e)));
     ctx.waitUntil(botEidGreeting(env).catch((e) => console.error('bot eid failed', e)));
+    ctx.waitUntil(announceReleases(env, at).catch((e) => console.error('release note failed', e)));
     if (new Date(at).getUTCMinutes() === 0) {
       ctx.waitUntil(runReminders(env).catch((e) => console.error('reminders failed', e)));
       ctx.waitUntil(sweepTempMedia(env).catch((e) => console.error('media sweep failed', e)));
@@ -302,7 +311,8 @@ async function handleBot(req: Request, env: Env, claims: Claims, cors: Record<st
     .slice(0, 30);
   // The admin can have him post in the group from his private chat («اكتب بالقروب…»).
   const canPostGroup = caller.admin && where === 'dm';
-  const { text: answer, why } = await askGemini(env.GEMINI_API_KEY, systemPrompt(names, caller.name, where, canPostGroup), turns);
+  if (canPostGroup) rememberAdmin(env, caller.uid).catch(() => {});
+  const { text: answer, by, why } = await askAi(env, systemPrompt(names, caller.name, where, canPostGroup), turns);
   if (!answer) {
     // The admin sees why (in his private chat only); the others just see him tired.
     const note = caller.admin && where === 'dm' && why ? `\n\n(للمشرف: ${why})` : '';
@@ -315,15 +325,64 @@ async function handleBot(req: Request, env: Env, claims: Claims, cors: Record<st
     const g = takeFace(split.group);
     await writeBotMessage(env, 'group', caller.uid, g.text || split.group, g.face || face);
   }
+  // The admin sees which brain answered (private chat only).
+  const byNote = canPostGroup && by ? `\n\n— ${by}` : '';
   await writeBotMessage(
     env,
     where,
     caller.uid,
-    (asleep ? BOT_LINES.wake : '') + (reply || (split.group ? 'أبشر، نزّلتها بالقروب 👍' : '🙂')),
+    (asleep ? BOT_LINES.wake : '') + (reply || (split.group ? 'أبشر، نزّلتها بالقروب 👍' : '🙂')) + byNote,
     asleep ? 'sleep' : face,
   );
   await kvPut(env, countKey, String(used + 1), 2 * DAY_S);
   return json({ ok: true, did: 'answer' }, 200, cors);
+}
+
+/* ============================== «تم التحديث» ============================== */
+
+/** The admin's uid for the bot's update notes: kept in KV when he talks to the bot in private. */
+async function rememberAdmin(env: Env, uid: string) {
+  if ((await kvGet(env, 'bot:adminUid')) !== uid) await kvPut(env, 'bot:adminUid', uid, 3650 * DAY_S);
+}
+
+async function adminUidForNotes(env: Env): Promise<string> {
+  const known = await kvGet(env, 'bot:adminUid');
+  if (known) return known;
+  // Not talked to him yet: the admins collection, at most once an hour.
+  const hit = mem.get('bot:adminsList');
+  if (hit && Date.now() - hit.at < 3600_000) return String(hit.value || '');
+  const first = (await listAdmins(env).catch(() => [] as string[]))[0] || '';
+  mem.set('bot:adminsList', { at: Date.now(), value: first });
+  return first;
+}
+
+/** Tells the admin once per release id. Checked at most every 10 minutes per isolate. */
+async function announceOnce(env: Env, slot: 'worker' | 'app', rel: Release) {
+  const key = `bot:rel:${slot}`;
+  const seen = mem.get(`seen:${key}`);
+  if (seen && seen.value === rel.id && Date.now() - seen.at < 600_000) return;
+  const stored = env.ALEMARA_KV ? await env.ALEMARA_KV.get(key).catch(() => null) : null;
+  mem.set(`seen:${key}`, { at: Date.now(), value: stored });
+  if (stored === rel.id || !env.GEMINI_API_KEY) return;
+  const admin = await adminUidForNotes(env);
+  if (!admin) return; // try again later
+  await writeBotMessage(env, 'dm', admin, rel.text, 'party');
+  await env.ALEMARA_KV?.put(key, rel.id, { expirationTtl: 400 * DAY_S });
+  mem.set(`seen:${key}`, { at: Date.now(), value: rel.id });
+}
+
+async function announceReleases(env: Env, at: number) {
+  await announceOnce(env, 'worker', WORKER_RELEASE);
+  // The app's note comes with its build (/version.json on Vercel), every 5 minutes.
+  if (new Date(at).getUTCMinutes() % 5 !== 0) return;
+  const origin = (env.ALLOWED_ORIGINS || '').split(',')[0]?.trim();
+  if (!origin) return;
+  const res = await fetch(`${origin}/version.json?t=${at}`, { cf: { cacheTtl: 0 } } as RequestInit).catch(() => null);
+  if (!res?.ok) return;
+  const j = (await res.json().catch(() => null)) as { release?: { id?: unknown; text?: unknown } } | null;
+  const id = typeof j?.release?.id === 'string' ? j.release.id.slice(0, 80) : '';
+  const text = typeof j?.release?.text === 'string' ? j.release.text.slice(0, 1500) : '';
+  if (id && text) await announceOnce(env, 'app', { id, text });
 }
 
 /* ============================== /hijri ============================== */

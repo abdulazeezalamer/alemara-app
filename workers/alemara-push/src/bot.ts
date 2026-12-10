@@ -3,7 +3,8 @@
  * the Worker (index.ts) checks the caller, counts, and writes his reply into Firestore.
  *
  * AI: Google Gemini's free tier (GEMINI_API_KEY, a Worker secret). Flash-Lite first (more free
- * requests a day), then Flash. If both say no, he answers that he's tired — nothing else breaks.
+ * requests a day), then Flash. If Gemini says no, ai.ts tries the free fallbacks (Groq, Mistral,
+ * OpenRouter, Workers AI); only if all say no he answers that he's tired — nothing else breaks.
  */
 
 export const BOT_UID = 'alemarabot';
@@ -11,7 +12,7 @@ export const BOT_NAME = 'بوت عبدالعزيز';
 export const BOT_AVATAR = 'bot:abdulaziz';
 
 /** Private messages a member may send him a day (each costs one AI request and one Firestore write). */
-export const BOT_DAILY_LIMIT = 30;
+export const BOT_DAILY_LIMIT = 50;
 
 export type BotFace =
   | 'wave' | 'salam' | 'think' | 'laugh' | 'coffee' | 'sleep' | 'tired' | 'confused'
@@ -93,6 +94,8 @@ const SAFETY = [
 
 export interface GeminiResult {
   text: string | null;
+  /** The model that answered. */
+  model?: string;
   /** Why it failed (short, for the admin only), e.g. "gemini-2.5-flash-lite 403: User location is not supported". */
   why: string;
 }
@@ -135,7 +138,7 @@ export async function askGemini(key: string | undefined, system: string, turns: 
         };
         const c = j.candidates?.[0];
         const text = (c?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
-        if (text) return { text, why: '' };
+        if (text) return { text, model, why: '' };
         whys.push(`${model}: رد فاضي (${c?.finishReason || j.promptFeedback?.blockReason || 'بدون سبب'})`);
         break;
       } catch (e) {
