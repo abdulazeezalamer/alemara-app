@@ -43,6 +43,7 @@ export interface Env {
 
 import { askAi } from './ai';
 import { WORKER_RELEASE, type Release } from './release';
+import { FAMILY_KEY, FAMILY_PREV_KEY, validateFamilyTree } from './family';
 
 export { Hub } from './hub';
 
@@ -124,6 +125,7 @@ export default {
       if (url.pathname === '/turn') return await handleTurn(env, claims, cors);
       if (url.pathname === '/bot') return await handleBot(req, env, claims, cors);
       if (url.pathname === '/hijri') return await handleHijri(req, env, claims, cors);
+      if (url.pathname === '/family') return await handleFamily(req, env, claims, cors);
       return json({ error: 'not found' }, 404, cors);
     } catch (err) {
       console.error('request failed', err);
@@ -441,6 +443,40 @@ async function handleHijri(req: Request, env: Env, claims: Claims, cors: Record<
     return json({ ok: true, offset: v }, 200, cors);
   }
   return json({ offset: await hijriOffset(env) }, 200, { ...cors, 'Cache-Control': 'no-store' });
+}
+
+/* ============================== /family ============================== */
+
+/**
+ * «نسب الإمارة». POST {}: members get the admin's edited tree (null = the app's built-in one).
+ * POST {tree} (admin): save it. KV only; kept 10 minutes in this isolate.
+ */
+async function handleFamily(req: Request, env: Env, claims: Claims, cors: Record<string, string>) {
+  const caller = await loadCaller(env, claims);
+  if (!caller.approved) return json({ error: 'not a member' }, 403, cors);
+  if (!env.ALEMARA_KV) return json({ error: 'no kv' }, 503, cors);
+  const body = (await req.json().catch(() => null)) as { tree?: unknown } | null;
+  if (body && body.tree !== undefined) {
+    if (!caller.admin) return json({ error: 'admin only' }, 403, cors);
+    const checked = validateFamilyTree(body.tree);
+    if ('error' in checked) return json({ error: checked.error }, 400, cors);
+    const text = JSON.stringify(checked.tree);
+    const before = await env.ALEMARA_KV.get(FAMILY_KEY).catch(() => null);
+    if (before) await env.ALEMARA_KV.put(FAMILY_PREV_KEY, before);
+    await env.ALEMARA_KV.put(FAMILY_KEY, text);
+    mem.set(FAMILY_KEY, { at: Date.now(), value: text });
+    return json({ ok: true, updatedAt: checked.tree.updatedAt }, 200, cors);
+  }
+  const hit = mem.get(FAMILY_KEY);
+  let text = hit && Date.now() - hit.at < 600_000 ? (hit.value as string | null) : undefined;
+  if (text === undefined) {
+    text = await env.ALEMARA_KV.get(FAMILY_KEY).catch(() => null);
+    mem.set(FAMILY_KEY, { at: Date.now(), value: text });
+  }
+  return new Response(`{"tree":${text || 'null'}}`, {
+    status: 200,
+    headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
 }
 
 /** First day of each Eid, from 8 am Baghdad: the bot greets the group once (KV mark per Hijri year). */
