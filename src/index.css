@@ -676,3 +676,10 @@ select {
   opacity: 0;
 }
 @media (prefers-reduced-motion: reduce) { .bot-steam { animation: none; } }
+
+/* «نسب الإمارة»: the gold line drawing down to each generation, the Emir's crown glinting */
+@keyframes family-draw { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+.family-draw { transform-origin: top; animation: family-draw 0.45s ease-out both; box-shadow: 0 0 8px rgba(212,175,55,0.55); }
+@keyframes family-crown { 0%, 100% { filter: drop-shadow(0 0 0 rgba(212,175,55,0)); } 50% { filter: drop-shadow(0 0 7px rgba(212,175,55,0.75)); } }
+.family-crown { animation: family-crown 3.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .family-draw, .family-crown { animation: none; } }

@@ -78,6 +78,7 @@ import { NotificationSettings } from './NotificationSettings';
 import { NameEditSheet, SavedToast } from './NameEditSheet';
 import { useMemberNames } from '../utils/memberNames';
 import { toArabicDigits } from '../utils/memberLocations';
+import { FamilyTreeView } from '../family/FamilyTreeView';
 
 const ROOM_ASPECT_RATIO = 1080 / 2341;
 const BUBBLE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -365,6 +366,8 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   const [showContactsSheet, setShowContactsSheet] = useState(false);
   const [showAlertsSheet, setShowAlertsSheet] = useState(false);
   const [showProfileSheet, setShowProfileSheet] = useState(false);
+  /** «نسب الإمارة» (members only, not guests). */
+  const [showFamily, setShowFamily] = useState(false);
   const [showNameEdit, setShowNameEdit] = useState(false);
   const [nameToast, setNameToast] = useState(false);
   useEffect(() => {
@@ -919,6 +922,31 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
         {/* Live wall clock (Baghdad time) and the TV, above the background, under everyone */}
         <DiwaniyaClock />
         <DiwaniyaTV members={members} visible={assetsReady} lightsOff={lights.off} />
+
+        {/* The two portraits on the back wall open «نسب الإمارة» (measured on diwaniya_bg.webp 1080×2341) */}
+        {!isGuest &&
+          currentMember?.approvalStatus === 'approved' &&
+          [
+            { x: 265, w: 158 },
+            { x: 670, w: 158 },
+          ].map((f) => (
+            <button
+              key={f.x}
+              type="button"
+              aria-label="نسب الإمارة"
+              onClick={() => {
+                lightHaptic();
+                setShowFamily(true);
+              }}
+              className="chat-no-callout absolute rounded-[3px] focus:outline-none active:bg-[#D4AF37]/15"
+              style={{
+                left: `${(f.x / 1080) * 100}%`,
+                top: `${(560 / 2341) * 100}%`,
+                width: `${(f.w / 1080) * 100}%`,
+                height: `${(213 / 2341) * 100}%`,
+              }}
+            />
+          ))}
 
         {/* The majlis floor: prayer times, next event, notices, the جمعية box… */}
         <FloorObjects
@@ -1604,6 +1632,16 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
       )}
       {nameToast && <SavedToast text="انحفظ" />}
 
+      {showFamily && (
+        <FamilyTreeView
+          currentUid={currentUid}
+          isAdmin={isAdmin}
+          members={approvedMembers}
+          onClose={() => setShowFamily(false)}
+          onStartPrivateChat={onStartPrivateChat}
+        />
+      )}
+
       {showProfileSheet && (
         <SheetPortal>
         <div
@@ -1678,6 +1716,20 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                 >
                   <PencilSimple weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
                   <span>عدّل اسمي</span>
+                </button>
+              )}
+
+              {!isGuest && currentMember?.approvalStatus === 'approved' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowProfileSheet(false);
+                    setShowFamily(true);
+                  }}
+                  className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-2xl border border-[#D4AF37]/30 bg-[#140C07] px-4 text-xs font-bold text-[#F7EFE4] hover:border-[#D4AF37]"
+                >
+                  <Crown weight="duotone" className="h-4 w-4 text-[#D4AF37]" />
+                  <span>نسب الإمارة</span>
                 </button>
               )}
 
