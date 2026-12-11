@@ -933,7 +933,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           onCreateEvent={() => (onOpenEvent ? onOpenEvent(null) : onNavigateEvents())}
           onNavigateJamia={() => onNavigateJamia?.()}
           roomShiftPx={roomShiftPx}
-          raised={lights.off}
+          raised={lights.off || mood.phase !== 'day'}
         />
 
         {/* 9 Family Member Characters in exact back-to-front order */}

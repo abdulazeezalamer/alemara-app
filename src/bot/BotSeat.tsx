@@ -16,6 +16,13 @@ import { BOT_SEATED_SRC, BOT_UID } from './bot';
 const WAVE_SRC = '/bot/seated-wave.webp';
 const LAPTOP_SRC = '/bot/seated-laptop.webp';
 const TEA_SRC = '/bot/seated-tea.webp';
+/** Just the glowing eyes and smile of each pose (same size as the pose), drawn above the dark. */
+const EYES_SRC: Record<'idle' | 'wave' | 'laptop' | 'tea', string> = {
+  idle: '/bot/eyes-seated.webp',
+  wave: '/bot/eyes-seated-wave.webp',
+  laptop: '/bot/eyes-seated-laptop.webp',
+  tea: '/bot/eyes-seated-tea.webp',
+};
 const SIP_MS = 2600;
 const WAVE_MS = 3200;
 const IDLE_MS = 20_000;
@@ -143,6 +150,25 @@ export const BotSeat: React.FC<{
         <img src={WAVE_SRC} alt="" draggable={false} className={imgClass} style={{ opacity: shown === 'wave' ? 1 : 0 }} />
         <img src={LAPTOP_SRC} alt="" draggable={false} className={imgClass} style={{ opacity: shown === 'laptop' ? 1 : 0 }} />
         <img src={TEA_SRC} alt="" draggable={false} className={imgClass} style={{ opacity: shown === 'tea' ? 1 : 0 }} />
+      </div>
+
+      {/* His eyes and smile are lights of their own: above the night / lights-off dark (z 14), in the
+          picture's exact box, one per pose (taken from the pose's own picture). Off only when he sleeps. */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute right-0 top-0 z-[14] w-[85%] translate-y-[4%] transition-opacity duration-700"
+        style={{ aspectRatio: '520 / 750', opacity: asleep ? 0 : 1 }}
+      >
+        {(['idle', 'wave', 'laptop', 'tea'] as Pose[]).map((p) => (
+          <img
+            key={p}
+            src={EYES_SRC[p]}
+            alt=""
+            draggable={false}
+            className={imgClass}
+            style={{ opacity: shown === p ? 1 : 0 }}
+          />
+        ))}
       </div>
 
       {/* Effects, above the night darkness (z 14), in the picture's own box */}

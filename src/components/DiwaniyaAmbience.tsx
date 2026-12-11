@@ -224,45 +224,54 @@ export const DiwaniyaAmbience: React.FC<{ mood: Mood; lightsOff?: boolean }> = (
   const sky = `url(#amb${skyId})`;
   const skyOff = `url(#off${skyId})`;
   const lit = !lightsOff && (phase === 'night' || phase === 'maghrib' || phase === 'fajr');
+  /** How strong the evening is: full at night, lighter at maghrib and fajr. */
+  const warm = phase === 'night' ? 1 : phase === 'maghrib' ? 0.6 : phase === 'fajr' ? 0.5 : 0;
   const dayKey = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
   const confetti = useConfettiOncePerDay(Boolean(season.eid), dayKey);
 
   return (
     <>
-      {/* Darkness / warmth over the room and the people */}
+      {/* Evening / night with the lights on: a warm, lamp-lit room (no blue). The ceiling and the corners a
+          little darker, the floor darker the further it is from the chandelier, and the night only in the
+          window. A plain layer (no mix-blend-mode), so it falls on everyone the same on iPhones too. */}
       {tint.opacity > 0 && !lightsOff && (
         <svg
           aria-hidden
           viewBox={`0 0 ${W} ${H}`}
           preserveAspectRatio="none"
           className="pointer-events-none absolute inset-0 z-[12] h-full w-full"
-          style={{ mixBlendMode: 'multiply' }}
+          style={{ opacity: 1, transition: 'opacity 2s ease' }}
         >
           <defs>
-            <linearGradient id="ambFade" x1="0" y1="0" x2="0" y2={H} gradientUnits="userSpaceOnUse">
-              <stop offset={FADE_TOP / H} stopColor="#fff" />
-              <stop offset={FADE_END / H} stopColor="#000" />
-            </linearGradient>
             <SkyGradients prefix="amb" />
-            <mask id="ambMask">
-              <rect width={W} height={H} fill="url(#ambFade)" />
-            </mask>
+            <radialGradient id="ambVignette" cx="50%" cy="22%" r="75%">
+              <stop offset="0.35" stopColor="#1A0E05" stopOpacity="0" />
+              <stop offset="1" stopColor="#1A0E05" stopOpacity={0.6 * warm} />
+            </radialGradient>
+            <linearGradient id="ambFloor" x1="0" y1="0" x2="0" y2={H} gradientUnits="userSpaceOnUse">
+              <stop offset={FADE_TOP / H} stopColor="#1A0E05" stopOpacity="0" />
+              <stop offset="1" stopColor="#1A0E05" stopOpacity={0.45 * warm} />
+            </linearGradient>
+            <radialGradient id="ambWarmLamp">
+              <stop offset="0" stopColor="#FFC679" stopOpacity={0.5 * warm} />
+              <stop offset="1" stopColor="#FFC679" stopOpacity="0" />
+            </radialGradient>
             <mask id="ambGlass" maskUnits="userSpaceOnUse" x={GLASS.x} y={GLASS.y} width={GLASS.w} height={GLASS.h}>
               <image href={GLASS.href} x={GLASS.x} y={GLASS.y} width={GLASS.w} height={GLASS.h} preserveAspectRatio="none" />
             </mask>
           </defs>
-          <rect
-            width={W}
-            height={FADE_END}
-            fill={tint.color}
-            opacity={tint.opacity}
-            mask="url(#ambMask)"
-            style={{ transition: 'opacity 2s ease' }}
-          />
-          {/* The window's sky, through the glass only (multiplied, so the view still shows) */}
-          {phase !== 'day' && (
-            <rect x={GLASS.x} y={GLASS.y} width={GLASS.w} height={GLASS.h} fill={sky} mask="url(#ambGlass)" />
-          )}
+          <rect width={W} height={H} fill="#2A1406" opacity={0.28 * warm} />
+          <rect width={W} height={H} fill="#FF9A3C" opacity={0.06 * warm} />
+          <rect width={W} height={H} fill="url(#ambVignette)" />
+          <rect width={W} height={H} fill="url(#ambFloor)" />
+          {LAMPS.map((l, i) => (
+            <circle key={i} cx={l.x} cy={l.y} r={l.r * 3.2} fill="url(#ambWarmLamp)" opacity={l.k} />
+          ))}
+          {/* The window: its own glass and view back, tinted by the sky after sunset */}
+          <g mask="url(#ambGlass)">
+            <image href={BG_HREF} x={0} y={0} width={W} height={H} preserveAspectRatio="none" />
+            <rect x={GLASS.x} y={GLASS.y} width={GLASS.w} height={GLASS.h} fill={sky} style={{ mixBlendMode: 'multiply' }} />
+          </g>
         </svg>
       )}
 
