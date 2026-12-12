@@ -58,8 +58,8 @@ export const DiwaniyaCat: React.FC = () => {
     };
   }, []);
 
+  // He walks even with «Reduce Motion» on (a slow walk, and Azeez wants everyone to see him).
   if (walkStart === null) return null;
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return null;
 
   // Opened half-way through a walk: he is already half-way across.
   const elapsed = Math.max(0, Date.now() - walkStart);
