@@ -547,6 +547,46 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
     return list;
   }, [memberByCharacterId, activeGuest, latestMessageByUid, nowMs, charAspectById]);
 
+  /**
+   * A reaction in the group chat pops up over the head of whoever reacted (👍 over أمير…), rises and
+   * fades in 3 seconds. Found by comparing the group messages we already listen to: no Firebase.
+   */
+  const [reactionPops, setReactionPops] = useState<{ id: string; uid: string; emoji: string }[]>([]);
+  const seenReactionsRef = useRef<Map<string, Record<string, string>> | null>(null);
+  useEffect(() => {
+    const prev = seenReactionsRef.current;
+    const next = new Map<string, Record<string, string>>();
+    const fresh: { id: string; uid: string; emoji: string }[] = [];
+    for (const msg of groupMessages) {
+      const now = msg.reactions || {};
+      next.set(msg.id, now);
+      const before = prev?.get(msg.id);
+      if (!prev || !before) continue;
+      for (const [uid, emoji] of Object.entries(now)) {
+        if (before[uid] !== emoji) fresh.push({ id: `${msg.id}-${uid}-${emoji}-${Date.now()}`, uid, emoji });
+      }
+    }
+    seenReactionsRef.current = next;
+    if (!fresh.length) return;
+    setReactionPops((cur) => [...cur, ...fresh].slice(-8));
+    const ids = new Set(fresh.map((f) => f.id));
+    window.setTimeout(() => setReactionPops((cur) => cur.filter((p) => !ids.has(p.id))), 3300);
+  }, [groupMessages]);
+
+  /** Where a member's head is in the room (his seat, or the guest seat). */
+  const headOf = (uid: string): { x: number; top: number } | null => {
+    for (const char of DIWANIYA_CHARACTERS) {
+      if (memberByCharacterId.get(char.id)?.uid !== uid) continue;
+      const ratio = charAspectById[char.id] ?? 1.25;
+      return { x: char.leftPct + char.widthPct / 2, top: char.feetYPct - char.widthPct * ratio * ROOM_ASPECT_RATIO };
+    }
+    if (activeGuest?.uid === uid) {
+      const h = GUEST_SEAT_COORDS.widthPct * (210 / 180) * ROOM_ASPECT_RATIO;
+      return { x: GUEST_SEAT_COORDS.leftPct + GUEST_SEAT_COORDS.widthPct / 2, top: GUEST_SEAT_COORDS.feetYPct - h };
+    }
+    return null;
+  };
+
   useEffect(() => {
     if (!currentMember || isGuest) return;
     const raw = currentMember.statusLocation as string;
@@ -1211,6 +1251,22 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                   className="pointer-events-none absolute -bottom-1.5 -translate-x-1/2 h-3 w-3 rotate-45 bg-white border-r border-b border-black/10"
                 />
               </button>
+            </div>
+          );
+        })}
+
+        {/* Reactions popping over the head of whoever reacted */}
+        {reactionPops.map((p) => {
+          const head = headOf(p.uid);
+          if (!head) return null;
+          return (
+            <div
+              key={p.id}
+              aria-hidden="true"
+              className="reaction-rise pointer-events-none absolute z-[60] flex h-9 w-9 items-center justify-center rounded-full border border-[#D4AF37]/60 bg-[#1E130C]/90 text-[20px] shadow-[0_4px_12px_rgba(0,0,0,0.5)]"
+              style={{ left: `${head.x}%`, top: `${head.top}%` }}
+            >
+              {p.emoji}
             </div>
           );
         })}

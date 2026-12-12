@@ -687,3 +687,17 @@ select {
 /* قطو الديوانية: from just off the left edge (behind أمير) to just off the right (behind the bot) */
 @keyframes diwaniya-cat-walk { from { transform: translateX(-11%); } to { transform: translateX(100%); } }
 .diwaniya-cat-walk { animation-name: diwaniya-cat-walk; animation-timing-function: linear; animation-fill-mode: both; will-change: transform; }
+
+/* «شافها»: a face arriving under the message its owner just read */
+@keyframes seen-face-in { from { transform: translateY(-6px) scale(0.6); opacity: 0; } to { transform: none; opacity: 1; } }
+.seen-face { animation: seen-face-in 0.3s ease-out both; }
+
+/* A reaction over the reactor's head in the diwaniya: pops, rises, fades (3.2 s) */
+@keyframes reaction-rise {
+  0% { transform: translate(-50%, -60%) scale(0.3); opacity: 0; }
+  12% { transform: translate(-50%, -100%) scale(1.15); opacity: 1; }
+  20% { transform: translate(-50%, -100%) scale(1); }
+  75% { opacity: 1; }
+  100% { transform: translate(-50%, -190%) scale(0.95); opacity: 0; }
+}
+.reaction-rise { animation: reaction-rise 3.2s ease-out both; }

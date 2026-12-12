@@ -89,7 +89,7 @@ import { FaceCircle } from './FaceCircle';
 import { ChatList } from './ChatList';
 import { StarredEntry, lightHaptic, saveMediaToDevice, useLocalList } from '../utils/chatLocal';
 import { MediaViewer, MediaViewerItem } from './MediaViewer';
-import { MessageAction, MessageActionsOverlay } from './MessageActionsOverlay';
+import { MessageAction, MessageActionsOverlay, QUICK_REACTIONS } from './MessageActionsOverlay';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 import {
   type ImageFailReason,
@@ -837,6 +837,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [displayedMessages, hubMarks, hubMarksVersion]);
   const readersOf = (m: { id: string; senderUid: string }) => [...(readersById.get(m.id) || [])].filter((u) => u !== m.senderUid);
+
 
   // New message → show it above the composer. Watches the LAST message (the list keeps a fixed
   // length, so its length didn't change and new messages stayed hidden under the composer).
@@ -1589,6 +1590,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [displayedMessages, hiddenSet]
   );
 
+  /**
+   * «شافها» like Messenger: each member's small face sits under the last message he has seen
+   * and moves down as he reads on. Nobody under his own message (he obviously saw it), never me
+   * or the bot. From the same read marks as above (the Hub), so no Firebase.
+   */
+  const seenHereById = useMemo(() => {
+    const out = new Map<string, string[]>();
+    const placed = new Set<string>();
+    const shown = visibleMessages;
+    for (let i = shown.length - 1; i >= 0; i -= 1) {
+      const m = shown[i];
+      const rs = readersById.get(m.id);
+      if (!rs) continue;
+      rs.forEach((uid) => {
+        if (placed.has(uid) || uid === currentUid || uid === BOT_UID) return;
+        placed.add(uid);
+        if (m.senderUid === uid) return;
+        const list = out.get(m.id) || [];
+        list.push(uid);
+        out.set(m.id, list);
+      });
+    }
+    return out;
+  }, [visibleMessages, readersById, currentUid]);
+
   /* ---------- Toast ---------- */
 
   const [toast, setToast] = useState<string | null>(null);
@@ -1806,10 +1832,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }).catch(() => setErrorNote('ما قدرنا نحط التفاعل، جرّب مرة ثانية.'));
   };
 
+  /** A message, then the faces of whoever stopped reading at it (tap = who read it). */
+  const withSeen = (msg: ChatMessage, node: React.ReactNode) => {
+    const uids = seenHereById.get(msg.id);
+    if (!uids?.length) return <React.Fragment key={msg.id}>{node}</React.Fragment>;
+    const hasReactions = Object.keys(msg.reactions || {}).length > 0;
+    const shown = uids.slice(0, 5);
+    return (
+      <React.Fragment key={msg.id}>
+        {node}
+        <div dir="ltr" className={`flex justify-end px-1 ${hasReactions ? 'mt-4' : 'mt-0.5'}`}>
+          <button
+            type="button"
+            onClick={() => setInfoMsg(msg)}
+            aria-label="مين شافها"
+            className="chat-fade-in flex items-center gap-[3px] rounded-full py-0.5 active:opacity-70"
+          >
+            {uids.length > shown.length && (
+              <span className="text-[10px] font-bold tabular-nums text-[#B9A68A]">+{toArabicDigits(uids.length - shown.length)}</span>
+            )}
+            {shown.map((uid) => {
+              const m = memberByUid.get(uid);
+              return (
+                <span key={uid} className="seen-face rounded-full">
+                  <FaceCircle uid={uid} avatarKey={m?.avatarKey || 'svg:5'} name={m?.displayName || ''} size={16} borderClass="border-0" />
+                </span>
+              );
+            })}
+          </button>
+        </div>
+      </React.Fragment>
+    );
+  };
+
   /* ---------- Message actions ---------- */
 
   const [forwardMsg, setForwardMsg] = useState<ChatMessage | null>(null);
   const [infoMsg, setInfoMsg] = useState<ChatMessage | null>(null);
+  /** «مين تفاعل»: who reacted to a message, and with what. */
+  const [reactMsg, setReactMsg] = useState<ChatMessage | null>(null);
   const [confirmDeleteMsg, setConfirmDeleteMsg] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [showStarred, setShowStarred] = useState(false);
@@ -2475,7 +2536,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
-            {visibleMessages.map((msg, idx) => {
+            {visibleMessages.map((msg, idx) => withSeen(msg, (() => {
               const isOwn = msg.senderUid === currentUid;
               const prev = visibleMessages[idx - 1];
               const next = visibleMessages[idx + 1];
@@ -2526,9 +2587,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         className="h-[15px] w-[15px]"
                         color={readByAll ? '#7FD3FF' : 'rgba(255,255,255,0.55)'}
                       />
-                      {mode === 'group' && readCount > 0 && !readByAll && (
-                        <span>{toArabicDigits(readCount)}</span>
-                      )}
                     </>
                   )}
                 </span>
@@ -2545,10 +2603,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 reactionValues.length > 0 ? (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      const bubble = (e.currentTarget.parentElement as HTMLElement) || e.currentTarget;
-                      openActions(bubble, msg, isOwn);
-                    }}
+                    onClick={() => setReactMsg(msg)}
+                    aria-label="مين تفاعل"
                     className={`absolute -bottom-3.5 z-[1] inline-flex items-center gap-0.5 rounded-full border border-[#D4AF37]/40 bg-[#2B1D13] px-1.5 py-[1px] text-[13px] leading-5 shadow-[0_2px_6px_rgba(0,0,0,0.4)] ${
                       isOwn ? 'left-2.5' : 'right-2.5'
                     }`}
@@ -2556,7 +2612,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {reactionEmojis.map((em) => (
                       <span key={em}>{em}</span>
                     ))}
-                    {reactionValues.length > 1 && (
+                    <span className="ms-0.5 flex -space-x-1.5 rtl:space-x-reverse">
+                      {Object.keys(msg.reactions || {})
+                        .slice(0, 2)
+                        .map((uid) => {
+                          const m = memberByUid.get(uid);
+                          return (
+                            <span key={uid} className="rounded-full ring-1 ring-[#2B1D13]">
+                              <FaceCircle uid={uid} avatarKey={m?.avatarKey || 'svg:5'} name={m?.displayName || ''} size={15} borderClass="border-0" />
+                            </span>
+                          );
+                        })}
+                    </span>
+                    {reactionValues.length > 2 && (
                       <span className="ms-0.5 text-[11px] font-bold text-[#F1E6D4]/80">
                         {toArabicDigits(reactionValues.length)}
                       </span>
@@ -2905,7 +2973,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </div>
                 </React.Fragment>
               );
-            })}
+            })()))}
 
             {/* Typing Indicator */}
             {activeTypers.length > 0 && (
@@ -3363,6 +3431,66 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </SheetPortal>
       )}
+
+      {/* Who reacted, and with what (tap the reaction pill) */}
+      {reactMsg && (() => {
+        const live = displayedMessages.find((m) => m.id === reactMsg.id) || reactMsg;
+        const entries = Object.entries(live.reactions || {});
+        const mine = live.reactions?.[currentUid];
+        return (
+          <SheetPortal>
+            <div
+              dir="rtl"
+              className="chat-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
+              style={CHAT_FONT}
+              onClick={() => setReactMsg(null)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className={`w-full rounded-t-[26px] border border-[#D4AF37]/30 bg-[#1E130C] px-4 pt-3 shadow-2xl sm:max-w-md sm:rounded-[26px] ${SHEET_PANEL}`}
+              >
+                <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-[#D4AF37]/30" />
+                <h3 className="text-[17px] font-extrabold text-[#D4AF37]">التفاعلات ({toArabicDigits(entries.length)})</h3>
+                <div className="mt-2 divide-y divide-white/5">
+                  {entries.length === 0 && <p className="py-3 text-[13px] text-[#8E7963]">ما أحد تفاعل للحين</p>}
+                  {entries.map(([uid, em]) => {
+                    const m = memberByUid.get(uid);
+                    const me = uid === currentUid;
+                    return (
+                      <div key={uid} className="flex items-center justify-between gap-3 py-2">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <FaceCircle uid={uid} avatarKey={m?.avatarKey || 'svg:5'} name={m?.displayName || ''} size={36} />
+                          <span className="truncate text-[14.5px] font-bold text-[#F1E6D4]">{me ? 'إنت' : m?.displayName || 'ضيف'}</span>
+                        </div>
+                        <span className="text-[22px] leading-none">{em}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {!live.deleted && (
+                  <div className="mt-3 flex items-center justify-between gap-1 rounded-2xl border border-[#D4AF37]/20 bg-[#140C07] px-2 py-1.5">
+                    {QUICK_REACTIONS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => {
+                          toggleReaction(live, em);
+                          setReactMsg(null);
+                        }}
+                        aria-label={mine === em ? 'شيل تفاعلي' : `تفاعل ${em}`}
+                        className={`flex h-10 w-10 items-center justify-center rounded-full text-[22px] active:scale-90 ${mine === em ? 'bg-[#D4AF37]/25' : ''}`}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="h-3" />
+              </div>
+            </div>
+          </SheetPortal>
+        );
+      })()}
 
       {/* Message info: who read it and when */}
       {infoMsg && (
