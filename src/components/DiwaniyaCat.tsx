@@ -3,7 +3,7 @@ import { DIWANIYA_ASSETS_BASE_URL } from '../types/diwaniya';
 
 /**
  * قطو الديوانية: every 10 minutes on the clock (…:00, :10, :20 …) a cat walks across the
- * carpet, from behind أمير's seat (left) to behind the bot's seat (right), in 15 seconds.
+ * carpet, from the left edge in front of أمير to the right edge in front of the bot, in 15 seconds.
  * The time comes from the clock, so everyone sees him at the same moment, with no server and
  * no Firebase. Drawn under the night/lights-off layers, so he darkens with the room.
  * `?cat` in the address makes him walk at once (for testing).

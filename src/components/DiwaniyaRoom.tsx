@@ -965,8 +965,6 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           raised={lights.off || mood.phase !== 'day'}
         />
 
-        {/* قطو الديوانية: every 10 minutes he walks behind أمير and out behind the bot (drawn before the seats) */}
-        <DiwaniyaCat />
 
         {/* 9 Family Member Characters in exact back-to-front order */}
         {DIWANIYA_CHARACTERS.map((char) => {
@@ -1157,6 +1155,9 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           )}
           </>
         )}
+
+        {/* قطو الديوانية: every 10 minutes he walks in front of أمير and in front of the bot (after the seats, under the speech bubbles) */}
+        <DiwaniyaCat />
 
         {/* COMIC-STYLE SPEECH BUBBLES OVERLAY (sorted oldest -> newest so newest sits on top) */}
         {activeBubbles.map((bubble, idx) => {
