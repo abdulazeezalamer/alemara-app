@@ -79,6 +79,7 @@ import { NameEditSheet, SavedToast } from './NameEditSheet';
 import { useMemberNames } from '../utils/memberNames';
 import { toArabicDigits } from '../utils/memberLocations';
 import { FamilyTreeView } from '../family/FamilyTreeView';
+import { DiwaniyaCat } from './DiwaniyaCat';
 
 const ROOM_ASPECT_RATIO = 1080 / 2341;
 const BUBBLE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -963,6 +964,9 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           roomShiftPx={roomShiftPx}
           raised={lights.off || mood.phase !== 'day'}
         />
+
+        {/* قطو الديوانية: every 10 minutes he walks behind أمير and out behind the bot (drawn before the seats) */}
+        <DiwaniyaCat />
 
         {/* 9 Family Member Characters in exact back-to-front order */}
         {DIWANIYA_CHARACTERS.map((char) => {

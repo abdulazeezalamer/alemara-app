@@ -683,3 +683,7 @@ select {
 @keyframes family-crown { 0%, 100% { filter: drop-shadow(0 0 0 rgba(212,175,55,0)); } 50% { filter: drop-shadow(0 0 7px rgba(212,175,55,0.75)); } }
 .family-crown { animation: family-crown 3.2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .family-draw, .family-crown { animation: none; } }
+
+/* قطو الديوانية: from just off the left edge (behind أمير) to just off the right (behind the bot) */
+@keyframes diwaniya-cat-walk { from { transform: translateX(-11%); } to { transform: translateX(100%); } }
+.diwaniya-cat-walk { animation-name: diwaniya-cat-walk; animation-timing-function: linear; animation-fill-mode: both; will-change: transform; }
