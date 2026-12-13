@@ -212,6 +212,10 @@ const DIRTY: Record<number, () => Promise<void>> = {
     await t('poll attack: bob closes alice\'s poll', assertFails(updateDoc(doc(B, 'groupMessages/poll_ok'), { 'poll.closed': true })));
     await t('poll attack: owner rewrites the question', assertFails(updateDoc(doc(A, 'groupMessages/poll_ok'), { 'poll.q': 'سؤال ثاني' })));
     await t('poll attack: vote on a text message', assertFails(updateDoc(doc(B, 'groupMessages/msg_ok'), { 'votes.bob': [0] })));
+    await t('diag: owner reacts to his poll', assertSucceeds(updateDoc(doc(A, 'groupMessages/poll_ok'), { 'reactions.alice': '👍' })));
+    await t('diag: owner closes a fresh poll with no votes', assertSucceeds(setDoc(doc(A, 'groupMessages/poll_c2'), pollMsg('alice')).then(() => updateDoc(doc(A, 'groupMessages/poll_c2'), { 'poll.closed': true }))));
+    await t('diag: owner closes by writing the whole poll map', assertSucceeds(setDoc(doc(A, 'groupMessages/poll_c3'), pollMsg('alice')).then(() => updateDoc(doc(A, 'groupMessages/poll_c3'), { poll: poll({ closed: true }) }))));
+    await t('diag: admin closes', assertSucceeds(setDoc(doc(A, 'groupMessages/poll_c4'), pollMsg('alice')).then(() => updateDoc(doc(BOSS, 'groupMessages/poll_c4'), { 'poll.closed': true }))));
     await t('poll: owner closes it', assertSucceeds(updateDoc(doc(A, 'groupMessages/poll_ok'), { 'poll.closed': true })));
     await t('poll attack: vote after it closed', assertFails(updateDoc(doc(B, 'groupMessages/poll_ok'), { 'votes.bob': [1] })));
     await t('poll: one with an end time', assertSucceeds(setDoc(doc(A, 'groupMessages/poll_old'), pollMsg('alice', { endsAt: Date.now() - 60_000 }))));
