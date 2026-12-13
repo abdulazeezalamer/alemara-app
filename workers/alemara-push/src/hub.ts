@@ -241,10 +241,14 @@ export class Hub extends DurableObject {
 
     /* ---- «يكتب…»: to everyone else ---- */
     if (t === 'typing') {
-      this.broadcast(
-        { t: 'typing', from: me.uid, name: me.name, targetId: String(m.targetId || '').slice(0, 160), isTyping: Boolean(m.isTyping) },
-        ws
-      );
+      // What he is doing: typing, recording a voice note, or sending a file (with how far it got).
+      // A tiny blurred preview of a photo/clip goes along in the group only (never a private chat's).
+      const targetId = String(m.targetId || '').slice(0, 160);
+      const act = typeof m.act === 'string' && ['type', 'rec', 'image', 'video', 'voice', 'file'].includes(m.act) ? m.act : 'type';
+      const out: Record<string, unknown> = { t: 'typing', from: me.uid, name: me.name, targetId, isTyping: Boolean(m.isTyping), act };
+      if (typeof m.pct === 'number' && Number.isFinite(m.pct)) out.pct = Math.max(0, Math.min(100, Math.round(m.pct)));
+      if (targetId === 'group' && typeof m.thumb === 'string' && m.thumb.startsWith('data:image/') && m.thumb.length <= 4000) out.thumb = m.thumb;
+      this.broadcast(out, ws);
       return;
     }
 
