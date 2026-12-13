@@ -344,11 +344,8 @@ service cloud.firestore {
       return oldData.type == 'poll' &&
         (oldData.senderUid == request.auth.uid || isAdmin()) &&
         newData.diff(oldData).affectedKeys().hasOnly(['poll']) &&
-        newData.poll.closed == true &&
-        newData.poll.q == oldData.poll.q &&
-        newData.poll.options == oldData.poll.options &&
-        newData.poll.multi == oldData.poll.multi &&
-        newData.poll.endsAt == oldData.poll.endsAt;
+        newData.poll.diff(oldData.poll).affectedKeys().hasOnly(['closed']) &&
+        newData.poll.closed == true;
     }
 
     // Read receipts and reactions: anyone who can read the message.
