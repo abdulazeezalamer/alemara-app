@@ -233,6 +233,12 @@ export class Hub extends DurableObject {
       return;
     }
 
+    /* ---- المبخرة: someone is holding the incense burner (on) or let go (off); to everyone else, nothing kept ---- */
+    if (t === 'bkh') {
+      this.broadcast({ t: 'bkh', from: me.uid, on: m.on === true }, ws);
+      return;
+    }
+
     /* ---- «يكتب…»: to everyone else ---- */
     if (t === 'typing') {
       this.broadcast(

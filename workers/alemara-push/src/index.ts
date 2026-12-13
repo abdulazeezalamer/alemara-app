@@ -126,6 +126,7 @@ export default {
       if (url.pathname === '/bot') return await handleBot(req, env, claims, cors);
       if (url.pathname === '/hijri') return await handleHijri(req, env, claims, cors);
       if (url.pathname === '/family') return await handleFamily(req, env, claims, cors);
+      if (url.pathname === '/poll') return await handlePollResult(req, env, claims, cors);
       return json({ error: 'not found' }, 404, cors);
     } catch (err) {
       console.error('request failed', err);
@@ -477,6 +478,52 @@ async function handleFamily(req: Request, env: Env, claims: Claims, cors: Record
     status: 200,
     headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
+}
+
+/* ============================== /poll ============================== */
+
+/**
+ * A group poll ended (closed by its owner, or its time ran out): the bot announces the result
+ * in the group. Any member's phone may ask; the bot message id comes from the poll id, so it is
+ * written once only however many ask. One Firestore read + one write per poll.
+ */
+async function handlePollResult(req: Request, env: Env, claims: Claims, cors: Record<string, string>) {
+  const caller = await loadCaller(env, claims);
+  if (!caller.approved) return json({ error: 'not a member' }, 403, cors);
+  const body = (await req.json().catch(() => null)) as { id?: unknown } | null;
+  const id = typeof body?.id === 'string' ? body.id : '';
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) return json({ error: 'id' }, 400, cors);
+  const doneKey = `poll:done:${id}`;
+  if (await kvGet(env, doneKey)) return json({ ok: true, already: true }, 200, cors);
+  const f = await getDoc(env, `groupMessages/${id}`);
+  if (!f || f.type !== 'poll' || f.deleted === true) return json({ error: 'not a poll' }, 404, cors);
+  const poll = (f.poll || {}) as { q?: unknown; options?: unknown; closed?: unknown; endsAt?: unknown };
+  const endsAt = Number(poll.endsAt) || 0;
+  const ended = poll.closed === true || (endsAt > 0 && Date.now() >= endsAt);
+  if (!ended) return json({ error: 'still open' }, 409, cors);
+  const options = Array.isArray(poll.options) ? poll.options.map((o) => clip(o, 80)) : [];
+  const counts = options.map(() => 0);
+  const voters = new Set<string>();
+  for (const [uid, picks] of Object.entries((f.votes || {}) as Record<string, unknown>)) {
+    if (!Array.isArray(picks) || !picks.length) continue;
+    voters.add(uid);
+    for (const i of picks) if (Number.isInteger(i) && i >= 0 && i < counts.length) counts[i as number] += 1;
+  }
+  const top = Math.max(0, ...counts);
+  const winners = options.filter((_, i) => top > 0 && counts[i] === top);
+  const votesWord = (n: number) => (n === 1 ? 'صوت واحد' : n === 2 ? 'صوتين' : `${n} أصوات`);
+  const q = clip(poll.q, 200);
+  let text: string;
+  if (!voters.size) text = `📊 خلص التصويت: «${q}»\nوما أحد صوّت 😅`;
+  else if (winners.length === 1) text = `📊 خلص التصويت: «${q}»\n🏆 الفايز: ${winners[0]} (${votesWord(top)})`;
+  else text = `📊 خلص التصويت: «${q}»\n🤝 تعادل بين: ${winners.join(' و ')} (${votesWord(top)} لكل واحد)`;
+  try {
+    await writeBotMessage(env, 'group', '', text, voters.size ? 'party' : 'shrug', `botpoll_${id}`.slice(0, 120));
+  } catch {
+    // Already written by another phone's request (the id exists): fine.
+  }
+  await kvPut(env, doneKey, '1', 60 * 60 * 24 * 30);
+  return json({ ok: true }, 200, cors);
 }
 
 /** First day of each Eid, from 8 am Baghdad: the bot greets the group once (KV mark per Hijri year). */

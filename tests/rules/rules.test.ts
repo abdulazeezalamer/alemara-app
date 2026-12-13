@@ -196,6 +196,26 @@ const DIRTY: Record<number, () => Promise<void>> = {
     await t('bot face: short name allowed', assertSucceeds(setDoc(doc(A, 'groupMessages/msg_face'), { ...groupMsg('alice'), botFace: 'wave' })));
     await t('bot face: too long denied', assertFails(setDoc(doc(A, 'groupMessages/msg_face2'), { ...groupMsg('alice'), botFace: 'x'.repeat(40) })));
     await t('#8 attack: message sent in someone else\'s name', assertFails(setDoc(doc(A, 'groupMessages/msg1'), groupMsg('bob'))));
+
+    // «تصويت» in the group
+    const poll = (extra: Record<string, unknown> = {}) => ({ q: 'وين نطلع الجمعة؟', options: ['البر', 'المزرعة'], multi: false, endsAt: 0, closed: false, ...extra });
+    const pollMsg = (sender: string, extra: Record<string, unknown> = {}) => ({ ...groupMsg(sender, ''), type: 'poll', poll: poll(extra) });
+    await t('poll: member creates a poll', assertSucceeds(setDoc(doc(A, 'groupMessages/poll_ok'), pollMsg('alice'))));
+    await t('poll attack: one choice only', assertFails(setDoc(doc(A, 'groupMessages/poll_bad1'), pollMsg('alice', { options: ['البر'] }))));
+    await t('poll attack: 7 choices', assertFails(setDoc(doc(A, 'groupMessages/poll_bad2'), pollMsg('alice', { options: ['1', '2', '3', '4', '5', '6', '7'] }))));
+    await t('poll attack: extra field in the poll', assertFails(setDoc(doc(A, 'groupMessages/poll_bad3'), pollMsg('alice', { winner: 'البر' }))));
+    await t('poll attack: a text message carrying a poll', assertFails(setDoc(doc(A, 'groupMessages/poll_bad4'), { ...groupMsg('alice'), poll: poll() })));
+    await t('poll attack: a poll message without its poll', assertFails(setDoc(doc(A, 'groupMessages/poll_bad5'), { ...groupMsg('alice', ''), type: 'poll' })));
+    await t('poll: bob votes', assertSucceeds(updateDoc(doc(B, 'groupMessages/poll_ok'), { 'votes.bob': [1] })));
+    await t('poll: bob changes his vote', assertSucceeds(updateDoc(doc(B, 'groupMessages/poll_ok'), { 'votes.bob': [0] })));
+    await t('poll attack: bob votes in alice\'s name', assertFails(updateDoc(doc(B, 'groupMessages/poll_ok'), { 'votes.alice': [0] })));
+    await t('poll attack: bob closes alice\'s poll', assertFails(updateDoc(doc(B, 'groupMessages/poll_ok'), { 'poll.closed': true })));
+    await t('poll attack: owner rewrites the question', assertFails(updateDoc(doc(A, 'groupMessages/poll_ok'), { 'poll.q': 'سؤال ثاني' })));
+    await t('poll attack: vote on a text message', assertFails(updateDoc(doc(B, 'groupMessages/msg_ok'), { 'votes.bob': [0] })));
+    await t('poll: owner closes it', assertSucceeds(updateDoc(doc(A, 'groupMessages/poll_ok'), { 'poll.closed': true })));
+    await t('poll attack: vote after it closed', assertFails(updateDoc(doc(B, 'groupMessages/poll_ok'), { 'votes.bob': [1] })));
+    await t('poll: one with an end time', assertSucceeds(setDoc(doc(A, 'groupMessages/poll_old'), pollMsg('alice', { endsAt: Date.now() - 60_000 }))));
+    await t('poll attack: vote after its time ran out', assertFails(updateDoc(doc(B, 'groupMessages/poll_old'), { 'votes.bob': [0] })));
   },
   9: async () => {
     await t('#9 control: event with server time', assertSucceeds(setDoc(doc(A, 'events/ev_ok'), event(serverTimestamp()))));

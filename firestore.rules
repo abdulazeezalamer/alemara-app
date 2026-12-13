@@ -210,13 +210,16 @@ service cloud.firestore {
         'senderUid', 'senderName', 'senderAvatarKey', 'isGuest',
         'type', 'text', 'mediaId', 'voiceDurationSec', 'voiceMimeType', 'videoDurationSec', 'videoThumb', 'botFace', 'fileName', 'waveform',
         'lat', 'lng', 'placeName', 'mentions', 'replyToId', 'replyToName', 'replyToPreview', 'readBy', 'reactions', 'readAt',
-        'editedAt', 'deleted', 'forwarded', 'createdAt'
+        'editedAt', 'deleted', 'forwarded', 'createdAt', 'poll', 'votes'
       ]) &&
       isValidId(data.senderUid) &&
       isValidString(data.senderName, 1, 60) &&
       isValidString(data.senderAvatarKey, 1, 128) &&
       data.isGuest is bool &&
-      data.type in ['text', 'image', 'voice', 'video', 'file', 'location', 'sticker'] &&
+      data.type in ['text', 'image', 'voice', 'video', 'file', 'location', 'sticker', 'poll'] &&
+      ((data.type == 'poll') == ('poll' in data)) &&
+      (!('poll' in data) || isValidPoll(data.poll)) &&
+      (!('votes' in data) || (data.votes is map && data.votes.size() <= 40)) &&
       isValidString(data.text, 0, 2000) &&
       isValidString(data.mediaId, 0, 128) &&
       data.voiceDurationSec is number && data.voiceDurationSec >= 0 && data.voiceDurationSec <= 180 &&
@@ -307,6 +310,45 @@ service cloud.firestore {
       let changed = after.diff(oldData.get('readAt', {})).affectedKeys();
       return changed.hasOnly([request.auth.uid]) &&
         (changed.size() == 0 || after[request.auth.uid] == request.time);
+    }
+
+    // «تصويت» in the group: a question, 2–6 choices, one or several picks, an optional end time.
+    function isValidPoll(p) {
+      return p is map &&
+        p.keys().hasAll(['q', 'options', 'multi', 'endsAt', 'closed']) &&
+        p.keys().hasOnly(['q', 'options', 'multi', 'endsAt', 'closed']) &&
+        isValidString(p.q, 1, 200) &&
+        p.options is list && p.options.size() >= 2 && p.options.size() <= 6 &&
+        p.options[0] is string && p.options[1] is string &&
+        p.multi is bool &&
+        p.endsAt is int && p.endsAt >= 0 &&
+        p.closed is bool;
+    }
+
+    // A vote: anyone who can read the poll sets only his own picks (a list of choice numbers),
+    // while it is open.
+    function isValidVote(newData, oldData) {
+      let after = newData.get('votes', {});
+      let before = oldData.get('votes', {});
+      return oldData.type == 'poll' &&
+        oldData.poll.closed == false &&
+        (oldData.poll.endsAt == 0 || request.time.toMillis() < oldData.poll.endsAt) &&
+        newData.diff(oldData).affectedKeys().hasOnly(['votes']) &&
+        after.diff(before).affectedKeys().hasOnly([request.auth.uid]) &&
+        (!(request.auth.uid in after) ||
+          (after[request.auth.uid] is list && after[request.auth.uid].size() <= 6));
+    }
+
+    // Closing a poll: its owner or the admin; nothing else of the poll changes.
+    function isValidPollClose(newData, oldData) {
+      return oldData.type == 'poll' &&
+        (oldData.senderUid == request.auth.uid || isAdmin()) &&
+        newData.diff(oldData).affectedKeys().hasOnly(['poll']) &&
+        newData.poll.closed == true &&
+        newData.poll.q == oldData.poll.q &&
+        newData.poll.options == oldData.poll.options &&
+        newData.poll.multi == oldData.poll.multi &&
+        newData.poll.endsAt == oldData.poll.endsAt;
     }
 
     // Read receipts and reactions: anyone who can read the message.
@@ -942,7 +984,9 @@ service cloud.firestore {
         (
           isValidReaderUpdate(incoming(), existing()) ||
           isValidSenderEdit(incoming(), existing()) ||
-          isValidDeleteForAll(incoming(), existing())
+          isValidDeleteForAll(incoming(), existing()) ||
+          isValidVote(incoming(), existing()) ||
+          isValidPollClose(incoming(), existing())
         );
       allow delete: if isValidId(msgId) && (isAdmin() || (isVerifiedUser() &&
         existing().get('type', '') != 'system' && existing().get('senderUid', '') == request.auth.uid));
