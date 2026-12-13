@@ -80,6 +80,8 @@ import { useMemberNames } from '../utils/memberNames';
 import { toArabicDigits } from '../utils/memberLocations';
 import { FamilyTreeView } from '../family/FamilyTreeView';
 import { DiwaniyaCat } from './DiwaniyaCat';
+import { BakhoorSmoke, Mabkhara } from './DiwaniyaBakhoor';
+import { pollEnded } from './Poll';
 
 const ROOM_ASPECT_RATIO = 1080 / 2341;
 const BUBBLE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -573,6 +575,25 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
     window.setTimeout(() => setReactionPops((cur) => cur.filter((p) => !ids.has(p.id))), 3300);
   }, [groupMessages]);
 
+  /** The newest open group poll (it takes the TV until it ends). */
+  const [pollTick, setPollTick] = useState(0);
+  const openPoll = useMemo(() => {
+    const now = Date.now();
+    for (let i = groupMessages.length - 1; i >= 0; i--) {
+      const m = groupMessages[i];
+      if (m.type === 'poll' && m.poll && !m.deleted && !pollEnded(m.poll, now)) return m;
+    }
+    return null;
+    // pollTick: re-check when a timed poll runs out
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupMessages, pollTick]);
+  useEffect(() => {
+    const ends = openPoll?.poll?.endsAt || 0;
+    if (!ends) return;
+    const t = window.setTimeout(() => setPollTick((n) => n + 1), Math.max(0, ends - Date.now()) + 500);
+    return () => window.clearTimeout(t);
+  }, [openPoll]);
+
   /** Where a member's head is in the room (his seat, or the guest seat). */
   const headOf = (uid: string): { x: number; top: number } | null => {
     for (const char of DIWANIYA_CHARACTERS) {
@@ -962,7 +983,7 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
 
         {/* Live wall clock (Baghdad time) and the TV, above the background, under everyone */}
         <DiwaniyaClock />
-        <DiwaniyaTV members={members} visible={assetsReady} lightsOff={lights.off} />
+        <DiwaniyaTV members={members} visible={assetsReady} lightsOff={lights.off} poll={openPoll} onOpenPoll={onOpenGroupChat} />
 
         {/* The two portraits on the back wall open «نسب الإمارة» (measured on diwaniya_bg.webp 1080×2341) */}
         {!isGuest &&
@@ -1004,6 +1025,9 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           roomShiftPx={roomShiftPx}
           raised={lights.off || mood.phase !== 'day'}
         />
+
+        {/* المبخرة between the dalla tray and the head of the majlis (hold it to bakhoor the room) */}
+        <Mabkhara raised={lights.off || mood.phase !== 'day'} onPress={() => lightHaptic()} />
 
 
         {/* 9 Family Member Characters in exact back-to-front order */}
@@ -1198,6 +1222,9 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
 
         {/* قطو الديوانية: every 10 minutes he walks in front of أمير and in front of the bot (after the seats, under the speech bubbles) */}
         <DiwaniyaCat />
+
+        {/* Bakhoor smoke: a thin thread always, thick and spreading while someone holds the mabkhara */}
+        <BakhoorSmoke />
 
         {/* COMIC-STYLE SPEECH BUBBLES OVERLAY (sorted oldest -> newest so newest sits on top) */}
         {activeBubbles.map((bubble, idx) => {

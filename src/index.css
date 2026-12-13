@@ -701,3 +701,7 @@ select {
   100% { transform: translate(-50%, -190%) scale(0.95); opacity: 0; }
 }
 .reaction-rise { animation: reaction-rise 3.2s ease-out both; }
+
+/* المبخرة: the embers breathing */
+@keyframes mabkhara-ember { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+.mabkhara-ember { animation: mabkhara-ember 2.4s ease-in-out infinite; }

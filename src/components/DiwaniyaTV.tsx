@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FaceCircle } from './FaceCircle';
 import { useStories, type Story } from '../stories/StoriesProvider';
 import { useStoryMedia } from '../stories/StoryViewer';
-import type { Member } from '../types/diwaniya';
+import type { ChatMessage, Member } from '../types/diwaniya';
+import { pollCounts } from './Poll';
 
 /**
  * The Diwaniya TV: plays the latest stories on the black screen painted in the
@@ -148,11 +149,48 @@ const TVSlide: React.FC<{
   );
 };
 
-export const DiwaniyaTV: React.FC<{ members: Member[]; visible: boolean; lightsOff?: boolean }> = ({
-  members,
-  visible,
-  lightsOff = false,
-}) => {
+/** The open poll on the TV: its question and live bars (tiny screen: the chat has the details). */
+const TVPoll: React.FC<{ poll: ChatMessage; tvH: number }> = ({ poll, tvH }) => {
+  const p = poll.poll!;
+  const { counts, voters, top } = pollCounts(poll);
+  const rows = p.options.slice(0, 4);
+  const fs = Math.max(5, tvH * 0.13);
+  return (
+    <div dir="rtl" className="absolute inset-0 flex flex-col bg-gradient-to-br from-[#1B120B] to-[#070403]" style={{ padding: tvH * 0.07, gap: tvH * 0.035, fontFamily: "'Tajawal', 'Cairo', sans-serif" }}>
+      <div className="flex items-center justify-between" style={{ gap: tvH * 0.05 }}>
+        <span className="flex items-center font-extrabold text-[#D4AF37]" style={{ fontSize: fs * 0.95, gap: tvH * 0.04, lineHeight: 1 }}>
+          <span className="tv-live-dot shrink-0 rounded-full bg-[#D4AF37]" style={{ width: fs * 0.5, height: fs * 0.5 }} />
+          تصويت
+        </span>
+        <span className="font-bold text-white/70" style={{ fontSize: fs * 0.8, lineHeight: 1 }}>
+          {voters.toLocaleString('ar-SA')} صوّتوا
+        </span>
+      </div>
+      <p className="truncate font-extrabold text-white" style={{ fontSize: fs * 1.05, lineHeight: 1.15 }}>{p.q}</p>
+      <div className="flex flex-1 flex-col justify-center" style={{ gap: tvH * 0.03 }}>
+        {rows.map((o, i) => {
+          const pct = voters ? (counts[i] / voters) * 100 : 0;
+          const lead = top > 0 && counts[i] === top;
+          return (
+            <div key={i} className="relative overflow-hidden rounded-[2px] bg-white/10" style={{ height: fs * 1.05 }}>
+              <div className="absolute inset-y-0 right-0 transition-[width] duration-700" style={{ width: `${pct}%`, background: lead ? '#D4AF37' : 'rgba(212,175,55,0.45)' }} />
+              <span className="relative block truncate px-[3%] font-bold text-white" style={{ fontSize: fs * 0.78, lineHeight: `${fs * 1.05}px` }}>{o}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+export const DiwaniyaTV: React.FC<{
+  members: Member[];
+  visible: boolean;
+  lightsOff?: boolean;
+  /** An open group poll: it takes the screen (live results), and a tap opens the chat to vote. */
+  poll?: ChatMessage | null;
+  onOpenPoll?: () => void;
+}> = ({ members, visible, lightsOff = false, poll = null, onOpenPoll }) => {
   const { enabled, latest, openViewer } = useStories();
   const pageVisible = usePageVisible();
   const onScreen = visible && pageVisible;
@@ -206,8 +244,11 @@ export const DiwaniyaTV: React.FC<{ members: Member[]; visible: boolean; lightsO
       ref={boxRef}
       type="button"
       dir="ltr"
-      aria-label={story ? `ستوري ${owner?.displayName || ''}` : 'تلفزيون الإمارة'}
-      onClick={() => story && openViewer(story.uid, story.id)}
+      aria-label={poll ? `تصويت: ${poll.poll?.q || ''}` : story ? `ستوري ${owner?.displayName || ''}` : 'تلفزيون الإمارة'}
+      onClick={() => {
+        if (poll) onOpenPoll?.();
+        else if (story) openViewer(story.uid, story.id);
+      }}
       className={`chat-no-callout absolute overflow-hidden bg-[#050302] focus:outline-none ${lightsOff ? 'z-[14]' : ''}`}
       style={{
         // In the dark the screen is a light of its own: above the dark, glowing on the wall
@@ -220,7 +261,9 @@ export const DiwaniyaTV: React.FC<{ members: Member[]; visible: boolean; lightsO
         borderRadius: 2,
       }}
     >
-      {story ? (
+      {poll?.poll ? (
+        <TVPoll poll={poll} tvH={tvH} />
+      ) : story ? (
         <>
           {prev && prev.id !== story.id && (
             <div className="absolute inset-0">

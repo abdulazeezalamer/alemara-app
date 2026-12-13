@@ -55,6 +55,7 @@ import {
   Phone,
   PhoneSlash,
   VideoCamera,
+  ChartBar,
 } from '@phosphor-icons/react';
 import { useCalls } from '../calls/CallProvider';
 import { StoriesStrip } from '../stories/StoriesStrip';
@@ -66,6 +67,7 @@ import {
   ChatMessageType,
   ChatPin,
   Member,
+  PollData,
   PrivateThread,
   TypingIndicator,
   VALIDATION_LIMITS,
@@ -90,6 +92,7 @@ import { ChatList } from './ChatList';
 import { StarredEntry, lightHaptic, saveMediaToDevice, useLocalList } from '../utils/chatLocal';
 import { MediaViewer, MediaViewerItem } from './MediaViewer';
 import { MessageAction, MessageActionsOverlay, QUICK_REACTIONS } from './MessageActionsOverlay';
+import { PollCard, PollComposer, announcePollResult } from './Poll';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 import {
   type ImageFailReason,
@@ -1014,6 +1017,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     fileName?: string;
     waveform: number[];
     location?: PickedLocation;
+    poll?: PollData;
   }) => {
     if (!activeThreadId) return;
     setSending(true);
@@ -1053,6 +1057,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const mentionUids =
       payload.type === 'text' ? mentionedUids(payload.text, mentionCandidates, currentUid) : [];
     if (mentionUids.length > 0) extraFields.mentions = mentionUids;
+    if (payload.poll && mode === 'group') extraFields.poll = payload.poll;
     if (payload.location && isValidLatLng(payload.location.lat, payload.location.lng)) {
       extraFields.lat = payload.location.lat;
       extraFields.lng = payload.location.lng;
@@ -1203,6 +1208,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const [showLocationPicker, setShowLocationPicker] = useState(false);
+
+  /* ---------- «تصويت» (group only) ---------- */
+  const [showPollComposer, setShowPollComposer] = useState(false);
+  const publishPoll = async (poll: PollData): Promise<boolean> => {
+    try {
+      await sendMessagePayload({ type: 'poll', text: `📊 ${poll.q}`, mediaId: '', voiceDurationSec: 0, waveform: [], poll });
+      setShowPollComposer(false);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const votePoll = (msg: ChatMessage, picks: number[]) => {
+    updateDoc(doc(db, 'groupMessages', msg.id), {
+      [`votes.${currentUid}`]: picks.length ? picks : deleteField(),
+    }).catch(() => setErrorNote('ما انحسب صوتك، جرّب مرة ثانية.'));
+  };
+  const closePoll = (msg: ChatMessage) => {
+    updateDoc(doc(db, 'groupMessages', msg.id), { 'poll.closed': true })
+      .then(() => announcePollResult(msg.id))
+      .catch(() => setErrorNote('ما انقفل التصويت، جرّب مرة ثانية.'));
+  };
 
   const handleSendLocation = async (loc: PickedLocation) => {
     await sendMessagePayload({
@@ -2685,6 +2712,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {msg.senderUid === BOT_UID && <BotSpeakButton id={msg.id} text={msg.text} />}
                   </>
                 );
+              } else if (msg.type === 'poll' && msg.poll && !isDeleted) {
+                content = (
+                  <PollCard
+                    msg={msg}
+                    currentUid={currentUid}
+                    isAdmin={isAdmin}
+                    memberByUid={memberByUid}
+                    onVote={(picks) => votePoll(msg, picks)}
+                    onClose={() => closePoll(msg)}
+                  />
+                );
               } else if (msg.type === 'location') {
                 content = (
                   <LocationBubble
@@ -3087,6 +3125,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       setShowLocationPicker(true);
                     },
                   },
+                  ...(mode === 'group' && !isGuest
+                    ? [
+                        {
+                          label: 'تصويت',
+                          icon: ChartBar,
+                          onClick: () => {
+                            setShowAttachMenu(false);
+                            setShowPollComposer(true);
+                          },
+                        },
+                      ]
+                    : []),
                 ].map(({ label, icon: Icon, onClick }) => (
                   <button
                     key={label}
@@ -3431,6 +3481,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </SheetPortal>
       )}
+
+      {showPollComposer && <PollComposer onCancel={() => setShowPollComposer(false)} onPublish={publishPoll} />}
 
       {/* Who reacted, and with what (tap the reaction pill) */}
       {reactMsg && (() => {

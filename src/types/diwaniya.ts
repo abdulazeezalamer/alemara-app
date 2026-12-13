@@ -319,7 +319,18 @@ export type ChatMessageType =
   /** Call log line in a private chat ("مكالمة فائتة", "مكالمة صوتية · ٣:١٢"). */
   | 'call'
   /** A line the Worker writes in the group (the adhan); no sender. */
-  | 'system';
+  | 'system'
+  /** «تصويت» in the group chat: the question and choices in `poll`, the picks in `votes`. */
+  | 'poll';
+
+export interface PollData {
+  q: string;
+  options: string[];
+  multi: boolean;
+  /** When it closes by itself (ms), 0 = only when its owner closes it. */
+  endsAt: number;
+  closed: boolean;
+}
 
 export interface ChatMessage {
   id: string;
@@ -357,6 +368,9 @@ export interface ChatMessage {
   /** Deleted for everyone: content wiped, shown as a tombstone */
   deleted?: boolean;
   forwarded?: boolean;
+  /** A group poll, and uid -> the choices he picked. */
+  poll?: PollData;
+  votes?: Record<string, number[]>;
   /** System lines: what kind ('adhan'), which prayer and which day (YYYY-MM-DD). */
   kind?: string;
   prayer?: string;
