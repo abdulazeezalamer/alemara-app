@@ -93,6 +93,8 @@ import { StarredEntry, lightHaptic, saveMediaToDevice, useLocalList } from '../u
 import { MediaViewer, MediaViewerItem } from './MediaViewer';
 import { MessageAction, MessageActionsOverlay, QUICK_REACTIONS } from './MessageActionsOverlay';
 import { PollCard, PollComposer, announcePollResult } from './Poll';
+import { ImageGallery, type GalleryItem } from './ImageGallery';
+import { ActivityStrip, OutgoingBubble, tinyThumb, type Activity, type ActivityKind, type OutgoingUpload } from './ChatActivity';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 import {
   type ImageFailReason,
@@ -573,7 +575,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [privateMessages, setPrivateMessages] = useState<ChatMessage[]>([]);
   const [typingList, setTypingList] = useState<TypingIndicator[]>([]);
   /** «يكتب…» from the live hub (no Firestore writes); kept 8 s after the last signal. */
-  const [hubTyping, setHubTyping] = useState<Array<{ uid: string; name: string; targetId: string; at: number }>>([]);
+  const [hubTyping, setHubTyping] = useState<
+    Array<{ uid: string; name: string; targetId: string; at: number; act: ActivityKind; pct?: number; thumb?: string }>
+  >([]);
 
   const [draftText, setDraftText] = useState('');
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
@@ -780,8 +784,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
         const uid = String(m.from || '');
         if (!uid || uid === currentUid) return;
         setHubTyping((list) => {
+          const prev = list.find((t) => t.uid === uid);
           const rest = list.filter((t) => t.uid !== uid);
-          return m.isTyping ? [...rest, { uid, name: String(m.name || m.fromName || ''), targetId: String(m.targetId || ''), at: Date.now() }] : rest;
+          if (!m.isTyping) return rest;
+          const act = (['type', 'rec', 'image', 'video', 'voice', 'file'].includes(String(m.act)) ? m.act : 'type') as ActivityKind;
+          const thumb = typeof m.thumb === 'string' ? m.thumb : prev && prev.act === act ? prev.thumb : undefined;
+          return [
+            ...rest,
+            {
+              uid,
+              name: String(m.name || m.fromName || ''),
+              targetId: String(m.targetId || ''),
+              at: Date.now(),
+              act,
+              pct: typeof m.pct === 'number' ? m.pct : undefined,
+              thumb,
+            },
+          ];
         });
       }),
     [currentUid]
@@ -961,6 +980,106 @@ export const ChatView: React.FC<ChatViewProps> = ({
       updatedAt: serverTimestamp(),
     }).catch(() => {});
   };
+
+  /** Tell the others what I'm doing here now (recording, sending a file…), over the Hub only. */
+  const sendActivity = (
+    targetId: string | null,
+    act: ActivityKind,
+    on: boolean,
+    extra: { pct?: number; thumb?: string | null } = {}
+  ) => {
+    if (!targetId) return;
+    hubSend({
+      t: 'typing',
+      targetId,
+      isTyping: on,
+      act,
+      ...(typeof extra.pct === 'number' ? { pct: extra.pct } : {}),
+      ...(extra.thumb && targetId === 'group' ? { thumb: extra.thumb } : {}),
+    });
+  };
+
+  /* ---------- my files on their way (a bubble with a filling ring) ---------- */
+  const [outgoing, setOutgoing] = useState<OutgoingUpload[]>([]);
+  const recordTargetRef = useRef<string | null>(null);
+  /** The voice note's recorder callback is made once; it reaches the newest runUpload through this. */
+  const runUploadRef = useRef<typeof runUpload | null>(null);
+  const patchOutgoing = (id: string, patch: Partial<OutgoingUpload>) =>
+    setOutgoing((list) => list.map((u) => (u.id === id ? { ...u, ...patch } : u)));
+  const dropOutgoing = (id: string) => setOutgoing((list) => list.filter((u) => u.id !== id));
+
+  /**
+   * Sends one file with a progress bubble for me and «فلان يرسل…» for the others.
+   * `work` uploads (reporting 0..1) and writes the message; a failure keeps the bubble with
+   * «اضغط تعيد», ✕ stops it.
+   */
+  const runUpload = (
+    meta: { kind: OutgoingUpload['kind']; preview?: string | null; name?: string; durationSec?: number },
+    work: (onProgress: (f: number) => void, signal: AbortSignal, setPreview: (p: string | null) => void) => Promise<void>,
+    again: () => void
+  ) => {
+    const id = createSafeId('up');
+    const ctrl = new AbortController();
+    const targetId = activeThreadId;
+    let pct = 0;
+    let thumb: string | null = null;
+    let lastSent = 0;
+    const tell = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSent < 700) return;
+      lastSent = now;
+      sendActivity(targetId, meta.kind, true, { pct, thumb });
+    };
+    const setPreview = (p: string | null) => {
+      patchOutgoing(id, { preview: p });
+      if (p && (meta.kind === 'image' || meta.kind === 'video')) {
+        void tinyThumb(p).then((t) => {
+          thumb = t;
+          tell(true);
+        });
+      }
+    };
+    setOutgoing((list) => [...list, { id, ...meta, pct: 0, status: 'up', cancel: () => ctrl.abort() }]);
+    if (meta.preview) setPreview(meta.preview);
+    tell(true);
+    const keepAlive = window.setInterval(() => tell(true), 3000);
+    const finish = () => {
+      window.clearInterval(keepAlive);
+      sendActivity(targetId, meta.kind, false);
+    };
+    void work(
+      (f) => {
+        const next = Math.min(99, Math.round(f * 100));
+        if (next === pct) return;
+        pct = next;
+        patchOutgoing(id, { pct });
+        tell();
+      },
+      ctrl.signal,
+      setPreview
+    )
+      .then(() => {
+        finish();
+        dropOutgoing(id);
+      })
+      .catch((err) => {
+        finish();
+        if (ctrl.signal.aborted) {
+          dropOutgoing(id);
+          return;
+        }
+        console.warn('[chat-upload] ما انرسل', err);
+        patchOutgoing(id, {
+          status: 'fail',
+          retry: () => {
+            dropOutgoing(id);
+            again();
+          },
+        });
+      });
+  };
+
+  runUploadRef.current = runUpload;
 
   const [mentionQuery, setMentionQuery] = useState<{ start: number; query: string } | null>(null);
   const trackMention = (val: string, caret: number | null) => {
@@ -1259,129 +1378,111 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  const sendImageFile = (file: File) => {
+    setErrorNote('');
+    runUpload(
+      { kind: 'image' },
+      async (onProgress, signal, setPreview) => {
+        // Always WebP/JPEG, ≤1600 px, q 0.82 (HEIC and big PNGs never go out as-is).
+        const { dataUrl, mimeType } = await prepareChatImage(file);
+        setPreview(dataUrl);
+        const mediaId = await uploadMediaAsset({ ownerUid: currentUid, kind: 'chat_image', mimeType, dataUrl, onProgress, signal });
+        if (signal.aborted) throw new DOMException('cancelled', 'AbortError');
+        await sendMessagePayload({ type: 'image', text: '', mediaId, voiceDurationSec: 0, waveform: [] });
+      },
+      () => sendImageFile(file)
+    );
+  };
+
   const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    setSending(true);
+    e.target.value = '';
+    if (file) sendImageFile(file);
+  };
+
+  const sendVideoFile = (file: File) => {
     setErrorNote('');
-    try {
-      // Always WebP/JPEG, ≤1600 px, q 0.82 (HEIC and big PNGs never go out as-is).
-      const { dataUrl, mimeType } = await prepareChatImage(file);
-      const mediaId = await uploadMediaAsset({
-        ownerUid: currentUid,
-        kind: 'chat_image',
-        mimeType,
-        dataUrl,
-      });
-      await sendMessagePayload({
-        type: 'image',
-        text: '',
-        mediaId,
-        voiceDurationSec: 0,
-        waveform: [],
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      console.warn('[chat-image] ما انرسلت الصورة', { name: file.name, type: file.type, size: file.size, err: msg });
-      // Our own messages are Arabic; Firestore's JSON errors get a plain one.
-      setErrorNote(
-        msg && !msg.startsWith('{') && /[\u0600-\u06FF]/.test(msg)
-          ? msg
-          : /permission|insufficient/i.test(msg)
-            ? 'ما عندك صلاحية ترسل صور هنا'
-            : 'ما قدرنا نرسل الصورة، تأكد من النت وجرّب مرة ثانية'
-      );
-    } finally {
-      setSending(false);
-      e.target.value = '';
+    // Clips go to R2 as files (up to 25 MB); Firestore only gets the small message.
+    if (file.size > CLIP_MAX_BYTES) {
+      setErrorNote('المقطع أكبر من ٢٥ ميقا، اختر مقطع أقصر.');
+      return;
     }
+    runUpload(
+      { kind: 'video' },
+      async (onProgress, signal, setPreview) => {
+        const durationSec = await new Promise<number>((resolve) => {
+          const url = URL.createObjectURL(file);
+          const videoEl = document.createElement('video');
+          videoEl.preload = 'metadata';
+          const done = (sec: number) => {
+            URL.revokeObjectURL(url);
+            resolve(sec);
+          };
+          videoEl.onloadedmetadata = () => done(Math.max(1, Math.round(Number.isFinite(videoEl.duration) ? videoEl.duration : 5)));
+          videoEl.onerror = () => done(5);
+          window.setTimeout(() => done(5), 6000);
+          videoEl.src = url;
+        });
+        const framePromise = captureVideoFrame(file).catch(() => null);
+        void framePromise.then((f) => f && setPreview(f));
+        const [mediaId, videoThumb] = await Promise.all([
+          uploadChunkedBlobAsset({ ownerUid: currentUid, kind: 'chat_video', mimeType: file.type || 'video/mp4', blob: file, onProgress, signal }),
+          framePromise,
+        ]);
+        if (signal.aborted) throw new DOMException('cancelled', 'AbortError');
+        await sendMessagePayload({ type: 'video', text: '', mediaId, voiceDurationSec: 0, videoDurationSec: durationSec, videoThumb, waveform: [] });
+      },
+      () => sendVideoFile(file)
+    );
   };
 
   const handleVideoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    setSending(true);
+    e.target.value = '';
+    if (file) sendVideoFile(file);
+  };
+
+  const sendOtherFile = (file: File) => {
     setErrorNote('');
-    try {
-      // Clips go to R2 as files (up to 25 MB); Firestore only gets the small message.
-      if (file.size > CLIP_MAX_BYTES) {
-        setErrorNote('المقطع أكبر من ٢٥ ميقا، اختر مقطع أقصر.');
-        setSending(false);
-        return;
-      }
-      const durationSec = await new Promise<number>((resolve) => {
-        const url = URL.createObjectURL(file);
-        const videoEl = document.createElement('video');
-        videoEl.preload = 'metadata';
-        const done = (sec: number) => {
-          URL.revokeObjectURL(url);
-          resolve(sec);
-        };
-        videoEl.onloadedmetadata = () => done(Math.max(1, Math.round(Number.isFinite(videoEl.duration) ? videoEl.duration : 5)));
-        videoEl.onerror = () => done(5);
-        window.setTimeout(() => done(5), 6000);
-        videoEl.src = url;
-      });
-      const [mediaId, videoThumb] = await Promise.all([
-        uploadChunkedBlobAsset({
-          ownerUid: currentUid,
-          kind: 'chat_video',
-          mimeType: file.type || 'video/mp4',
-          blob: file,
-        }),
-        captureVideoFrame(file).catch(() => null),
-      ]);
-      await sendMessagePayload({
-        type: 'video',
-        text: '',
-        mediaId,
-        voiceDurationSec: 0,
-        videoDurationSec: durationSec,
-        videoThumb,
-        waveform: [],
-      });
-    } catch (err) {
-      setErrorNote(err instanceof Error ? err.message : 'ما قدرنا نرسل المقطع');
-    } finally {
-      setSending(false);
-      e.target.value = '';
+    if (file.size > 25 * 1024 * 1024) {
+      setErrorNote('الملف أكبر من ٢٥ ميقا.');
+      return;
     }
+    runUpload(
+      { kind: 'file', name: file.name.slice(0, 120) },
+      async (onProgress, signal) => {
+        const mediaId = await uploadChunkedBlobAsset({
+          ownerUid: currentUid,
+          kind: 'chat_file',
+          mimeType: file.type || 'application/octet-stream',
+          blob: file,
+          onProgress,
+          signal,
+        });
+        if (signal.aborted) throw new DOMException('cancelled', 'AbortError');
+        await sendMessagePayload({
+          type: 'file',
+          text: file.name.slice(0, 120),
+          mediaId,
+          voiceDurationSec: 0,
+          fileName: file.name.slice(0, 120),
+          waveform: [],
+        });
+      },
+      () => sendOtherFile(file)
+    );
   };
 
   const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     // A photo or a clip picked from «ملف» goes as a photo / clip (Android galleries often go through here).
     const name = file.name.toLowerCase();
-    if ((file.type.startsWith('image/') && !/svg|gif/.test(file.type)) || /\.(jpe?g|png|heic|heif|webp|bmp)$/.test(name)) return handleImagePick(e);
+    if ((file.type.startsWith('image/') && !/svg|gif/.test(file.type)) || /\.(jpe?g|png|heic|heif|webp|bmp)$/.test(name)) return sendImageFile(file);
     // A clip too big for the clip path still goes as a file (as before).
-    if (isVideoName(name) || file.type.startsWith('video/')) {
-      if (file.size <= CLIP_MAX_BYTES) return handleVideoPick(e);
-    }
-    setSending(true);
-    setErrorNote('');
-    try {
-      if (file.size > 25 * 1024 * 1024) throw new Error('الملف أكبر من ٢٥ ميقا.');
-      const mediaId = await uploadChunkedBlobAsset({
-        ownerUid: currentUid,
-        kind: 'chat_file',
-        mimeType: file.type || 'application/octet-stream',
-        blob: file,
-      });
-      await sendMessagePayload({
-        type: 'file',
-        text: file.name.slice(0, 120),
-        mediaId,
-        voiceDurationSec: 0,
-        fileName: file.name.slice(0, 120),
-        waveform: [],
-      });
-    } catch (err) {
-      setErrorNote(err instanceof Error ? err.message : 'ما قدرنا نرسل الملف');
-    } finally {
-      setSending(false);
-      e.target.value = '';
-    }
+    if ((isVideoName(name) || file.type.startsWith('video/')) && file.size <= CLIP_MAX_BYTES) return sendVideoFile(file);
+    sendOtherFile(file);
   };
 
   // Voice note (48kHz, Opus 64kbps / AAC 96kbps, chunked lossless storage up to 3 mins).
@@ -1457,6 +1558,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         );
         setRecording(false);
         setRecordSeconds(0);
+        sendActivity(recordTargetRef.current, 'rec', false);
 
         if (cancelledRef.current || durationSec < 1 || recordChunksRef.current.length === 0) {
           if (!cancelledRef.current) setErrorNote('الفويس قصير مرة، سجّل مرة ثانية.');
@@ -1465,34 +1567,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
         const blob = new Blob(recordChunksRef.current, { type: mimeType });
-        try {
-          setSending(true);
-          const mediaId = await uploadChunkedVoiceAsset({
-            ownerUid: currentUid,
-            mimeType,
-            blob,
-          });
-          // The newest sender: it knows the reply and the chat as they are when Send is pressed.
-          await sendPayloadRef.current?.({
-            type: 'voice',
-            text: '',
-            mediaId,
-            voiceDurationSec: durationSec,
-            voiceMimeType: mimeType,
-            waveform: [],
-          });
-        } catch (err) {
-          setErrorNote(err instanceof Error ? err.message : 'ما قدرنا نرسل الفويس');
-          setSending(false);
-        }
+        const sendVoice = () =>
+          runUploadRef.current?.(
+            { kind: 'voice', durationSec },
+            async (onProgress, signal) => {
+              const mediaId = await uploadChunkedVoiceAsset({ ownerUid: currentUid, mimeType, blob, onProgress, signal });
+              if (signal.aborted) throw new DOMException('cancelled', 'AbortError');
+              // The newest sender: it knows the reply and the chat as they are when Send is pressed.
+              await sendPayloadRef.current?.({
+                type: 'voice',
+                text: '',
+                mediaId,
+                voiceDurationSec: durationSec,
+                voiceMimeType: mimeType,
+                waveform: [],
+              });
+            },
+            sendVoice
+          );
+        sendVoice();
       };
 
       recorder.start(250);
       mediaRecorderRef.current = recorder;
       startingRef.current = false;
+      // «فلان يسجّل…» for the others while I record (kept alive every 4 s below).
+      recordTargetRef.current = activeThreadId;
+      sendActivity(recordTargetRef.current, 'rec', true);
       recordTimerRef.current = window.setInterval(() => {
         const secs = Math.floor((Date.now() - recordStartRef.current) / 1000);
         setRecordSeconds(secs);
+        if (secs > 0 && secs % 4 === 0) sendActivity(recordTargetRef.current, 'rec', true);
         if (
           secs >= VALIDATION_LIMITS.VOICE_MAX_SECONDS &&
           mediaRecorderRef.current?.state === 'recording'
@@ -1553,9 +1658,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
       .filter((t) => t.targetId === activeThreadId)
       .map((t) => ({ uid: t.uid, name: t.name, targetId: t.targetId, isTyping: true, updatedAt: null }) as TypingIndicator),
   ];
+  /** The same people as activeTypers, with what each is doing (typing, recording, sending…). */
+  const activities: Activity[] = activeTypers.map((t) => {
+    const h = hubTyping.find((x) => x.uid === t.uid && x.targetId === activeThreadId);
+    return { uid: t.uid, name: t.name, act: h?.act || 'type', pct: h?.pct, thumb: h?.thumb };
+  });
   // «يكتب…» shows under the last message: bring it up above the composer when I'm at the bottom
   // (group and private; from the live hub, nothing read or written).
-  const typersKey = activeTypers.map((t) => t.uid).sort().join(',');
+  const typersKey = activeTypers.map((t) => t.uid).sort().join(',') + `|${outgoing.length}`;
   useEffect(() => {
     if (typersKey && stickToBottomRef.current) {
       // After the bubble has rendered.
@@ -2245,6 +2355,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [viewer, setViewer] = useState<(MediaViewerItem & { mediaId: string }) | null>(null);
   /** Re-renders the list when a frame for an older clip was made on this phone. */
   const [, setThumbTick] = useState(0);
+  /** The chat's photos, swipeable, opened on this one. */
+  const [gallery, setGallery] = useState<{ items: GalleryItem[]; start: number } | null>(null);
+  const openGallery = (msg: ChatMessage, src: string | null) => {
+    const photos = visibleMessages.filter((m) => m.type === 'image' && m.mediaId && !m.deleted);
+    const items: GalleryItem[] = photos.map((m) => {
+      const date = tsToDate(m.createdAt);
+      return {
+        msgId: m.id,
+        mediaId: m.mediaId,
+        senderName: m.senderUid === currentUid ? 'أنت' : nameOf(m.senderUid, m.senderName),
+        timeLabel: `${dayLabel(date)} · ${formatTimeArabic(m.createdAt)}`,
+        fileBaseName: `alemara-${m.id}`,
+        src: m.id === msg.id ? src : undefined,
+      };
+    });
+    const start = Math.max(0, items.findIndex((i) => i.msgId === msg.id));
+    setGallery({ items, start });
+  };
+
   const openViewer = (msg: ChatMessage, kind: 'image' | 'video', src: string | null = null) => {
     const date = tsToDate(msg.createdAt);
     setViewer({
@@ -2760,7 +2889,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 content = (
                   <ChatImageBubble
                     mediaId={msg.mediaId}
-                    onOpen={(src) => openViewer(msg, 'image', src)}
+                    onOpen={(src) => openGallery(msg, src)}
                   />
                 );
               } else if (msg.type === 'video') {
@@ -3013,26 +3142,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
               );
             })()))}
 
-            {/* Typing Indicator */}
-            {activeTypers.length > 0 && (
-              <div className="chat-fade-in mt-2.5 flex justify-end">
-                <div className="inline-flex items-center gap-2 rounded-[18px] rounded-bl-[6px] border border-[#D4AF37]/[0.13] bg-[#2B1D13] px-3 py-2">
-                  <span className="flex items-center gap-[3px]">
-                    {[0, 1, 2].map((i) => (
-                      <span
-                        key={i}
-                        className="chat-typing-dot h-1.5 w-1.5 rounded-full bg-[#D4AF37]"
-                        style={{ animationDelay: `${i * 0.15}s` }}
-                      />
-                    ))}
-                  </span>
-                  <span className="text-[12px] text-[#B9A68A]">
-                    {activeTypers.map((t) => nameOf(t.uid, t.name)).join('، ')}{' '}
-                    {activeTypers.length > 1 ? 'يكتبون' : 'يكتب'}
-                  </span>
-                </div>
-              </div>
-            )}
+            {/* My files on their way */}
+            {outgoing.map((up) => (
+              <OutgoingBubble key={up.id} up={up} />
+            ))}
+
+            {/* What the others are doing here: typing, recording, sending (from the Hub) */}
+            <ActivityStrip items={activities} memberByUid={memberByUid} nameOf={nameOf} />
 
             <div ref={messagesEndRef} />
           </div>
@@ -3788,6 +3904,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Full-screen photo / video */}
       {viewer && <MediaViewer item={viewer} onClose={() => setViewer(null)} onToast={showToast} />}
+      {gallery && (
+        <ImageGallery
+          items={gallery.items}
+          startIndex={gallery.start}
+          onClose={() => setGallery(null)}
+          onToast={showToast}
+          onReply={(id) => {
+            const m = visibleMessages.find((x) => x.id === id);
+            if (m) startReplyTo(m);
+          }}
+        />
+      )}
 
       {/* Toast */}
       {toast && (

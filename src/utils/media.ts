@@ -265,6 +265,9 @@ export async function uploadMediaAsset(params: {
   dataUrl: string;
   /** Seconds the file may live in R2 (a story); it is deleted for good after that. */
   ttlSec?: number;
+  /** How much has gone up (0..1), and a way to stop it. */
+  onProgress?: (fraction: number) => void;
+  signal?: AbortSignal;
 }): Promise<string> {
   if (params.dataUrl.length > VALIDATION_LIMITS.MEDIA_DATA_URL_MAX) {
     throw new Error('حجم الملف يتجاوز الحد المسموح به');
@@ -273,7 +276,8 @@ export async function uploadMediaAsset(params: {
   const path = `media/${mediaId}`;
   try {
     const asBlob = dataUrlToBlob(params.dataUrl);
-    const r2 = asBlob ? await uploadToR2(asBlob, params.kind, params.mimeType, undefined, params.ttlSec) : null;
+    const r2 = asBlob ? await uploadToR2(asBlob, params.kind, params.mimeType, params.signal, params.ttlSec, params.onProgress) : null;
+    if (params.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
     if (await writeR2MediaDoc({ mediaId, ownerUid: params.ownerUid, kind: params.kind, mimeType: params.mimeType, r2 })) {
       memoryMediaCache.set(mediaId, params.dataUrl);
       void cachePut(mediaId, { dataUrl: params.dataUrl });
@@ -298,6 +302,8 @@ export async function uploadChunkedVoiceAsset(params: {
   ownerUid: string;
   mimeType: string;
   blob: Blob;
+  onProgress?: (fraction: number) => void;
+  signal?: AbortSignal;
 }): Promise<string> {
   const chunkRawSize = VALIDATION_LIMITS.VOICE_CHUNK_RAW_BYTES;
   const totalChunks = Math.max(1, Math.ceil(params.blob.size / chunkRawSize));
@@ -310,7 +316,8 @@ export async function uploadChunkedVoiceAsset(params: {
   const parentPath = `media/${mediaId}`;
 
   try {
-    const r2 = await uploadToR2(params.blob, 'chat_voice', cleanMime);
+    const r2 = await uploadToR2(params.blob, 'chat_voice', cleanMime, params.signal, undefined, params.onProgress);
+    if (params.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
     if (await writeR2MediaDoc({ mediaId, ownerUid: params.ownerUid, kind: 'chat_voice', mimeType: cleanMime, r2 })) {
       const typed = new Blob([params.blob], { type: cleanMime });
       memoryVoiceBlobUrlCache.set(mediaId, URL.createObjectURL(typed));
@@ -492,12 +499,13 @@ export async function uploadChunkedBlobAsset(params: {
     params.onProgress?.(0.05);
     // R2 is the way for anything big. A failed try is usually the network: try again before
     // thinking of Firestore, whose chunk fallback burns the daily write quota (20 writes a try).
-    let r2 = await uploadToR2(params.blob, params.kind, cleanMime, params.signal, params.ttlSec);
+    const upProgress = params.onProgress ? (f: number) => params.onProgress?.(0.05 + f * 0.9) : undefined;
+    let r2 = await uploadToR2(params.blob, params.kind, cleanMime, params.signal, params.ttlSec, upProgress);
     for (let retry = 0; !r2 && retry < 2 && r2Enabled(); retry += 1) {
       aborted();
       await new Promise((resolve) => window.setTimeout(resolve, 1500 * (retry + 1)));
       aborted();
-      r2 = await uploadToR2(params.blob, params.kind, cleanMime, params.signal, params.ttlSec);
+      r2 = await uploadToR2(params.blob, params.kind, cleanMime, params.signal, params.ttlSec, upProgress);
     }
     aborted();
     if (await writeR2MediaDoc({ mediaId, ownerUid: params.ownerUid, kind: params.kind, mimeType: cleanMime, r2 })) {

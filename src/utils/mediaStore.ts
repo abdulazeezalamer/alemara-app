@@ -55,6 +55,36 @@ export async function boxartToR2(url: string): Promise<{ key: string; size: numb
   return { key: j.key, size: Number(j.size || 0), type: j.type || 'image/png' };
 }
 
+/** A POST that reports how much of the body has gone up; answers like fetch's Response. */
+function xhrPost(
+  url: string,
+  headers: Record<string, string>,
+  body: Blob,
+  signal: AbortSignal | undefined,
+  onProgress: (fraction: number) => void
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) onProgress(Math.min(1, e.loaded / e.total));
+    };
+    xhr.onload = () => resolve(new Response(xhr.responseText, { status: xhr.status }));
+    xhr.onerror = () => reject(new Error('network'));
+    xhr.ontimeout = () => reject(new Error('timeout'));
+    const abort = () => {
+      xhr.abort();
+      reject(new DOMException('cancelled', 'AbortError'));
+    };
+    if (signal) {
+      if (signal.aborted) return abort();
+      signal.addEventListener('abort', abort, { once: true });
+    }
+    xhr.send(body);
+  });
+}
+
 /** Why the last R2 upload failed (status or error), for the admin's shelf box. */
 export let lastR2Error = '';
 
@@ -64,24 +94,24 @@ export async function uploadToR2(
   mimeType: string,
   signal?: AbortSignal,
   /** Seconds the file may live (a story). The Worker deletes it when the time is up. */
-  ttlSec?: number
+  ttlSec?: number,
+  /** How much has gone up (0..1). Given: the upload goes by XHR, which reports it. */
+  onProgress?: (fraction: number) => void
 ): Promise<{ key: string; size: number } | null> {
   if (!r2Enabled()) return null;
   const user = auth.currentUser;
   if (!user) return null;
   try {
     const token = await user.getIdToken();
-    const res = await fetch(`${MEDIA_BASE}/media`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': (mimeType || 'application/octet-stream').slice(0, 64),
-        'X-Media-Kind': kind,
-        ...(ttlSec && ttlSec > 0 ? { 'X-Media-Ttl': String(Math.round(ttlSec)) } : {}),
-      },
-      body: blob,
-      signal,
-    });
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': (mimeType || 'application/octet-stream').slice(0, 64),
+      'X-Media-Kind': kind,
+      ...(ttlSec && ttlSec > 0 ? { 'X-Media-Ttl': String(Math.round(ttlSec)) } : {}),
+    };
+    const res = onProgress
+      ? await xhrPost(`${MEDIA_BASE}/media`, headers, blob, signal, onProgress)
+      : await fetch(`${MEDIA_BASE}/media`, { method: 'POST', headers, body: blob, signal });
     if (res.status === 503) {
       r2Ready = false;
       lastR2Error = 'R2 503';
