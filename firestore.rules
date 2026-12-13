@@ -979,11 +979,11 @@ service cloud.firestore {
         incoming().senderUid == existing().senderUid &&
         incoming().createdAt == existing().createdAt &&
         (
+          isValidPollClose(incoming(), existing()) ||
+          isValidVote(incoming(), existing()) ||
           isValidReaderUpdate(incoming(), existing()) ||
           isValidSenderEdit(incoming(), existing()) ||
-          isValidDeleteForAll(incoming(), existing()) ||
-          isValidVote(incoming(), existing()) ||
-          isValidPollClose(incoming(), existing())
+          isValidDeleteForAll(incoming(), existing())
         );
       allow delete: if isValidId(msgId) && (isAdmin() || (isVerifiedUser() &&
         existing().get('type', '') != 'system' && existing().get('senderUid', '') == request.auth.uid));
