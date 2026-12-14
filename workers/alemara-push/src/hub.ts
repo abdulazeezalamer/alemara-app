@@ -11,6 +11,8 @@
  *   - one-vs-one game shots (SE2D): kept per match so a phone can catch up (g:*)
  *   - live race-game state (Colorize: rows left, attacks): passed on, not kept (g:rel)
  *   - the diwaniya's lights, switched off by the bot («طفّ النور») for 30 minutes at most (lights)
+ *   - «عدّاد Firebase»: each phone's own Firestore reads/writes by hour and section (use), the admin's charts (use:get)
+ *   - «مراقبة الأخطاء»: errors from the phones (err), the admin's list (err:get), the bot's alerts (/err/tick)
  *
  * Free-plan friendly: SQLite-backed class, the WebSocket Hibernation API (an idle hub isn't billed),
  * and "ping"→"pong" answered by Cloudflare itself without waking the hub.
@@ -29,6 +31,8 @@ interface Majlis {
 interface Att {
   uid: string;
   name: string;
+  /** The Worker said this member is an admin (charts and error list). */
+  admin?: boolean;
   mj?: Majlis;
   /** The chat this member has on screen (the same url a chat push carries), or none. */
   view?: string;
@@ -77,6 +81,42 @@ const MAX_MSG = 64 * 1024;
 
 const isUid = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
 
+/* ---- «عدّاد Firebase» ---- */
+type Pair = [number, number];
+/** One Baghdad day: uid → hour ("00"…"23") → section → [reads, writes] */
+type UseDay = Record<string, Record<string, Record<string, Pair>>>;
+const USE_KEEP_DAYS = 35;
+const isHourKey = (v: string) => /^\d{4}-\d{2}-\d{2}T\d{2}$/.test(v);
+const isSection = (v: string) => /^[A-Za-z0-9_*/-]{1,60}$/.test(v);
+const cleanNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(1_000_000, Math.round(v)) : 0);
+/** Baghdad (UTC+3, no daylight saving). */
+const bgd = (at = Date.now()) => new Date(at + 3 * 3600_000).toISOString();
+const dayOf = (at = Date.now()) => bgd(at).slice(0, 10);
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+
+/* ---- «مراقبة الأخطاء» ---- */
+interface ErrRec {
+  m: string;
+  w: string;
+  p: string;
+  v: string;
+  ua: string;
+  /** times, all phones */
+  n: number;
+  /** first / last time (ms) */
+  f: number;
+  l: number;
+  /** uid → times */
+  u: Record<string, number>;
+  /** uid → first name */
+  nm: Record<string, string>;
+  /** the bot already raised the alarm for this one */
+  al?: number;
+}
+const ERR_KEEP_DAYS = 14;
+const ERR_KINDS_PER_DAY = 150;
+const clipS = (v: unknown, n: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+
 /** Lights off until `until` (ms); they come back on by themselves after this long. */
 interface Lights {
   until: number;
@@ -104,6 +144,10 @@ export class Hub extends DurableObject {
       this.broadcast({ t: 'lights', ...lights });
       return new Response(JSON.stringify({ ok: true, ...lights }), { headers: { 'Content-Type': 'application/json' } });
     }
+    // Internal: the Worker's cron (every minute) — new errors to raise now, and the 10am summary.
+    if (req.headers.get('X-Internal') === '1' && new URL(req.url).pathname === '/err/tick' && req.method === 'POST') {
+      return new Response(JSON.stringify(await this.errTick()), { headers: { 'Content-Type': 'application/json' } });
+    }
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
     const uid = req.headers.get('X-Hub-Uid') || '';
     let name = '';
@@ -113,11 +157,12 @@ export class Hub extends DurableObject {
       // keep it empty
     }
     if (!isUid(uid)) return new Response('who', { status: 400 });
+    const admin = req.headers.get('X-Hub-Admin') === '1';
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server, [uid]);
-    server.serializeAttachment({ uid, name } satisfies Att);
+    server.serializeAttachment({ uid, name, admin } satisfies Att);
 
     const rings = (await this.pendingRings(uid)).map((r) => ({ ...r.msg, queued: true }));
     const reads = await this.readsFor(uid);
@@ -233,6 +278,24 @@ export class Hub extends DurableObject {
       return;
     }
 
+    /* ---- «عدّاد Firebase» and «مراقبة الأخطاء» ---- */
+    if (t === 'use') {
+      if (await this.keepUse(me, m.d)) this.reply(ws, { t: 'use:ok', id: clipS(m.id, 40) });
+      return;
+    }
+    if (t === 'err') {
+      if (await this.keepErrors(me, m.list)) this.reply(ws, { t: 'err:ok', id: clipS(m.id, 40) });
+      return;
+    }
+    if (t === 'use:get') {
+      if (me.admin) this.reply(ws, { t: 'use:data', ...(await this.useReport(typeof m.day === 'string' ? m.day : '')) });
+      return;
+    }
+    if (t === 'err:get') {
+      if (me.admin) this.reply(ws, { t: 'err:data', list: await this.errList() });
+      return;
+    }
+
     /* ---- المبخرة: someone is holding the incense burner (on) or let go (off); to everyone else, nothing kept ---- */
     if (t === 'bkh') {
       this.broadcast({ t: 'bkh', from: me.uid, on: m.on === true }, ws);
@@ -315,6 +378,195 @@ export class Hub extends DurableObject {
   }
 
   /* ---------------- helpers ---------------- */
+
+  private reply(ws: WebSocket, m: unknown) {
+    try {
+      ws.send(JSON.stringify(m));
+    } catch {
+      // gone
+    }
+  }
+
+  /** Adds a phone's counts into the day records. False = not taken (bad shape); the phone keeps them. */
+  private async keepUse(me: Att, d: unknown): Promise<boolean> {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return false;
+    const now = Date.now();
+    const oldest = dayOf(now - 4 * 86400_000);
+    const newest = bgd(now + 3600_000).slice(0, 13);
+    const byDay = new Map<string, Record<string, Record<string, Pair>>>();
+    let hours = 0;
+    for (const [h, secs] of Object.entries(d as Record<string, unknown>)) {
+      if (++hours > 96) break;
+      if (!isHourKey(h) || h.slice(0, 10) < oldest || h > newest || !secs || typeof secs !== 'object') continue;
+      const day = h.slice(0, 10);
+      const hh = h.slice(11, 13);
+      const target = byDay.get(day) || {};
+      byDay.set(day, target);
+      const slot = (target[hh] ||= {});
+      let n = 0;
+      for (const [sec, pair] of Object.entries(secs as Record<string, unknown>)) {
+        if (++n > 80 || !isSection(sec) || !Array.isArray(pair)) continue;
+        const r = cleanNum(pair[0]);
+        const w = cleanNum(pair[1]);
+        if (!r && !w) continue;
+        const p = (slot[sec] ||= [0, 0]);
+        p[0] += r;
+        p[1] += w;
+      }
+    }
+    for (const [day, add] of byDay) {
+      const key = `use:${day}`;
+      const rec = (await this.ctx.storage.get<UseDay>(key)) || {};
+      const mine = (rec[me.uid] ||= {});
+      for (const [hh, secs] of Object.entries(add)) {
+        const slot = (mine[hh] ||= {});
+        for (const [sec, [r, w]] of Object.entries(secs)) {
+          const p = (slot[sec] ||= [0, 0]);
+          p[0] += r;
+          p[1] += w;
+        }
+      }
+      await this.ctx.storage.put(key, rec);
+    }
+    await this.sweepOld();
+    return true;
+  }
+
+  /** Once a day: day records older than their keep time go. */
+  private async sweepOld() {
+    const today = dayOf();
+    if ((await this.ctx.storage.get<string>('sweep:day')) === today) return;
+    await this.ctx.storage.put('sweep:day', today);
+    const useCut = `use:${addDays(today, -USE_KEEP_DAYS)}`;
+    const errCut = `err:${addDays(today, -ERR_KEEP_DAYS)}`;
+    const uses = await this.ctx.storage.list({ prefix: 'use:' });
+    const errs = await this.ctx.storage.list({ prefix: 'err:2' });
+    const old = [...[...uses.keys()].filter((k) => k < useCut), ...[...errs.keys()].filter((k) => k < errCut)];
+    if (old.length) await this.ctx.storage.delete(old.slice(0, 128));
+  }
+
+  /**
+   * The admin's charts: every day's totals (35 days), and for one day (default today) its hours,
+   * sections and members; plus the current Firebase quota day (it starts at 11:00 Baghdad).
+   */
+  private async useReport(want: string) {
+    const all = await this.ctx.storage.list<UseDay>({ prefix: 'use:' });
+    const today = dayOf();
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(want) ? want : today;
+    const days: Record<string, Pair> = {};
+    const hours: Record<string, Pair> = {};
+    const sections: Record<string, Pair> = {};
+    const members: Record<string, Pair> = {};
+    const memberSections: Record<string, Record<string, Pair>> = {};
+    const add = (o: Record<string, Pair>, k: string, r: number, w: number) => {
+      const p = (o[k] ||= [0, 0]);
+      p[0] += r;
+      p[1] += w;
+    };
+    // Quota day: from 11:00 today (or yesterday before 11:00), Baghdad.
+    const nowH = bgd().slice(0, 13);
+    const qStart = Number(nowH.slice(11, 13)) >= 11 ? `${today}T11` : `${addDays(today, -1)}T11`;
+    const quota: Pair = [0, 0];
+    for (const [key, rec] of all) {
+      const d = key.slice(4);
+      for (const [uid, hrs] of Object.entries(rec || {})) {
+        for (const [hh, secs] of Object.entries(hrs)) {
+          for (const [sec, [r, w]] of Object.entries(secs)) {
+            add(days, d, r, w);
+            if (`${d}T${hh}` >= qStart) {
+              quota[0] += r;
+              quota[1] += w;
+            }
+            if (d !== day) continue;
+            add(hours, hh, r, w);
+            add(sections, sec, r, w);
+            add(members, uid, r, w);
+            add((memberSections[uid] ||= {}), sec, r, w);
+          }
+        }
+      }
+    }
+    return { day, today, days, hours, sections, members, memberSections, quota, quotaSince: qStart };
+  }
+
+  /** Errors from one phone (each kind once), into today's record. */
+  private async keepErrors(me: Att, list: unknown): Promise<boolean> {
+    if (!Array.isArray(list)) return false;
+    const key = `err:${dayOf()}`;
+    const rec = (await this.ctx.storage.get<Record<string, ErrRec>>(key)) || {};
+    const alerts: string[] = [];
+    const first = (me.name || '').trim().split(/\s+/)[0] || 'عضو';
+    for (const raw of list.slice(0, 25)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const x = raw as Record<string, unknown>;
+      const s = clipS(x.s, 200);
+      const m = clipS(x.m, 220);
+      if (!s || !m) continue;
+      const n = Math.max(1, Math.min(10_000, cleanNum(x.n) || 1));
+      const at = typeof x.at === 'number' && Number.isFinite(x.at) && x.at > 0 ? Math.min(Date.now(), Math.round(x.at)) : Date.now();
+      let r = rec[s];
+      if (!r) {
+        if (Object.keys(rec).length >= ERR_KINDS_PER_DAY) continue;
+        r = rec[s] = { m, w: clipS(x.w, 160), p: clipS(x.p, 80), v: clipS(x.v, 20), ua: clipS(x.ua, 40), n: 0, f: at, l: at, u: {}, nm: {} };
+      }
+      r.n += n;
+      r.l = Math.max(r.l, at);
+      r.v = clipS(x.v, 20) || r.v;
+      r.u[me.uid] = (r.u[me.uid] || 0) + n;
+      r.nm[me.uid] = first;
+      // A new kind of error that hit two members or more: the bot tells the admin right away.
+      if (!r.al && Object.keys(r.u).length >= 2) {
+        r.al = Date.now();
+        alerts.push(s);
+      }
+    }
+    await this.ctx.storage.put(key, rec);
+    if (alerts.length) {
+      const q = ((await this.ctx.storage.get<{ d: string; s: string }[]>('err:alerts')) || []).slice(-20);
+      for (const s of alerts) q.push({ d: dayOf(), s });
+      await this.ctx.storage.put('err:alerts', q);
+    }
+    await this.sweepOld();
+    return true;
+  }
+
+  /** The admin's list: the last 3 days, newest first. */
+  private async errList() {
+    const today = dayOf();
+    const out: (ErrRec & { s: string; day: string })[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const day = addDays(today, -i);
+      const rec = (await this.ctx.storage.get<Record<string, ErrRec>>(`err:${day}`)) || {};
+      for (const [s, r] of Object.entries(rec)) out.push({ ...r, s, day });
+    }
+    return out.sort((a, b) => b.l - a.l).slice(0, 60);
+  }
+
+  /** For the Worker's cron: alerts to raise now, and (once a day from 10:00 Baghdad) the last 24 hours. */
+  private async errTick() {
+    const alerts: ErrRec[] = [];
+    const q = (await this.ctx.storage.get<{ d: string; s: string }[]>('err:alerts')) || [];
+    if (q.length) {
+      await this.ctx.storage.delete('err:alerts');
+      for (const { d, s } of q) {
+        const r = (await this.ctx.storage.get<Record<string, ErrRec>>(`err:${d}`))?.[s];
+        if (r) alerts.push(r);
+      }
+    }
+    let summary: ErrRec[] | null = null;
+    const today = dayOf();
+    if (Number(bgd().slice(11, 13)) >= 10 && (await this.ctx.storage.get<string>('err:sum')) !== today) {
+      await this.ctx.storage.put('err:sum', today);
+      const since = Date.now() - 24 * 3600_000;
+      summary = [];
+      for (const day of [addDays(today, -1), today]) {
+        const rec = (await this.ctx.storage.get<Record<string, ErrRec>>(`err:${day}`)) || {};
+        for (const r of Object.values(rec)) if (r.l >= since) summary.push(r);
+      }
+      summary.sort((a, b) => Object.keys(b.u).length - Object.keys(a.u).length || b.n - a.n);
+    }
+    return { alerts, summary };
+  }
 
   private gone(ws: WebSocket) {
     const a = ws.deserializeAttachment() as Att | null;

@@ -141,6 +141,7 @@ export default {
     ctx.waitUntil(botIntroOnce(env).catch((e) => console.error('bot intro failed', e)));
     ctx.waitUntil(botEidGreeting(env).catch((e) => console.error('bot eid failed', e)));
     ctx.waitUntil(announceReleases(env, at).catch((e) => console.error('release note failed', e)));
+    ctx.waitUntil(errorReports(env).catch((e) => console.error('error report failed', e)));
     if (new Date(at).getUTCMinutes() === 0) {
       ctx.waitUntil(runReminders(env).catch((e) => console.error('reminders failed', e)));
       ctx.waitUntil(sweepTempMedia(env).catch((e) => console.error('media sweep failed', e)));
@@ -185,6 +186,7 @@ async function handleHub(req: Request, env: Env, url: URL, origin: string, cors:
   const headers = new Headers(req.headers);
   headers.set('X-Hub-Uid', caller.uid);
   headers.set('X-Hub-Name', encodeURIComponent(caller.name.slice(0, 60)));
+  headers.set('X-Hub-Admin', caller.admin ? '1' : '0');
   const stub = env.HUB.get(env.HUB.idFromName('family'));
   return stub.fetch(new Request(`${url.origin}/hub`, { method: 'GET', headers }));
 }
@@ -414,6 +416,55 @@ async function announceReleases(env: Env, at: number) {
   const id = typeof j?.release?.id === 'string' ? j.release.id.slice(0, 80) : '';
   const text = typeof j?.release?.text === 'string' ? j.release.text.slice(0, 1500) : '';
   if (id && text) await announceOnce(env, 'app', { id, text });
+}
+
+/* ============================== «مراقبة الأخطاء» ============================== */
+
+interface ErrRec {
+  m: string;
+  w: string;
+  p: string;
+  v: string;
+  ua: string;
+  n: number;
+  u: Record<string, number>;
+  nm: Record<string, string>;
+}
+
+/**
+ * Every minute: the Hub hands over new errors that hit two members or more (the bot tells the admin
+ * right away), and once a day from 10:00 Baghdad the last 24 hours (sent only if there were any).
+ * The errors themselves are kept in the Hub (Durable Object storage), not KV and not Firebase.
+ */
+async function errorReports(env: Env) {
+  if (!env.HUB) return;
+  const stub = env.HUB.get(env.HUB.idFromName('family'));
+  const res = await stub.fetch(new Request('https://hub/err/tick', { method: 'POST', headers: { 'X-Internal': '1' } }));
+  if (!res.ok) return;
+  const j = (await res.json().catch(() => null)) as { alerts?: ErrRec[]; summary?: ErrRec[] | null } | null;
+  const alerts = j?.alerts || [];
+  const summary = j?.summary || [];
+  if (!alerts.length && !summary.length) return;
+  const admin = await adminUidForNotes(env);
+  if (!admin) return;
+  const who = (r: ErrRec) => {
+    const names = Object.values(r.nm || {}).filter(Boolean);
+    return names.length ? names.join(' و') : `${Object.keys(r.u || {}).length} أعضاء`;
+  };
+  const line = (r: ErrRec) =>
+    `• ${r.m}${r.n > 1 ? ` (×${r.n})` : ''}\n  عند: ${who(r)}${r.p ? ` — بـ ${r.p}` : ''}${r.ua ? ` — ${r.ua}` : ''}${r.w ? `\n  وين: ${r.w}` : ''}`;
+  if (alerts.length) {
+    const text = `🚨 خطأ جديد طاح عند أكثر من واحد:\n\n${alerts.slice(0, 5).map(line).join('\n\n')}`;
+    await writeBotMessage(env, 'dm', admin, text, 'confused');
+  }
+  if (summary.length) {
+    const top = summary.slice(0, 8);
+    const more = summary.length - top.length;
+    const text =
+      `🛠️ أخطاء آخر ٢٤ ساعة (${summary.length}):\n\n${top.map(line).join('\n\n')}` +
+      (more > 0 ? `\n\nوفيه ${more} غيرها، تلقاها بلوحة المشرف ← «الأخطاء».` : '');
+    await writeBotMessage(env, 'dm', admin, text, 'think');
+  }
 }
 
 /* ============================== /hijri ============================== */
