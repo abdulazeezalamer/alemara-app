@@ -1,4 +1,5 @@
 import React from 'react';
+import { reportError } from '../usage/errors';
 
 /**
  * «Importing a module script failed»: the map and the Sega/Nintendo games are loaded only when opened.
@@ -55,6 +56,8 @@ export class ChunkBoundary extends React.Component<{ children: React.ReactNode; 
 
   componentDidCatch(error: unknown) {
     console.warn('lazy part failed', error);
+    // A missing chunk after an update is expected (the user taps to reload); anything else is a bug.
+    if (!isChunkError(error)) reportError(error, 'جزء من التطبيق');
   }
 
   render() {

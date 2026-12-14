@@ -205,6 +205,15 @@ export const CallProvider: React.FC<{
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
+  /** Voice → video: I asked and wait for his answer, or he asked me. */
+  const [videoAsk, setVideoAsk] = useState<'idle' | 'asking' | 'incoming'>('idle');
+  const videoAskRef = useRef<'idle' | 'asking' | 'incoming'>('idle');
+  const videoAskTimerRef = useRef(0);
+  const setAsk = (v: 'idle' | 'asking' | 'incoming') => {
+    videoAskRef.current = v;
+    setVideoAsk(v);
+    if (v !== 'asking') window.clearTimeout(videoAskTimerRef.current);
+  };
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localRef = useRef<MediaStream | null>(null);
@@ -260,6 +269,9 @@ export const CallProvider: React.FC<{
     setMuted(false);
     setCameraOff(false);
     setFacing('user');
+    videoAskRef.current = 'idle';
+    window.clearTimeout(videoAskTimerRef.current);
+    setVideoAsk('idle');
   }, []);
 
   /** Shows the end note briefly, then clears the screen. */
@@ -651,6 +663,49 @@ export const CallProvider: React.FC<{
         incomingDataRef.current = null;
         finishCall(cur.phase === 'incoming' ? null : 'انتهت المكالمة');
       }),
+      /* ---- voice → video (WhatsApp-style: he's asked first) ---- */
+      onHub('call:vreq', (d) => {
+        const cur = mine(d);
+        if (!cur || cur.type !== 'voice' || cur.phase !== 'active') return;
+        if (videoAskRef.current === 'asking') {
+          // We both asked at once: the callee says yes, the caller makes the new offer.
+          if (cur.role === 'callee') {
+            hubSend({ t: 'call:vyes', to: cur.peerUid, callId: cur.id });
+            setAsk('idle');
+          }
+          return;
+        }
+        setAsk('incoming');
+      }),
+      onHub('call:vno', (d) => {
+        const cur = mine(d);
+        if (!cur || videoAskRef.current !== 'asking') return;
+        setAsk('idle');
+        toast(`${cur.peerName.split(' ')[0] || 'الطرف الثاني'} ما يبي فيديو الحين`);
+      }),
+      onHub('call:vcancel', (d) => {
+        if (mine(d) && videoAskRef.current === 'incoming') setAsk('idle');
+      }),
+      onHub('call:vyes', (d) => {
+        const cur = mine(d);
+        if (!cur || videoAskRef.current !== 'asking') return;
+        setAsk('idle');
+        void upgradeRef.current.offer();
+      }),
+      onHub('call:reoffer', (d) => {
+        const cur = mine(d);
+        if (!cur || !d.offer) return;
+        void upgradeRef.current.answer(d.offer as RTCSessionDescriptionInit);
+      }),
+      onHub('call:reanswer', async (d) => {
+        const pc = pcRef.current;
+        if (!mine(d) || !pc || !d.answer || pc.signalingState !== 'have-local-offer') return;
+        try {
+          await pc.setRemoteDescription(d.answer as RTCSessionDescriptionInit);
+        } catch (e) {
+          console.warn('[calls] video answer not applied', e);
+        }
+      }),
       // I answered (or declined) on my other phone.
       onHub('call:taken', (d) => {
         const cur = mine(d);
@@ -699,6 +754,127 @@ export const CallProvider: React.FC<{
   }, [makePeer, endCall, currentUid]);
 
   /* ---------- in-call controls ---------- */
+
+  /* ---------- voice → video ---------- */
+
+  /** The front camera alone (the mic is already in the call). Null if he said no or there's none. */
+  const openCamera = async (): Promise<MediaStreamTrack | null> => {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ video: videoConstraints('user') });
+      return s.getVideoTracks()[0] || null;
+    } catch (err) {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({ video: true });
+        return s.getVideoTracks()[0] || null;
+      } catch {
+        toast(callErrorNote(err, 'video', 'ما قدرنا نفتح الكاميرا'));
+        return null;
+      }
+    }
+  };
+
+  /** The call becomes a video call on this phone (the screen switches to video). */
+  const becomeVideo = (track: MediaStreamTrack | null) => {
+    const cur = callRef.current;
+    const stream = localRef.current;
+    if (!cur || !stream) return;
+    if (track) {
+      rawVideoRef.current = track;
+      if (!stream.getVideoTracks().includes(track)) stream.addTrack(track);
+    }
+    setCameraOff(!track);
+    setFacing('user');
+    setLocalStream(new MediaStream(stream.getTracks()));
+    const next = { ...cur, type: 'video' as const };
+    callRef.current = next;
+    setCall(next);
+  };
+
+  const upgradeRef = useRef({
+    /** He said yes: I add my camera and send the new offer. */
+    offer: async () => {},
+    /** His new offer: I add my camera to the video line it opened and answer. */
+    answer: async (_offer: RTCSessionDescriptionInit) => {},
+  });
+  upgradeRef.current = {
+    offer: async () => {
+      const cur = callRef.current;
+      const pc = pcRef.current;
+      const stream = localRef.current;
+      if (!cur || !pc || !stream || cur.type === 'video') return;
+      const track = await openCamera();
+      try {
+        if (track) pc.addTrack(track, stream);
+        else pc.addTransceiver('video', { direction: 'recvonly' });
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const desc = pc.localDescription || offer;
+        hubSend({ t: 'call:reoffer', to: cur.peerUid, callId: cur.id, offer: { type: desc.type, sdp: desc.sdp || '' } });
+        becomeVideo(track);
+      } catch (e) {
+        console.warn('[calls] video offer failed', e);
+        track?.stop();
+        toast('ما زبط التحويل لفيديو');
+      }
+    },
+    answer: async (offer) => {
+      const cur = callRef.current;
+      const pc = pcRef.current;
+      const stream = localRef.current;
+      if (!cur || !pc || !stream) return;
+      try {
+        await pc.setRemoteDescription(offer);
+        const track = cur.type === 'video' ? null : await openCamera();
+        if (track) {
+          const t = pc.getTransceivers().find((x) => x.receiver.track?.kind === 'video' && !x.sender.track);
+          if (t) {
+            await t.sender.replaceTrack(track);
+            t.direction = 'sendrecv';
+            stream.addTrack(track);
+          } else {
+            pc.addTrack(track, stream);
+          }
+        }
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        const desc = pc.localDescription || answer;
+        hubSend({ t: 'call:reanswer', to: cur.peerUid, callId: cur.id, answer: { type: desc.type, sdp: desc.sdp || '' } });
+        if (cur.type !== 'video') becomeVideo(track);
+      } catch (e) {
+        console.warn('[calls] video answer failed', e);
+        toast('ما زبط التحويل لفيديو');
+      }
+    },
+  };
+
+  /** «فيديو» in a voice call: ask him (he gets «قبول / لا»). Again while waiting = cancel. */
+  const requestVideo = () => {
+    const cur = callRef.current;
+    if (!cur || cur.type !== 'voice' || cur.phase !== 'active') return;
+    if (videoAskRef.current === 'asking') {
+      hubSend({ t: 'call:vcancel', to: cur.peerUid, callId: cur.id });
+      setAsk('idle');
+      return;
+    }
+    if (!hubSend({ t: 'call:vreq', to: cur.peerUid, callId: cur.id })) {
+      toast('الخط ضعيف، جرّب بعد شوي');
+      return;
+    }
+    setAsk('asking');
+    videoAskTimerRef.current = window.setTimeout(() => {
+      if (videoAskRef.current !== 'asking') return;
+      setAsk('idle');
+      hubSend({ t: 'call:vcancel', to: cur.peerUid, callId: cur.id });
+      toast('ما رد على طلب الفيديو (يمكن تطبيقه يبي تحديث)');
+    }, 30_000);
+  };
+
+  const answerVideo = (yes: boolean) => {
+    const cur = callRef.current;
+    if (!cur || videoAskRef.current !== 'incoming') return;
+    setAsk('idle');
+    hubSend({ t: yes ? 'call:vyes' : 'call:vno', to: cur.peerUid, callId: cur.id });
+  };
 
   const toggleMute = () => {
     const next = !muted;
@@ -1220,6 +1396,9 @@ export const CallProvider: React.FC<{
           onToggleMute={toggleMute}
           onToggleCamera={toggleCamera}
           onFlipCamera={flipCamera}
+          videoAsk={videoAsk}
+          onRequestVideo={requestVideo}
+          onAnswerVideo={answerVideo}
           filterId={filterId}
           onPickFilter={(id) => void pickFilter(id)}
           shape={shape}

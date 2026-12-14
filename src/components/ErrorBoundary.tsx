@@ -1,4 +1,5 @@
 import React from 'react';
+import { reportError } from '../usage/errors';
 import { ArrowClockwise, Warning } from '@phosphor-icons/react';
 
 interface State {
@@ -32,6 +33,7 @@ export class ErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error) {
     console.error('Al-Imara ErrorBoundary:', error);
+    reportError(error, 'شاشة الخطأ');
   }
 
   render() {

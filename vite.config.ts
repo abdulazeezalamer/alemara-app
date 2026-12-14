@@ -154,9 +154,12 @@ export default defineConfig(() => {
       },
     ],
     resolve: {
-      alias: {
-        '@': path.resolve(__dirname, '.'),
-      },
+      alias: [
+        { find: '@', replacement: path.resolve(__dirname, '.') },
+        // «عدّاد Firebase»: every Firestore call goes through src/usage/firestore.ts, which counts
+        // reads and writes and then calls the real one (@firebase/firestore). Don't remove.
+        { find: /^firebase\/firestore$/, replacement: path.resolve(__dirname, 'src/usage/firestore.ts') },
+      ],
     },
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',

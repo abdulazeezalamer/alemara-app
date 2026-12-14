@@ -147,13 +147,17 @@ export const InCallScreen: React.FC<{
   onToggleMute: () => void;
   onToggleCamera: () => void;
   onFlipCamera: () => void;
+  /** Voice → video: 'asking' = I asked and wait, 'incoming' = he asked me. */
+  videoAsk: 'idle' | 'asking' | 'incoming';
+  onRequestVideo: () => void;
+  onAnswerVideo: (yes: boolean) => void;
   filterId: string;
   onPickFilter: (id: string) => void;
   shape: { status: 'off' | 'loading' | 'on'; progress: number; strength: number };
   onShape: (on: boolean) => void;
   onShapeStrength: (n: number) => void;
   onEnd: () => void;
-}> = ({ call, localStream, remoteStream, net, muted, cameraOff, onToggleMute, onToggleCamera, onFlipCamera, filterId, onPickFilter, shape, onShape, onShapeStrength, onEnd }) => {
+}> = ({ call, localStream, remoteStream, net, muted, cameraOff, onToggleMute, onToggleCamera, onFlipCamera, videoAsk, onRequestVideo, onAnswerVideo, filterId, onPickFilter, shape, onShape, onShapeStrength, onEnd }) => {
   const isVideo = call.type === 'video';
   const [showFilters, setShowFilters] = useState(false);
   const peerName = useMemberNames().getFirstName(call.peerUid, call.peerName);
@@ -409,6 +413,22 @@ export const InCallScreen: React.FC<{
             </div>
             </>
           )}
+          {videoAsk === 'incoming' && (
+            <div className="mx-auto mb-4 max-w-sm rounded-2xl border border-[#D4AF37]/40 bg-black/55 p-3 text-center backdrop-blur-md">
+              <p className="text-sm font-extrabold text-[#F7EFE4]">
+                <VideoCamera weight="fill" className="ml-1 inline h-4 w-4 text-[#F3D98B]" />
+                {peerName} يبي يحوّلها فيديو
+              </p>
+              <div className="mt-2.5 flex gap-2">
+                <button type="button" onClick={() => onAnswerVideo(true)} className="flex-1 rounded-full bg-[#2E8B57] py-2 text-sm font-extrabold text-white active:opacity-80">
+                  قبول
+                </button>
+                <button type="button" onClick={() => onAnswerVideo(false)} className="flex-1 rounded-full bg-white/15 py-2 text-sm font-extrabold text-white active:opacity-80">
+                  لا، صوت بس
+                </button>
+              </div>
+            </div>
+          )}
           <div className="mx-auto flex max-w-sm flex-wrap items-start justify-center gap-x-5 gap-y-4">
             <RoundBtn onClick={onToggleMute} label={muted ? 'مكتوم' : 'المايك'} tone={muted ? 'on' : 'glass'} size={58}>
               {muted ? <MicrophoneSlash weight="duotone" className="h-6 w-6" /> : <Microphone weight="duotone" className="h-6 w-6" />}
@@ -419,6 +439,15 @@ export const InCallScreen: React.FC<{
             <RoundBtn onClick={() => setRoute('ear')} label="أذن (هادي)" tone={route === 'ear' ? 'on' : 'glass'} size={58}>
               <Ear weight="duotone" className="h-6 w-6" />
             </RoundBtn>
+            {!isVideo && call.phase === 'active' && (
+              <RoundBtn onClick={onRequestVideo} label={videoAsk === 'asking' ? 'إلغاء' : 'فيديو'} tone={videoAsk === 'asking' ? 'on' : 'glass'} size={58}>
+                {videoAsk === 'asking' ? (
+                  <span className="h-6 w-6 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                ) : (
+                  <VideoCamera weight="duotone" className="h-6 w-6" />
+                )}
+              </RoundBtn>
+            )}
             {isVideo && (
               <>
                 <RoundBtn onClick={onToggleCamera} label="الكاميرا" tone={cameraOff ? 'on' : 'glass'} size={58}>

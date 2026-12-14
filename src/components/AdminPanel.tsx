@@ -35,6 +35,7 @@ import { AnnouncementEditor, useAnnouncement } from './floor/announcement';
 
 const StickerAdmin = React.lazy(() => import('../stickers/manage/ManagerEntry'));
 const AdminGames = React.lazy(() => import('../retro/AdminGames'));
+const UsageSheet = React.lazy(() => import('./admin/UsageSheet'));
 
 interface AdminPanelProps {
   currentUid: string;
@@ -58,6 +59,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const announcement = useAnnouncement(true);
   const [showStickers, setShowStickers] = useState(false);
   const [showGames, setShowGames] = useState(false);
+  const [showUsage, setShowUsage] = useState(false);
   useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 2200);
@@ -213,6 +215,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <X weight="duotone" className="h-5 w-5 text-[#D4AF37]" />
           </button>
         </div>
+
+        {/* لوحة المراقبة: استهلاك Firebase من كل جوال، والأخطاء (من الـ Hub، صفر Firebase) */}
+        <section className="space-y-3">
+          <button
+            type="button"
+            onClick={() => setShowUsage(true)}
+            className="w-full rounded-2xl border border-[#D4AF37]/30 bg-[#2B1D13] py-3 text-sm font-extrabold text-[#F3D98B] active:bg-[#352418]"
+          >
+            📊 لوحة المراقبة: استهلاك Firebase والأخطاء
+          </button>
+        </section>
+        {showUsage && (
+          <SheetPortal>
+            <React.Suspense fallback={null}>
+              <UsageSheet members={members} onClose={() => setShowUsage(false)} />
+            </React.Suspense>
+          </SheetPortal>
+        )}
 
         {/* 1. Pending Requests */}
         <section className="space-y-3">
