@@ -35,6 +35,7 @@ const B = env.authenticatedContext('bob', tok).firestore();
 const P = env.authenticatedContext('pend', tok).firestore();
 const G = env.authenticatedContext('guest', tok).firestore();
 const NEW = env.authenticatedContext('newbie', tok).firestore();
+const ADM = env.authenticatedContext('boss', tok).firestore();
 
 await env.withSecurityRulesDisabled(async (c) => {
   const db = c.firestore();
@@ -393,20 +394,28 @@ for (const c of DIRTY_DOZEN_CASES) {
 /* ---------------- 2. Features ---------------- */
 console.log('— Features —');
 
+// Retired collections (14 Dec 2026): calls, المجلس and «يكتب…» moved to the Hub. Closed to everyone,
+// only the admin may delete leftovers.
 const offer = { type: 'offer', sdp: 'v=0' };
-await t('alice creates call', assertSucceeds(setDoc(doc(A, 'calls/c1'), { callerUid: 'alice', callerName: 'a', callerAvatarKey: 'svg:1', calleeUid: 'bob', type: 'voice', status: 'ringing', offer, createdAt: serverTimestamp() })));
-await t('pending cannot call', assertFails(setDoc(doc(P, 'calls/c2'), { callerUid: 'pend', calleeUid: 'bob', type: 'voice', status: 'ringing', offer, createdAt: serverTimestamp() })));
-await t('cannot call pending', assertFails(setDoc(doc(A, 'calls/c3'), { callerUid: 'alice', calleeUid: 'pend', type: 'voice', status: 'ringing', offer, createdAt: serverTimestamp() })));
-await t('bob lists ringing', assertSucceeds(getDocs(query(collection(B, 'calls'), where('calleeUid', '==', 'bob'), where('status', '==', 'ringing'), limit(5)))));
-await t('bob cannot list all', assertFails(getDocs(query(collection(B, 'calls'), limit(5)))));
-await t('caller cand', assertSucceeds(addDoc(collection(A, 'calls/c1/callerCandidates'), { candidate: 'candidate:1', sdpMid: '0', sdpMLineIndex: 0, usernameFragment: null })));
-await t('bob cannot write caller cand', assertFails(addDoc(collection(B, 'calls/c1/callerCandidates'), { candidate: 'x' })));
-await t('bob reads caller cands', assertSucceeds(getDocs(collection(B, 'calls/c1/callerCandidates'))));
-await t('bob answers', assertSucceeds(updateDoc(doc(B, 'calls/c1'), { answer: { type: 'answer', sdp: 'v=0' }, status: 'accepted', acceptedAt: serverTimestamp() })));
-await t('alice cannot answer', assertFails(updateDoc(doc(A, 'calls/c1'), { answer: { type: 'answer', sdp: 'v=1' } })));
-await t('alice ends', assertSucceeds(updateDoc(doc(A, 'calls/c1'), { status: 'ended', endedAt: serverTimestamp(), endedBy: 'alice', durationSec: 12 })));
-await t('busy decline', assertSucceeds((async () => { await setDoc(doc(A, 'calls/c4'), { callerUid: 'alice', calleeUid: 'bob', type: 'video', status: 'ringing', offer, createdAt: serverTimestamp() }); await updateDoc(doc(B, 'calls/c4'), { status: 'declined', reason: 'busy', endedAt: serverTimestamp(), endedBy: 'bob' }); })()));
-await t('delete cands', assertSucceeds((async () => { const s = await getDocs(collection(A, 'calls/c1/callerCandidates')); for (const d of s.docs) await deleteDoc(d.ref); })()));
+await env.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  await setDoc(doc(db, 'calls/old1'), { callerUid: 'alice', calleeUid: 'bob', type: 'voice', status: 'ended', offer, createdAt: Timestamp.now() });
+  await setDoc(doc(db, 'calls/old1/callerCandidates/x'), { candidate: 'c' });
+  await setDoc(doc(db, 'rooms/majlis/participants/alice'), { uid: 'alice' });
+  await setDoc(doc(db, 'typingIndicators/alice'), { uid: 'alice', name: 'a', targetId: 'group', isTyping: true, updatedAt: Timestamp.now() });
+});
+await t('retired: no new call', assertFails(setDoc(doc(A, 'calls/c1'), { callerUid: 'alice', callerName: 'a', callerAvatarKey: 'svg:1', calleeUid: 'bob', type: 'voice', status: 'ringing', offer, createdAt: serverTimestamp() })));
+await t('retired: callee cannot read old call', assertFails(getDoc(doc(B, 'calls/old1'))));
+await t('retired: no call candidates', assertFails(addDoc(collection(A, 'calls/old1/callerCandidates'), { candidate: 'candidate:1' })));
+await t('retired: no majlis join', assertFails(setDoc(doc(A, 'rooms/majlis/participants/alice'), { uid: 'alice', name: 'alice', avatarKey: 'svg:1', session: 's_1', muted: false, lastSeen: serverTimestamp() })));
+await t('retired: no majlis list', assertFails(getDocs(query(collection(B, 'rooms/majlis/participants'), limit(12)))));
+await t('retired: no typing write', assertFails(setDoc(doc(A, 'typingIndicators/alice'), { uid: 'alice', name: 'a', targetId: 'group', isTyping: true, updatedAt: serverTimestamp() })));
+await t('retired: no typing list', assertFails(getDocs(query(collection(B, 'typingIndicators'), limit(20)))));
+await t('retired: member cannot delete old call', assertFails(deleteDoc(doc(A, 'calls/old1'))));
+await t('retired: admin cleans old call', assertSucceeds(deleteDoc(doc(ADM, 'calls/old1'))));
+await t('retired: admin cleans old cand', assertSucceeds(deleteDoc(doc(ADM, 'calls/old1/callerCandidates/x'))));
+await t('retired: admin cleans majlis', assertSucceeds(deleteDoc(doc(ADM, 'rooms/majlis/participants/alice'))));
+await t('retired: admin cleans typing', assertSucceeds(deleteDoc(doc(ADM, 'typingIndicators/alice'))));
 
 // users prefs
 await t('pending saves token', assertSucceeds(setDoc(doc(P, 'users/pend'), { uid: 'pend', fcmTokens: arrayUnion('tok1'), updatedAt: serverTimestamp() }, { merge: true })));
@@ -422,20 +431,59 @@ await t('call log msg', assertSucceeds((async () => {
   await setDoc(doc(A, 'privateThreads/alice_bob/messages/m1'), { senderUid: 'alice', senderName: 'a', type: 'call', text: 'مكالمة فائتة', mediaId: '', voiceDurationSec: 0, waveform: [], replyToId: 'story_x', replyToName: 'ستوري', replyToPreview: 'hi', readBy: ['alice'], createdAt: serverTimestamp() });
 })()));
 
-// majlis
-const part = (uid: string) => ({ uid, name: uid, avatarKey: 'svg:1', session: 's_1', muted: false, joinedAt: serverTimestamp(), lastSeen: serverTimestamp() });
-await t('join majlis', assertSucceeds(setDoc(doc(A, 'rooms/majlis/participants/alice'), part('alice'))));
-await t('pending no majlis', assertFails(setDoc(doc(P, 'rooms/majlis/participants/pend'), part('pend'))));
-await t('list participants', assertSucceeds(getDocs(query(collection(B, 'rooms/majlis/participants'), limit(12)))));
-await t('heartbeat', assertSucceeds(updateDoc(doc(A, 'rooms/majlis/participants/alice'), { lastSeen: serverTimestamp() })));
-await t('mute', assertSucceeds(updateDoc(doc(A, 'rooms/majlis/participants/alice'), { muted: true, lastSeen: serverTimestamp() })));
-await t('pair create', assertSucceeds(setDoc(doc(B, 'rooms/majlis/pairs/s_2_alice'), { from: 'bob', to: 'alice', fromSession: 's_2', toSession: 's_1', offer, createdAt: serverTimestamp() })));
-await t('alice lists pairs to her', assertSucceeds(getDocs(query(collection(A, 'rooms/majlis/pairs'), where('to', '==', 'alice'), limit(20)))));
-await t('bob lists pairs from him', assertSucceeds(getDocs(query(collection(B, 'rooms/majlis/pairs'), where('from', '==', 'bob'), limit(20)))));
-await t('alice answers', assertSucceeds(updateDoc(doc(A, 'rooms/majlis/pairs/s_2_alice'), { answer: { type: 'answer', sdp: 'x' } })));
-await t('pair cand', assertSucceeds(addDoc(collection(A, 'rooms/majlis/pairs/s_2_alice/candidates'), { from: 'alice', candidate: { candidate: 'c' } })));
-await t('read pair cands', assertSucceeds(getDocs(collection(B, 'rooms/majlis/pairs/s_2_alice/candidates'))));
-await t('leave', assertSucceeds(deleteDoc(doc(A, 'rooms/majlis/participants/alice'))));
+// Collections that had rules but no tests (14 Dec 2026).
+// chatPins: the admin pins in the group; in a private chat each side pins his own message.
+const pin = (by: string, sender: string) => ({ messageId: 'm1', messageSenderUid: sender, senderName: sender, preview: 'هلا', pinnedByUid: by, pinnedAt: serverTimestamp() });
+await t('pin: admin pins in group', assertSucceeds(setDoc(doc(ADM, 'chatPins/group'), pin('boss', 'alice'))));
+await t('pin: member cannot pin in group', assertFails(setDoc(doc(A, 'chatPins/group'), pin('alice', 'alice'))));
+await t('pin: guest reads group pin', assertSucceeds(getDoc(doc(G, 'chatPins/group'))));
+await t('pin: pending cannot read group pin', assertFails(getDoc(doc(P, 'chatPins/group'))));
+await t('pin: own message in private', assertSucceeds(setDoc(doc(A, 'chatPins/alice_bob'), pin('alice', 'alice'))));
+await t('pin: not his message in private', assertFails(setDoc(doc(B, 'chatPins/alice_bob'), pin('bob', 'alice'))));
+await t('pin: outsider cannot read private pin', assertFails(getDoc(doc(env.authenticatedContext('carl', tok).firestore(), 'chatPins/alice_bob'))));
+await t('pin: forged pinner', assertFails(setDoc(doc(A, 'chatPins/alice_bob'), pin('bob', 'alice'))));
+await t('pin: no listing', assertFails(getDocs(query(collection(A, 'chatPins'), limit(5)))));
+await t('pin: other side unpins', assertSucceeds(deleteDoc(doc(B, 'chatPins/alice_bob'))));
+
+// guestInvites: a member opens one, a guest takes it, only the owner or admin manages it.
+const inv = (id: string, over: Record<string, unknown> = {}) => ({ inviteId: id, createdByUid: 'alice', createdByName: 'alice', guestUid: '', guestName: '', seatNumber: 1, status: 'open', expiresAtMs: Date.now() + 3600000, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), ...over });
+await t('invite: member creates', assertSucceeds(setDoc(doc(A, 'guestInvites/gi1'), inv('gi1'))));
+await t('invite: pending cannot create', assertFails(setDoc(doc(P, 'guestInvites/gi2'), inv('gi2', { createdByUid: 'pend', createdByName: 'pend' }))));
+await t('invite: forged owner', assertFails(setDoc(doc(B, 'guestInvites/gi3'), inv('gi3'))));
+await t('invite: seat out of range', assertFails(setDoc(doc(A, 'guestInvites/gi4'), inv('gi4', { seatNumber: 5 }))));
+await t('invite: newcomer reads it', assertSucceeds(getDoc(doc(NEW, 'guestInvites/gi1'))));
+await t('invite: newcomer takes it', assertSucceeds(updateDoc(doc(NEW, 'guestInvites/gi1'), { guestUid: 'newbie', guestName: 'ضيف', status: 'active', updatedAt: serverTimestamp() })));
+await t('invite: cannot take a used one', assertFails(updateDoc(doc(G, 'guestInvites/gi1'), { guestUid: 'guest', guestName: 'x', status: 'active', updatedAt: serverTimestamp() })));
+await t('invite: other member cannot expire it', assertFails(updateDoc(doc(B, 'guestInvites/gi1'), { status: 'expired', updatedAt: serverTimestamp() })));
+await t('invite: owner expires it', assertSucceeds(updateDoc(doc(A, 'guestInvites/gi1'), { status: 'expired', updatedAt: serverTimestamp() })));
+await t('invite: owner lists his', assertSucceeds(getDocs(query(collection(A, 'guestInvites'), where('createdByUid', '==', 'alice'), limit(10)))));
+await t('invite: member cannot list all', assertFails(getDocs(query(collection(B, 'guestInvites'), limit(10)))));
+await t('invite: other member cannot delete', assertFails(deleteDoc(doc(B, 'guestInvites/gi1'))));
+await t('invite: admin deletes', assertSucceeds(deleteDoc(doc(ADM, 'guestInvites/gi1'))));
+
+// rsvps: each member answers for himself only, on an event that exists.
+const rsvp = (uid: string, response = 'حاضر') => ({ uid, memberName: uid, avatarKey: 'svg:1', response, updatedAt: serverTimestamp() });
+await t('rsvp: member answers', assertSucceeds(setDoc(doc(B, 'events/ev_ok/rsvps/bob'), rsvp('bob'))));
+await t('rsvp: changes his answer', assertSucceeds(updateDoc(doc(B, 'events/ev_ok/rsvps/bob'), { response: 'يمكن', updatedAt: serverTimestamp() })));
+await t('rsvp: not for someone else', assertFails(setDoc(doc(A, 'events/ev_ok/rsvps/bob'), rsvp('bob'))));
+await t('rsvp: bad answer', assertFails(setDoc(doc(A, 'events/ev_ok/rsvps/alice'), rsvp('alice', 'أكيد'))));
+await t('rsvp: no event', assertFails(setDoc(doc(A, 'events/nope/rsvps/alice'), rsvp('alice'))));
+await t('rsvp: pending cannot answer', assertFails(setDoc(doc(P, 'events/ev_ok/rsvps/pend'), rsvp('pend'))));
+await t('rsvp: guest cannot read', assertFails(getDocs(query(collection(G, 'events/ev_ok/rsvps'), limit(50)))));
+await t('rsvp: members list', assertSucceeds(getDocs(query(collection(A, 'events/ev_ok/rsvps'), limit(50)))));
+await t('rsvp: list over 50', assertFails(getDocs(query(collection(A, 'events/ev_ok/rsvps'), limit(51)))));
+await t('rsvp: other cannot delete', assertFails(deleteDoc(doc(A, 'events/ev_ok/rsvps/bob'))));
+await t('rsvp: own delete', assertSucceeds(deleteDoc(doc(B, 'events/ev_ok/rsvps/bob'))));
+
+// userReads: each member sees and writes only his own unread markers.
+await t('reads: own write', assertSucceeds(setDoc(doc(A, 'userReads/alice'), { uid: 'alice', reads: { group: 123 }, updatedAt: serverTimestamp() })));
+await t('reads: own read', assertSucceeds(getDoc(doc(A, 'userReads/alice'))));
+await t('reads: not others read', assertFails(getDoc(doc(B, 'userReads/alice'))));
+await t('reads: not others write', assertFails(setDoc(doc(B, 'userReads/alice'), { uid: 'alice', reads: {}, updatedAt: serverTimestamp() })));
+await t('reads: extra field', assertFails(setDoc(doc(A, 'userReads/alice'), { uid: 'alice', reads: {}, x: 1, updatedAt: serverTimestamp() })));
+await t('reads: forged time', assertFails(setDoc(doc(A, 'userReads/alice'), { uid: 'alice', reads: {}, updatedAt: Timestamp.now() })));
+await t('reads: pending cannot write', assertFails(setDoc(doc(P, 'userReads/pend'), { uid: 'pend', reads: {}, updatedAt: serverTimestamp() })));
+await t('reads: no listing', assertFails(getDocs(query(collection(A, 'userReads'), limit(5)))));
 
 // stories
 const exp = Timestamp.fromMillis(Date.now() + 24 * 3600 * 1000);

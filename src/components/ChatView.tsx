@@ -573,7 +573,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [groupMessages, setGroupMessages] = useState<ChatMessage[]>([]);
   const [privateThreads, setPrivateThreads] = useState<PrivateThread[]>([]);
   const [privateMessages, setPrivateMessages] = useState<ChatMessage[]>([]);
-  const [typingList, setTypingList] = useState<TypingIndicator[]>([]);
   /** «يكتب…» from the live hub (no Firestore writes); kept 8 s after the last signal. */
   const [hubTyping, setHubTyping] = useState<
     Array<{ uid: string; name: string; targetId: string; at: number; act: ActivityKind; pct?: number; thumb?: string }>
@@ -756,27 +755,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     );
     return unsub;
   }, [isGuest, mode, activeThreadId, privateThreads]);
-
-  // Listen to Typing Indicators
-  useEffect(() => {
-    const q = query(collection(db, 'typingIndicators'), limit(20));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const now = Date.now();
-        const active = snap.docs
-          .map((d) => d.data() as TypingIndicator)
-          .filter((t) => {
-            if (!t.isTyping || t.uid === currentUid) return false;
-            const updatedMs = t.updatedAt ? t.updatedAt.toMillis() : now;
-            return now - updatedMs < 8000;
-          });
-        setTypingList(active);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'typingIndicators')
-    );
-    return unsub;
-  }, [currentUid]);
 
   useEffect(
     () =>
@@ -970,15 +948,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // Every write here is read by everyone in the chat: at most one every 4 s.
     if (isTyping && now - lastTypingSentRef.current < 4000) return;
     lastTypingSentRef.current = now;
-    // Over the live hub when it's up (free); Firestore only as a fallback.
-    if (hubSend({ t: 'typing', targetId: activeThreadId, isTyping })) return;
-    setDoc(doc(db, 'typingIndicators', currentUid), {
-      uid: currentUid,
-      name: currentName,
-      targetId: activeThreadId,
-      isTyping,
-      updatedAt: serverTimestamp(),
-    }).catch(() => {});
+    // Over the live hub only (free). If the hub is down, «يكتب…» just doesn't show:
+    // nothing live goes through Firestore (CLAUDE.md, Firebase rule 4).
+    hubSend({ t: 'typing', targetId: activeThreadId, isTyping });
   };
 
   /** Tell the others what I'm doing here now (recording, sending a file…), over the Hub only. */
@@ -1653,7 +1625,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     ...(botTyping
       ? [{ uid: BOT_UID, name: BOT_MEMBER.displayName, targetId: botThreadId, isTyping: true, updatedAt: null } as TypingIndicator]
       : []),
-    ...typingList.filter((t) => t.targetId === activeThreadId && !hubTyping.some((h) => h.uid === t.uid)),
     ...hubTyping
       .filter((t) => t.targetId === activeThreadId)
       .map((t) => ({ uid: t.uid, name: t.name, targetId: t.targetId, isTyping: true, updatedAt: null }) as TypingIndicator),
