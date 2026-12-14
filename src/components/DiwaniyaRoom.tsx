@@ -78,7 +78,8 @@ import { NotificationSettings } from './NotificationSettings';
 import { NameEditSheet, SavedToast } from './NameEditSheet';
 import { useMemberNames } from '../utils/memberNames';
 import { toArabicDigits } from '../utils/memberLocations';
-import { FamilyTreeView } from '../family/FamilyTreeView';
+import { FamilyTreeViewLazy as FamilyTreeView } from '../lazyParts';
+import { ChunkBoundary } from '../utils/lazyChunk';
 import { DiwaniyaCat } from './DiwaniyaCat';
 import { BakhoorSmoke, Mabkhara } from './DiwaniyaBakhoor';
 import { pollEnded } from './Poll';
@@ -1720,6 +1721,8 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
       )}
       {nameToast && <SavedToast text="انحفظ" />}
 
+      <ChunkBoundary compact>
+      <React.Suspense fallback={null}>
       {showFamily && (
         <FamilyTreeView
           currentUid={currentUid}
@@ -1729,6 +1732,8 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
           onStartPrivateChat={onStartPrivateChat}
         />
       )}
+      </React.Suspense>
+      </ChunkBoundary>
 
       {showProfileSheet && (
         <SheetPortal>

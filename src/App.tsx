@@ -44,16 +44,12 @@ import {
 } from './types/diwaniya';
 import { LocationSharingProvider } from './utils/LocationSharing';
 import { unreadLabel, useChatUnread } from './utils/chatUnread';
-import { AdminPanel } from './components/AdminPanel';
 import { AuthGate } from './components/AuthGate';
 import { QuotaClosed, isQuotaError } from './components/QuotaClosed';
 import { OnboardingBanner } from './components/OnboardingBanner';
 import { ChatView } from './components/ChatView';
 import { DiwaniyaRoom } from './components/DiwaniyaRoom';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { EventsView } from './components/EventsView';
-import { GamesView } from './components/GamesView';
-import { JamiaView } from './components/JamiaView';
 import { OfflineIndicator } from './components/PWABanner';
 import { MemberMenuProvider } from './components/MemberActionSheet';
 import { SheetPortal } from './components/SheetPortal';
@@ -80,7 +76,16 @@ import {
 type NavTab = 'room' | 'chat' | 'map' | 'events' | 'jamia' | 'games';
 
 // Leaflet only loads when the map is opened.
-import { MapViewLazy as MapView, RetroLauncherLazy, LocationPickerSheetLazy } from './lazyParts';
+import {
+  MapViewLazy as MapView,
+  RetroLauncherLazy,
+  LocationPickerSheetLazy,
+  GamesViewLazy as GamesView,
+  EventsViewLazy as EventsView,
+  JamiaViewLazy as JamiaView,
+  AdminPanelLazy as AdminPanel,
+  FamilyTreeViewLazy,
+} from './lazyParts';
 import { ChunkBoundary, preloadSoon } from './utils/lazyChunk';
 import type { MapPinRequest } from './components/MapView';
 
@@ -364,7 +369,7 @@ function DiwaniyaAppShell() {
   // so an update that lands meanwhile can't leave this app without them (utils/lazyChunk.tsx).
   useEffect(() => {
     if (!isApproved) return;
-    preloadSoon([MapView, LocationPickerSheetLazy, RetroLauncherLazy]);
+    preloadSoon([GamesView, EventsView, JamiaView, FamilyTreeViewLazy, MapView, LocationPickerSheetLazy, RetroLauncherLazy, AdminPanel]);
   }, [isApproved]);
 
   // 3. Real-time Presence & Privacy-Safe Approximate Location on Open
@@ -882,6 +887,8 @@ function DiwaniyaAppShell() {
             />
           )}
 
+          <ChunkBoundary>
+          <React.Suspense fallback={<div className="py-16 flex justify-center"><span className="h-8 w-8 animate-spin rounded-full border-2 border-[#D4AF37] border-t-transparent" /></div>}>
           {activeTab === 'events' && currentMember && (
             <EventsView
               currentUid={user.uid}
@@ -905,6 +912,8 @@ function DiwaniyaAppShell() {
           {activeTab === 'games' && (
             <GamesView currentUid={user.uid} isAdmin={isAdmin} canPlay={isApproved} members={members} openGame={gameLink} />
           )}
+          </React.Suspense>
+          </ChunkBoundary>
         </main>
       )}
 
@@ -962,6 +971,8 @@ function DiwaniyaAppShell() {
       </nav>
 
       {/* Admin Panel Modal (triggered from حسابي for Admin only) */}
+      <ChunkBoundary compact>
+      <React.Suspense fallback={null}>
       {showAdminPanel && isAdmin && (
         <AdminPanel
           currentUid={user.uid}
@@ -970,6 +981,8 @@ function DiwaniyaAppShell() {
           onClose={() => setShowAdminPanel(false)}
         />
       )}
+      </React.Suspense>
+      </ChunkBoundary>
 
       {/* Preload Splash Overlay until background and all 9 WebP characters finish decoding */}
       {!splashUnmounted && activeTab === 'room' && (

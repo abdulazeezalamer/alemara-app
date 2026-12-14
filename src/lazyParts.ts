@@ -4,3 +4,10 @@ import { lazyWithPreload } from './utils/lazyChunk';
 export const MapViewLazy = lazyWithPreload(() => import('./components/MapView'));
 export const RetroLauncherLazy = lazyWithPreload(() => import('./retro/RetroLauncher'));
 export const LocationPickerSheetLazy = lazyWithPreload(() => import('./components/LocationPickerSheet'));
+
+// 14 Dec 2026: tabs and sheets that aren't needed when the app opens (smaller first load).
+export const GamesViewLazy = lazyWithPreload(() => import('./components/GamesView').then((m) => ({ default: m.GamesView })));
+export const EventsViewLazy = lazyWithPreload(() => import('./components/EventsView').then((m) => ({ default: m.EventsView })));
+export const JamiaViewLazy = lazyWithPreload(() => import('./components/JamiaView').then((m) => ({ default: m.JamiaView })));
+export const AdminPanelLazy = lazyWithPreload(() => import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })));
+export const FamilyTreeViewLazy = lazyWithPreload(() => import('./family/FamilyTreeView').then((m) => ({ default: m.FamilyTreeView })));
