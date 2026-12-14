@@ -137,7 +137,7 @@ export function formatCallDuration(sec: number): string {
   return `${toArabicDigits(m)}:${toArabicDigits(r.toString().padStart(2, '0'))}`;
 }
 
-interface CallContextValue {
+export interface CallContextValue {
   enabled: boolean;
   call: ActiveCall | null;
   startCall: (peer: Member, type: CallType) => void;
