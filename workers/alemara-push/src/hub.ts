@@ -811,7 +811,7 @@ export class Hub extends DurableObject {
       const players = m.players === 4 ? 4 : m.players === 2 ? 2 : 0;
       if (!players || !Array.isArray(m.others) || JSON.stringify(m.others).length > 2000) return err('طلب غلط');
       if (t && hand.isLive(t, now) && !(t.host === me.uid && t.phase === 'lobby')) {
-        return err(t.host === me.uid ? 'عندك طاولة شغالة' : 'فيه طاولة هاند شغالة الحين، انتظرها تخلص');
+        return err(t.host === me.uid ? 'عندك طاولة شغالة، أنهها أول' : 'فيه طاولة هاند شغالة الحين، انتظرها تخلص');
       }
       const others = (m.others as unknown[]).slice(0, players - 1).map((o) => {
         const x = o as Record<string, unknown> | null;
@@ -864,6 +864,15 @@ export class Hub extends DurableObject {
         return;
       }
       await this.handSave(r, now);
+      return;
+    }
+    if (m.t === 'hd:end') {
+      // صاحب الطاولة (أو المشرف) ينهيها عند الكل، بدون نقاط
+      if (me.uid !== t.host && !me.admin) return err('صاحب الطاولة بس ينهيها');
+      this.toUids(hand.audience(t), { t: 'hd:closed', id: t.id, ended: true });
+      this.reply(ws, { t: 'hd:closed', id: t.id, ended: true });
+      await this.ctx.storage.delete('hd:table');
+      await this.ctx.storage.deleteAlarm();
       return;
     }
     if (m.t === 'hd:say') {
