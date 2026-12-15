@@ -39,6 +39,8 @@ interface Att {
   mj?: Majlis;
   /** The chat this member has on screen (the same url a chat push carries), or none. */
   view?: string;
+  /** صوت طاولة الهاند: الطاولة، والجلسة، والمايك مسكّر */
+  hv?: { id: string; session: string; muted: boolean; joinedAt: number };
 }
 
 interface Ring {
@@ -323,6 +325,11 @@ export class Hub extends DurableObject {
       await this.handMsg(ws, me, m);
       return;
     }
+    /* ---- صوت طاولة الهاند: مين داخل، والمايك (التوصيل نفسه hv:offer/answer/cand تحت) ---- */
+    if (t === 'hv:join' || t === 'hv:leave' || t === 'hv:mute') {
+      await this.voiceMsg(ws, me, m);
+      return;
+    }
 
     /* ---- one-vs-one games: the match's shots ---- */
     if (t === 'g:shot' || t === 'g:sync') {
@@ -345,7 +352,7 @@ export class Hub extends DurableObject {
     }
 
     /* ---- relayed to one member: calls and majlis pairs ---- */
-    if (!(t.startsWith('call:') || t.startsWith('mj:')) || !isUid(m.to)) return;
+    if (!(t.startsWith('call:') || t.startsWith('mj:') || (t.startsWith('hv:') && me.hv)) || !isUid(m.to)) return;
     const to = m.to;
     const out = { ...m, from: me.uid, fromName: me.name };
     delete (out as Msg).to;
@@ -581,6 +588,7 @@ export class Hub extends DurableObject {
     const a = ws.deserializeAttachment() as Att | null;
     this.broadcast({ t: 'online', uids: this.online(ws) }, ws);
     if (a?.mj) this.broadcastMajlis(ws);
+    if (a?.hv) void this.voiceState(a.hv.id, ws);
   }
 
   private sockets(except?: WebSocket) {
@@ -864,6 +872,60 @@ export class Hub extends DurableObject {
       if (k < 0 || !mine) return;
       this.toUids(hand.audience(t), { t: 'hd:say', id: t.id, from: me.uid, k, at: now });
     }
+  }
+
+  /* ---------------- صوت طاولة الهاند ---------------- */
+
+  private voiceList(id: string, except?: WebSocket) {
+    const byUid = new Map<string, { uid: string; session: string; muted: boolean; joinedAt: number }>();
+    for (const s of this.sockets(except)) {
+      const a = s.deserializeAttachment() as Att | null;
+      if (!a?.hv || a.hv.id !== id) continue;
+      const prev = byUid.get(a.uid);
+      if (!prev || prev.joinedAt < a.hv.joinedAt) byUid.set(a.uid, { uid: a.uid, session: a.hv.session, muted: a.hv.muted, joinedAt: a.hv.joinedAt });
+    }
+    return [...byUid.values()];
+  }
+
+  private async voiceState(id: string, except?: WebSocket) {
+    const t = await this.handLoad();
+    if (!t || t.id !== id) return;
+    this.toUids(hand.audience(t), { t: 'hv:state', id, list: this.voiceList(id, except) });
+  }
+
+  private async voiceMsg(ws: WebSocket, me: Att, m: Msg) {
+    if (m.t === 'hv:leave') {
+      const id = me.hv?.id;
+      delete me.hv;
+      ws.serializeAttachment(me);
+      if (id) await this.voiceState(id);
+      return;
+    }
+    if (m.t === 'hv:mute') {
+      if (!me.hv) return;
+      me.hv.muted = m.muted === true;
+      ws.serializeAttachment(me);
+      await this.voiceState(me.hv.id);
+      return;
+    }
+    // hv:join: لازم يكون جالس على الطاولة الشغالة
+    const t = await this.handLoad();
+    const session = typeof m.session === 'string' ? m.session.slice(0, 80) : '';
+    if (!t || t.id !== m.id || !session || t.phase === 'done' || hand.seatOf(t, me.uid) < 0) {
+      this.reply(ws, { t: 'hv:no', id: m.id });
+      return;
+    }
+    // جلسة وحدة لكل عضو: جواله القديم يطلع
+    for (const s of this.ctx.getWebSockets(me.uid)) {
+      const a = s.deserializeAttachment() as Att | null;
+      if (s !== ws && a?.hv) {
+        delete a.hv;
+        s.serializeAttachment(a);
+      }
+    }
+    me.hv = { id: t.id, session, muted: m.muted === true, joinedAt: Date.now() };
+    ws.serializeAttachment(me);
+    await this.voiceState(t.id);
   }
 
 }
