@@ -13,12 +13,15 @@
  *   - the diwaniya's lights, switched off by the bot («طفّ النور») for 30 minutes at most (lights)
  *   - «عدّاد Firebase»: each phone's own Firestore reads/writes by hour and section (use), the admin's charts (use:get)
  *   - «مراقبة الأخطاء»: errors from the phones (err), the admin's list (err:get), the bot's alerts (/err/tick)
+ *   - طاولة الهاند: الـ Hub يوزّع ويحكّم ويلعب عن الكمبيوتر (hd:*، والمنبّه alarm())
  *
  * Free-plan friendly: SQLite-backed class, the WebSocket Hibernation API (an idle hub isn't billed),
  * and "ping"→"pong" answered by Cloudflare itself without waking the hub.
  * Who is who comes from the Worker, which checked the Firebase ID token before handing the socket over.
  */
 import { DurableObject } from 'cloudflare:workers';
+import * as hand from './hand/table';
+import type { Action as HandAction } from './hand/engine';
 
 interface Majlis {
   session: string;
@@ -312,6 +315,12 @@ export class Hub extends DurableObject {
       if (typeof m.pct === 'number' && Number.isFinite(m.pct)) out.pct = Math.max(0, Math.min(100, Math.round(m.pct)));
       if (targetId === 'group' && typeof m.thumb === 'string' && m.thumb.startsWith('data:image/') && m.thumb.length <= 4000) out.thumb = m.thumb;
       this.broadcast(out, ws);
+      return;
+    }
+
+    /* ---- طاولة الهاند ---- */
+    if (t.startsWith('hd:')) {
+      await this.handMsg(ws, me, m);
       return;
     }
 
@@ -717,4 +726,144 @@ export class Hub extends DurableObject {
     if (left.length) await this.ctx.storage.put(`ring:${uid}`, left);
     else await this.ctx.storage.delete(`ring:${uid}`);
   }
+  /* ---------------- طاولة الهاند ---------------- */
+
+  private connected(uid: string) {
+    return this.ctx.getWebSockets(uid).some((s) => s.readyState === WebSocket.OPEN);
+  }
+
+  private async handLoad(): Promise<hand.HandTable | null> {
+    return (await this.ctx.storage.get<hand.HandTable>('hd:table')) || null;
+  }
+
+  /** يحفظ، ويضبط المنبّه، ويرسل لكل واحد نسخته */
+  private async handSave(tb: hand.HandTable, now = Date.now()) {
+    const t = hand.schedule(tb, now, (u) => this.connected(u));
+    await this.ctx.storage.put('hd:table', t);
+    if (t.nextAt) await this.ctx.storage.setAlarm(Math.max(now + 50, t.nextAt));
+    else await this.ctx.storage.deleteAlarm();
+    this.handPush(t, now);
+    return t;
+  }
+
+  private handPush(t: hand.HandTable, now = Date.now()) {
+    for (const uid of hand.audience(t)) {
+      const text = JSON.stringify({ t: 'hd:state', v: hand.viewOf(t, uid, now) });
+      for (const s of this.ctx.getWebSockets(uid)) {
+        try {
+          s.send(text);
+        } catch {
+          // closed under us
+        }
+      }
+    }
+  }
+
+  private toUids(uids: string[], m: unknown) {
+    const text = JSON.stringify(m);
+    for (const uid of uids)
+      for (const s of this.ctx.getWebSockets(uid)) {
+        try {
+          s.send(text);
+        } catch {
+          // closed under us
+        }
+      }
+  }
+
+  async alarm() {
+    const t = await this.handLoad();
+    if (!t || t.phase !== 'play') return;
+    const now = Date.now();
+    if (t.nextAt && now + 30 < t.nextAt) {
+      await this.ctx.storage.setAlarm(t.nextAt);
+      return;
+    }
+    await this.handSave(hand.tick(t, now), now);
+  }
+
+  private async handMsg(ws: WebSocket, me: Att, m: Msg) {
+    const now = Date.now();
+    const err = (msg: string) => this.reply(ws, { t: 'hd:err', msg });
+    let t = await this.handLoad();
+    if (t && !hand.isLive(t, now) && t.phase !== 'done') t = null;
+    const mine = t && t.seats.some((s) => s.uid === me.uid && s.status !== 'declined');
+    const sameId = (v: unknown) => !!t && typeof v === 'string' && v === t.id;
+
+    if (m.t === 'hd:get') {
+      if (t && mine && (hand.isLive(t, now) || now - t.at < 30 * 60_000)) {
+        // رجع وهو بدوره: نعطيه وقته كامل بدل «مو موجود»
+        if (t.phase === 'play') t = await this.handSave(t, now);
+        else this.reply(ws, { t: 'hd:state', v: hand.viewOf(t, me.uid, now) });
+      } else this.reply(ws, { t: 'hd:none', busy: !!t && hand.isLive(t, now) ? { host: t.host, phase: t.phase } : null });
+      return;
+    }
+
+    if (m.t === 'hd:open') {
+      const players = m.players === 4 ? 4 : m.players === 2 ? 2 : 0;
+      if (!players || !Array.isArray(m.others) || JSON.stringify(m.others).length > 2000) return err('طلب غلط');
+      if (t && hand.isLive(t, now) && !(t.host === me.uid && t.phase === 'lobby')) {
+        return err(t.host === me.uid ? 'عندك طاولة شغالة' : 'فيه طاولة هاند شغالة الحين، انتظرها تخلص');
+      }
+      const others = (m.others as unknown[]).slice(0, players - 1).map((o) => {
+        const x = o as Record<string, unknown> | null;
+        if (!x || !isUid(x.uid)) return null;
+        return { uid: x.uid, name: clipS(x.name, 40) || 'واحد من الربع', avatarKey: clipS(x.avatarKey, 200) };
+      });
+      const id = `h${now.toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+      const avatarKey = clipS(m.avatarKey, 200);
+      const tb = hand.openTable({ id, host: { uid: me.uid, name: clipS(m.name, 40) || me.name || 'المضيف', avatarKey }, players, others, now });
+      if (t && t.id !== id) this.toUids(hand.audience(t).filter((u) => !hand.audience(tb).includes(u)), { t: 'hd:closed', id: t.id });
+      const saved = await this.handSave(tb, now);
+      this.toUids(
+        saved.seats.filter((s) => s.status === 'invited').map((s) => s.uid as string),
+        { t: 'hd:invite', id, from: me.uid, fromName: saved.seats[0].name, players, at: now }
+      );
+      return;
+    }
+
+    if (!t || !sameId(m.id)) return this.reply(ws, { t: 'hd:closed', id: typeof m.id === 'string' ? m.id : '' });
+
+    if (m.t === 'hd:answer') {
+      if (t.phase === 'lobby' && now - t.createdAt > hand.INVITE_MS + 15_000 && m.yes === true) return err('الدعوة انتهت');
+      const r = hand.answer(t, me.uid, m.yes === true, now);
+      if (typeof r === 'string') return err(r);
+      await this.handSave(r, now);
+      if (m.yes !== true) this.reply(ws, { t: 'hd:closed', id: t.id });
+      return;
+    }
+    if (m.t === 'hd:start') {
+      const r = hand.start(t, me.uid, now, (Math.random() * 2 ** 32) >>> 0);
+      if (typeof r === 'string') return err(r);
+      await this.handSave(r, now);
+      return;
+    }
+    if (m.t === 'hd:act') {
+      const a = m.a as HandAction | null;
+      if (!a || typeof a !== 'object' || typeof (a as { t?: unknown }).t !== 'string' || JSON.stringify(a).length > 1500) return;
+      const r = hand.act(t, me.uid, a, now);
+      if (typeof r === 'string') return err(r);
+      await this.handSave(r, now);
+      return;
+    }
+    if (m.t === 'hd:leave') {
+      const r = hand.leave(t, me.uid, now);
+      this.reply(ws, { t: 'hd:closed', id: t.id });
+      if (!r) {
+        this.toUids(hand.audience(t), { t: 'hd:closed', id: t.id });
+        await this.ctx.storage.delete('hd:table');
+        await this.ctx.storage.deleteAlarm();
+        return;
+      }
+      await this.handSave(r, now);
+      return;
+    }
+    if (m.t === 'hd:say') {
+      // عبارة سريعة: رقمها من القائمة (ما ينحفظ شي)
+      const k = typeof m.k === 'number' && Number.isInteger(m.k) && m.k >= 0 && m.k < 40 ? m.k : -1;
+      if (k < 0 || !mine) return;
+      this.toUids(hand.audience(t), { t: 'hd:say', id: t.id, from: me.uid, k, at: now });
+    }
+  }
+
 }
