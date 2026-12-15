@@ -52,7 +52,7 @@ export function handOnlineStart() {
   onHub('hd:state', (m) => set({ view: m.v as TableView, at: Date.now(), busy: null, loaded: true }));
   onHub('hd:none', (m) => set({ view: null, busy: (m.busy as Snap['busy']) || null, loaded: true }));
   onHub('hd:closed', (m) => {
-    if (m.ended && snap.view && snap.view.id === m.id && snap.view.phase === 'play') set({ err: { msg: 'صاحب الطاولة أنهاها', at: Date.now() } });
+    if (m.ended && snap.view && snap.view.id === m.id && snap.view.phase === 'play') set({ err: { msg: 'الطاولة انتهت', at: Date.now() } });
     if (!snap.view || snap.view.id === m.id) set({ view: null });
     refresh();
   });

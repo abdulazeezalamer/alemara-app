@@ -1772,6 +1772,8 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
   const v = snap.view;
   const pushed = useRef<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  /** «إنهاء الطاولة»: الضغطة الأولى تسأل (لازم يكون هنا فوق، قبل أي return) */
+  const [confirmEnd, setConfirmEnd] = useState(false);
 
   useEffect(() => {
     handOnlineStart();
@@ -1860,7 +1862,6 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
   const liveMine = v && v.phase !== 'done' && v.me >= 0 && v.seats[v.me].status !== 'declined' && v.seats[v.me].status !== 'left';
   /** طاولتي (أنا صاحبها) شغالة، حتى لو انسحبت منها */
   const myOwn = !!v && v.phase === 'play' && v.host === uid;
-  const [confirmEnd, setConfirmEnd] = useState(false);
 
   return (
     <div className="space-y-3" dir="rtl">
