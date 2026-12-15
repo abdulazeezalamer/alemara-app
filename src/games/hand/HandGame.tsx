@@ -287,7 +287,7 @@ const MyHand: React.FC<{
 /* الطاولة                                                              */
 /* ------------------------------------------------------------------ */
 
-type Sheet = null | 'scores' | 'leave';
+type Sheet = null | 'scores' | 'leave' | 'take' | 'lay';
 
 const HandTable: React.FC<{
   initial: GameState;
@@ -375,6 +375,7 @@ const HandTable: React.FC<{
     }
     if (left <= 0) {
       setAutoMe(true);
+      setSheet((x) => (x === 'take' || x === 'lay' ? null : x));
       setStaged([]);
       setSelected(new Set());
       say('خلص وقتك، الكمبيوتر لعب عنك');
@@ -519,9 +520,16 @@ const HandTable: React.FC<{
     handSfx.add();
   };
   const unstage = (i: number) => setStaged((p) => p.filter((_, k) => k !== i));
+  /** «نزّل»: نتأكد إنه يصير، وبعدها نسأله «موافق؟» */
   const layAll = () => {
     if (!staged.length) return;
     if (!opened && stagedPts < OPEN_MIN) return say(`النزول الأول ${ar(OPEN_MIN)}، معك ${ar(stagedPts)}`, true);
+    const r = apply(stRef.current, me, { t: 'lay', melds: staged });
+    if (typeof r === 'string') return say(r, true);
+    setSheet('lay');
+  };
+  const confirmLay = () => {
+    setSheet(null);
     if (act(me, { t: 'lay', melds: staged })) {
       setStaged([]);
       setSelected(new Set());
@@ -547,7 +555,8 @@ const HandTable: React.FC<{
     unlockAudio();
     if (!myTurn) return say('مو دورك');
     if (!drew) {
-      act(me, { t: 'take' });
+      if (!stRef.current.fire.length) return say('النار فاضية');
+      setSheet('take');
       return;
     }
     if (sel.length === 1) discard(sel[0]);
@@ -834,6 +843,65 @@ const HandTable: React.FC<{
       )}
 
       {sheet === 'scores' && <ScoresSheet st={st} me={me} onClose={() => setSheet(null)} />}
+      {sheet === 'take' && fireTop !== undefined && (
+        <Modal onClose={() => setSheet(null)}>
+          <div className="flex items-center gap-3">
+            <HandCard card={fireTop} w={64} />
+            <div className="min-w-0 flex-1">
+              <div className="text-base font-extrabold">تسحب {cardLabel(fireTop)} من النار؟</div>
+              <p className="mt-1 text-xs leading-relaxed text-[#E8DAC6]">
+                {opened
+                  ? 'لازم تنزّل أو تحشّي فيها هالدور، ولا ترجّعها وتسحب من الكومة.'
+                  : `لازم تنزل فيها هالدور (${ar(OPEN_MIN)} وأكثر، والورقة تنحسب معك)، ولا ترجّعها وتسحب من الكومة.`}
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSheet(null);
+                act(me, { t: 'take' });
+              }}
+              className="flex-1 rounded-full bg-[#D4AF37] py-2 font-black text-[#1A1206]"
+            >
+              اسحبها
+            </button>
+            <button type="button" onClick={() => setSheet(null)} className="flex-1 rounded-full bg-white/10 py-2 font-bold">
+              لا
+            </button>
+          </div>
+        </Modal>
+      )}
+      {sheet === 'lay' && staged.length > 0 && (
+        <Modal onClose={() => setSheet(null)}>
+          <div className="text-center text-base font-extrabold">
+            {opened ? `تنزّل هالورق بـ${ar(stagedPts)}؟` : `تنزل بـ${ar(stagedPts)}؟`}
+          </div>
+          {!opened && (
+            <p className="mt-1 text-center text-xs text-[#E8DAC6]">
+              {handRow.length === 1 ? 'وبعدها ترمي آخر ورقة: هند!' : 'هذا نزولك الأول، وبعده تقدر تحشّي على الطاولة.'}
+            </p>
+          )}
+          <div className="mt-3 flex flex-wrap justify-center gap-2" dir="ltr">
+            {staged.map((g, i) => (
+              <div key={i} className="relative" style={{ width: 36 + (g.length - 1) * 16, height: 54 }}>
+                {g.map((c, k) => (
+                  <HandCard key={c} card={c} w={36} className="absolute top-0" style={{ left: k * 16 }} />
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="mt-4 flex gap-2">
+            <button type="button" onClick={confirmLay} className="flex-1 rounded-full bg-[#D4AF37] py-2 font-black text-[#1A1206]">
+              موافق، نزّل
+            </button>
+            <button type="button" onClick={() => setSheet(null)} className="flex-1 rounded-full bg-white/10 py-2 font-bold">
+              رجوع
+            </button>
+          </div>
+        </Modal>
+      )}
       {sheet === 'leave' && (
         <Modal onClose={() => setSheet(null)}>
           <div className="text-center text-base font-extrabold">تطلع من الطاولة؟</div>
