@@ -4,6 +4,7 @@ import { Plot4 } from '../games/plot4/Plot4Game';
 import { Colorize } from '../games/colorize/ColorizeGame';
 import { ArcaneDecks } from '../games/arcane/ArcaneGame';
 import { Se2d } from '../games/se2d/Se2dGame';
+import { HandGame } from '../games/hand/HandGame';
 import type { Member } from '../types/diwaniya';
 
 import { RetroLauncherLazy as RetroLauncher } from '../lazyParts';
@@ -11,7 +12,7 @@ import { UpdateBar } from './UpdateBar';
 import { ChunkBoundary } from '../utils/lazyChunk';
 import { GameController } from '@phosphor-icons/react';
 
-type ActiveGame = 'hub' | 'retro' | 'plot4' | 'colorize' | 'arcane' | 'se2d';
+type ActiveGame = 'hub' | 'retro' | 'plot4' | 'colorize' | 'arcane' | 'se2d' | 'hand';
 
 /** One group on the games tab (الورق / التحديات / الألعاب الفردية). */
 const GamesSection: React.FC<{ emoji: string; title: string; hint?: string; children?: React.ReactNode }> = ({
@@ -109,6 +110,14 @@ export const GamesView: React.FC<{
     );
   }
 
+  if (activeGame === 'hand' && currentUid && isAdmin) {
+    return (
+      <div className="pb-6 max-w-2xl mx-auto">
+        <HandGame uid={currentUid} members={members} onBack={() => setActiveGame('hub')} />
+      </div>
+    );
+  }
+
   if (activeGame === 'retro') {
     return (
       <>
@@ -150,15 +159,30 @@ export const GamesView: React.FC<{
       <ChampionsBoard enabled={canPlay} />
 
       <GamesSection emoji="🃏" title="الورق">
-        {/* Not playable yet: the cover with «قريباً… جار العمل». */}
-        <div className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg" aria-label="هاند ٧٥، قريباً">
-          <img src="/hand/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
-          <div className="flex items-center justify-between gap-2 p-4">
-            <h2 className="sr-only">هاند 75</h2>
-            <p className="text-xs leading-relaxed text-[#E8DAC6]">الهاند على قوانينا: النزول بـ٧٥، اثنين أو أربعة، ضد الربع أو الكمبيوتر.</p>
-            <span className="shrink-0 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1 text-xs font-extrabold text-[#D4AF37]">قريباً… جار العمل</span>
+        {/* الهاند: للمشرف بس لين تكتمل، والباقين يشوفون «قريباً». */}
+        {isAdmin && currentUid ? (
+          <button
+            type="button"
+            onClick={() => setActiveGame('hand')}
+            className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg hover:border-[#D4AF37] transition-colors"
+          >
+            <img src="/hand/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
+            <div className="flex items-center justify-between gap-2 p-4">
+              <h2 className="sr-only">هاند 75</h2>
+              <p className="text-xs leading-relaxed text-[#E8DAC6]">الهاند على قوانينا: النزول بـ٧٥، اثنين أو أربعة، ضد الربع أو الكمبيوتر.</p>
+              <span className="shrink-0 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1 text-xs font-extrabold text-[#D4AF37]">تجربة المشرف</span>
+            </div>
+          </button>
+        ) : (
+          <div className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg" aria-label="هاند ٧٥، قريباً">
+            <img src="/hand/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
+            <div className="flex items-center justify-between gap-2 p-4">
+              <h2 className="sr-only">هاند 75</h2>
+              <p className="text-xs leading-relaxed text-[#E8DAC6]">الهاند على قوانينا: النزول بـ٧٥، اثنين أو أربعة، ضد الربع أو الكمبيوتر.</p>
+              <span className="shrink-0 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1 text-xs font-extrabold text-[#D4AF37]">قريباً… جار العمل</span>
+            </div>
           </div>
-        </div>
+        )}
       </GamesSection>
 
       <GamesSection emoji="⚔️" title="التحديات">
