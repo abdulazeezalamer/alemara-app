@@ -306,6 +306,8 @@ export type Action =
   | { t: 'swap'; meld: number; cards: Card[] }
   | { t: 'discard'; card: Card }
   | { t: 'discard2'; cards: [Card, Card] }
+  /** يخلّص بضغطة: ينزّل بيراته ويرمي الباقي (ورقة، أو الجوكرين). ما نزل قبل = هند/أجكري/أمكري بدون رقم. نازل = خالصة. */
+  | { t: 'out'; melds: Card[][]; discard: Card[] }
   | { t: 'next' };
 
 export const teamOf = (state: Pick<GameState, 'players'>, seat: number) => (state.players === 4 ? seat % 2 : seat);
@@ -497,6 +499,41 @@ export function apply(prev: GameState, seat: number, a: Action): GameState | str
       st.last = { t: 'discard', seat, cards: [a.card] };
       if (!h.length) return finishRound(st, seat, isJoker(a.card) ? 'joker' : 'card');
       return endTurn(st);
+    }
+    case 'out': {
+      if (!ts.drew) return 'اسحب أول';
+      if (!Array.isArray(a.melds) || !a.melds.length || !Array.isArray(a.discard)) return 'رتّب بيراتك أول';
+      const all = [...a.melds.flat(), ...a.discard];
+      if (new Set(all).size !== all.length) return 'ورقة مكررة';
+      const h = removeCards(me.hand, all);
+      if (!h) return 'الورق مو عندك';
+      if (h.length) return 'باقي ورق برّه البيرات';
+      const two = a.discard.length === 2;
+      if (a.discard.length !== 1 && !two) return 'ترمي ورقة وحدة (أو الجوكرين بالأمكري)';
+      if (two && (!isJoker(a.discard[0]) || !isJoker(a.discard[1]))) return 'الأمكري جوكرين للنار';
+      // الهند (والأجكري والأمكري) بدون رقم: ما نزل قبل ولا بهالدور
+      const hand = !ts.openedAtStart && !ts.laid && !ts.added && !me.opened;
+      if (two && !hand) return 'الأمكري هند بس';
+      const built: Omit<Meld, 'id' | 'owner'>[] = [];
+      for (const cards of a.melds) {
+        const m = asMeld(cards);
+        if (!m) return 'فيه بير مو صحيح';
+        built.push(m);
+      }
+      const points = built.reduce((x, m) => x + meldPoints(m), 0);
+      const ids: number[] = [];
+      for (const m of built) {
+        const id = st.nextMeldId++;
+        st.melds.push({ ...m, id, owner: seat });
+        ids.push(id);
+      }
+      const opening = !me.opened;
+      me.hand = [];
+      me.opened = true;
+      ts.laid = true;
+      st.fire.push(...a.discard);
+      st.last = { t: 'lay', seat, melds: ids, opened: opening, points };
+      return finishRound(st, seat, two ? 'two-jokers' : isJoker(a.discard[0]) ? 'joker' : 'card');
     }
     case 'discard2': {
       if (!ts.drew) return 'اسحب أول';

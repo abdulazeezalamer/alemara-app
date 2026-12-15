@@ -169,7 +169,8 @@ export function botTurn(state: GameState, seat: number): Action[] {
       const withTop = [...me().hand, top];
       if (!me().opened) {
         const p = bestPartition(withTop);
-        take = p.points >= OPEN_MIN;
+        // تفتح لي نزول ٧٥، أو تكمّل لي هند (بدون رقم)
+        take = p.points >= OPEN_MIN || (p.covered === withTop.length - 1 && p.melds.flat().includes(top));
       } else {
         const p0 = bestPartition(me().hand);
         const p1 = bestPartition(withTop);
@@ -179,19 +180,24 @@ export function botTurn(state: GameState, seat: number): Action[] {
     if (!(take && step({ t: 'take' }))) step({ t: 'draw' });
   }
 
-  // ٢) الأمكري / الهند: ما نزّل وكل ورقه يدخل.
-  if (!me().opened) {
+  // ٢) الأمكري / الهند / الأجكري (بدون رقم)، والخالصة للنازل: لو كل الورق يدخل بيرات يخلّص بضغطة
+  {
     const hand = me().hand;
     const jokers = hand.filter(isJoker);
-    if (jokers.length === 2 && hand.length === 15) {
+    if (!me().opened && !st.ts.laid && jokers.length === 2) {
       const nat = hand.filter((c) => !isJoker(c));
       const p = bestPartition(nat, { keep: 0 });
-      if (p.covered === 13 && p.points >= OPEN_MIN && step({ t: 'lay', melds: p.melds })) {
-        step({ t: 'discard2', cards: [jokers[0], jokers[1]] });
-        return actions;
-      }
+      if (p.covered === nat.length && step({ t: 'out', melds: p.melds, discard: [jokers[0], jokers[1]] })) return actions;
     }
-    const p = bestPartition(hand);
+    const p = bestPartition(hand, { keep: 1 });
+    if (p.melds.length && p.covered === hand.length - 1) {
+      const used = new Set(p.melds.flat());
+      const rest = hand.filter((c) => !used.has(c));
+      if (step({ t: 'out', melds: p.melds, discard: rest })) return actions;
+    }
+  }
+  if (!me().opened) {
+    const p = bestPartition(me().hand);
     if (p.points >= OPEN_MIN) step({ t: 'lay', melds: p.melds });
   } else {
     const p = bestPartition(me().hand);

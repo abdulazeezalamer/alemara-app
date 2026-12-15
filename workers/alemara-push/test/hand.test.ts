@@ -278,4 +278,49 @@ t('خلص المخزون: تنخلط النار ونكمل', () => {
   assert.equal(st.stock.length, 1);
 });
 
+/** هند تحت ٧٥ (مثل ورق مهند ١٦ ديسمبر بس أرخص): ١٤ ورقة ببيرات مجموعها ٦٨ */
+const MOHANNAD = [
+  [c(3, 0), c(4, 0), c(5, 0)],
+  [c(1, 1), c(2, 1), c(3, 1), c(4, 1)],
+  [c(6, 3), c(7, 3), c(8, 3), c(9, 3)],
+  [c(2, 3), c(2, 2), c(2, 0)],
+];
+
+t('الهند بدون رقم: ورق مهند (تحت ٧٥) يهنّد بضغطة', () => {
+  let st = setup([[...MOHANNAD.flat(), c(9, 2)], [c(3, 3), c(8, 2)]]);
+  st.ts.drew = true;
+  const pts = MOHANNAD.reduce((x, m) => x + meldPoints(asMeld(m)! as Meld), 0);
+  assert.ok(pts < 75, `المجموع ${pts}`);
+  // النزول العادي بنفس البيرات (بدون آخر بير) ينرفض لأنه تحت ٧٥
+  assert.match(String(apply(st, 0, { t: 'lay', melds: MOHANNAD.slice(0, 3) })), /٧٥|75/);
+  st = must(apply(st, 0, { t: 'out', melds: MOHANNAD, discard: [c(9, 2)] }));
+  const r = st.history[st.history.length - 1];
+  assert.equal(r.kind, 'hand');
+  assert.deepEqual(r.delta, [-60, 200]);
+});
+
+t('الأجكري والأمكري بضغطة، والنازل يخلّص خالصة', () => {
+  let st = setup([[...MOHANNAD.flat(), J1], [c(3, 3)]]);
+  st.ts.drew = true;
+  st = must(apply(st, 0, { t: 'out', melds: MOHANNAD, discard: [J1] }));
+  assert.equal(st.history[st.history.length - 1].kind, 'ajkari');
+
+  const m13 = [MOHANNAD[0], MOHANNAD[1], MOHANNAD[2], [c(2, 3), c(2, 2)]];
+  let s2 = setup([[...m13.slice(0, 3).flat(), c(7, 0), c(7, 1), c(7, 2), J1, J2], [c(3, 3)]]);
+  s2.ts.drew = true;
+  s2 = must(apply(s2, 0, { t: 'out', melds: [...m13.slice(0, 3), [c(7, 0), c(7, 1), c(7, 2)]], discard: [J1, J2] }));
+  assert.equal(s2.history[s2.history.length - 1].kind, 'amkari');
+
+  // ورقة برّه البيرات = مرفوض
+  let s3 = setup([[...MOHANNAD.flat(), c(9, 2), c(9, 3)], [c(3, 3)]]);
+  s3.ts.drew = true;
+  assert.equal(apply(s3, 0, { t: 'out', melds: MOHANNAD, discard: [c(9, 2)] }), 'باقي ورق برّه البيرات');
+
+  // نازل من قبل: خالصة، والأمكري ما يصير
+  let s4 = setup([[...MOHANNAD[0], c(9, 2)], [c(3, 3)]], { opened: [true, false] });
+  s4.ts.drew = true;
+  s4 = must(apply(s4, 0, { t: 'out', melds: [MOHANNAD[0]], discard: [c(9, 2)] }));
+  assert.equal(s4.history[s4.history.length - 1].kind, 'khalsa');
+});
+
 console.log(`✓ ${passed} اختبار للهاند`);
