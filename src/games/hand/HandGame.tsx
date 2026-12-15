@@ -5,6 +5,10 @@ import type { Member } from '../../types/diwaniya';
 import { recordGameResult } from '../gameStats';
 import { settings, unlockAudio } from '../plot4/sfx';
 import { handSfx } from './sfx';
+import {
+  QUICK_PHRASES, answer, handOnlineStart, leaveTable, openTable, pushInvites, refresh as refreshOnline, say as sayOnline,
+  sendAct, startTable, useHandOnline, viewToState, type TableView,
+} from './online';
 import { HandCard, cardLabel } from './HandCard';
 import {
   apply, asMeld, botTurn, cardPoints, isJoker, meldPoints, newGame, partnerOf, rankOf, suitOf, teamOf, winners,
@@ -152,7 +156,8 @@ const Opponent: React.FC<{
   turnLeft: number | null;
   partner: boolean;
   vertical?: boolean;
-}> = ({ st, i, member, turnLeft, partner, vertical }) => {
+  note?: string;
+}> = ({ st, i, member, turnLeft, partner, vertical, note }) => {
   const s = st.seats[i];
   const n = s.hand.length;
   return (
@@ -172,6 +177,7 @@ const Opponent: React.FC<{
           <span className="text-[11px] font-bold text-[#E8DAC6]">{ar(n)}</span>
           {s.opened && <span className="rounded-full bg-[#46A758]/25 px-1.5 text-[9px] font-extrabold text-[#9BE3A9]">نازل</span>}
         </div>
+        {note && <div className="mt-0.5 text-[9.5px] font-bold text-[#BFE0FA]">{note}</div>}
       </div>
     </div>
   );
@@ -287,7 +293,21 @@ const MyHand: React.FC<{
 /* الطاولة                                                              */
 /* ------------------------------------------------------------------ */
 
-type Sheet = null | 'scores' | 'leave' | 'take' | 'lay';
+type Sheet = null | 'scores' | 'leave' | 'take' | 'lay' | 'say';
+
+/** الطاولة أونلاين: الحالة من الـ Hub، والحركات تروح له */
+export interface RemoteCtl {
+  view: TableView;
+  /** متى وصلت النسخة (ms) */
+  at: number;
+  send: (a: Action) => void;
+  /** يرجع للقائمة وهو باقي بالطاولة */
+  back: () => void;
+  /** ينسحب (تنحسب خسارة) */
+  leave: () => void;
+  say: (k: number) => void;
+  lastSay: { from: string; k: number; at: number } | null;
+}
 
 const HandTable: React.FC<{
   initial: GameState;
@@ -295,10 +315,20 @@ const HandTable: React.FC<{
   uid: string;
   members: Member[];
   onExit: (st: GameState | null) => void;
-}> = ({ initial, me, uid, members, onExit }) => {
+  remote?: RemoteCtl;
+}> = ({ initial, me, uid, members, onExit, remote }) => {
   const [st, setSt] = useState<GameState>(initial);
   const stRef = useRef(st);
   stRef.current = st;
+  /** أونلاين: أرسلنا حركة وننتظر رد الـ Hub (عشان الضغطتين ما يرسلون مرتين) */
+  const pending = useRef(0);
+  useEffect(() => {
+    if (!remote?.view.game) return;
+    const n = viewToState(remote.view.game);
+    stRef.current = n;
+    setSt(n);
+    pending.current = 0;
+  }, [remote?.view, remote?.at]);
   const [order, setOrder] = useState<Card[]>(() => sortCards(initial.seats[me].hand, 'suit'));
   const [sortBy, setSortBy] = useState<'suit' | 'rank'>('suit');
   const [selected, setSelected] = useState<Set<Card>>(new Set());
@@ -330,8 +360,8 @@ const HandTable: React.FC<{
 
   /* حفظ اللعبة بالجوال (تكمّلها بعدين) */
   useEffect(() => {
-    save(st.phase === 'over' ? null : st);
-  }, [st]);
+    if (!remote) save(st.phase === 'over' ? null : st);
+  }, [st, remote]);
 
   /* يدي: نحافظ على ترتيبي، والجديد يجي آخر شي */
   const lastRound = useRef(st.round);
@@ -346,6 +376,8 @@ const HandTable: React.FC<{
     setOrder((prev) => {
       const keep = prev.filter((c) => myHand.includes(c));
       const add = myHand.filter((c) => !keep.includes(c));
+      // الورقة اللي سحبتها توه تتلوّن
+      if (add.length === 1 && prev.length) setFresh(add[0]);
       return [...keep, ...add];
     });
     setStaged((prev) => prev.filter((g) => g.every((c) => myHand.includes(c))));
@@ -364,7 +396,13 @@ const HandTable: React.FC<{
     setAutoMe(false);
     if (st.phase === 'play' && st.turn === me) handSfx.myTurn();
   }, [st.turn, st.round, st.phase, me]);
-  const left = st.phase === 'play' ? Math.max(0, TURN_MS - (now - turnStart.current)) : TURN_MS;
+  const left =
+    st.phase !== 'play'
+      ? TURN_MS
+      : remote
+        ? Math.max(0, remote.view.left - (now - remote.at))
+        : Math.max(0, TURN_MS - (now - turnStart.current));
+  const remoteAuto = !!remote && remote.view.auto.includes(uid);
   const leftSec = Math.ceil(left / 1000);
   const lastTick = useRef(0);
   useEffect(() => {
@@ -373,6 +411,12 @@ const HandTable: React.FC<{
       lastTick.current = leftSec;
       handSfx.tick(leftSec <= 3);
     }
+    if (left <= 0 && remote) {
+      setSheet((x) => (x === 'take' || x === 'lay' ? null : x));
+      setStaged([]);
+      setSelected(new Set());
+      return;
+    }
     if (left <= 0) {
       setAutoMe(true);
       setSheet((x) => (x === 'take' || x === 'lay' ? null : x));
@@ -380,7 +424,7 @@ const HandTable: React.FC<{
       setSelected(new Set());
       say('خلص وقتك، الكمبيوتر لعب عنك');
     }
-  }, [leftSec, left, myTurn, autoMe, say]);
+  }, [leftSec, left, myTurn, autoMe, say, remote]);
 
   /* أصوات وكلام الأحداث */
   const prevHist = useRef(st.history.length);
@@ -394,7 +438,6 @@ const HandTable: React.FC<{
         break;
       case 'draw':
         handSfx.draw();
-        if (e.seat === me && e.card !== undefined) setFresh(e.card);
         if (e.from === 'fire' && e.seat !== me && e.card !== undefined) say(`${nm(e.seat)} سحب من النار ${cardLabel(e.card)}`);
         break;
       case 'untake':
@@ -443,6 +486,19 @@ const HandTable: React.FC<{
   /* حركة */
   const act = useCallback(
     (seat: number, a: Action, quiet = false): boolean => {
+      if (remote) {
+        if (a.t !== 'next') {
+          const dry = apply(stRef.current, seat, a);
+          if (typeof dry === 'string') {
+            if (!quiet) say(dry, true);
+            return false;
+          }
+        }
+        if (Date.now() - pending.current < 1500) return false;
+        pending.current = Date.now();
+        remote.send(a);
+        return true;
+      }
       const r = apply(stRef.current, seat, a);
       if (typeof r === 'string') {
         if (!quiet) say(r, true);
@@ -452,13 +508,13 @@ const HandTable: React.FC<{
       setSt(r);
       return true;
     },
-    [say]
+    [say, remote]
   );
 
   /* الكمبيوتر (وأنا لو خلص وقتي): خطة الدور كامل، وحركة وحدة كل شوي */
   const plan = useRef<{ key: string; acts: Action[]; i: number } | null>(null);
   useEffect(() => {
-    if (st.phase !== 'play') return;
+    if (st.phase !== 'play' || remote) return;
     const seat = st.turn;
     const auto = seat !== me || autoMe;
     if (!auto) return;
@@ -490,7 +546,7 @@ const HandTable: React.FC<{
     );
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [st.seq, st.turn, st.phase, st.round, autoMe]);
+  }, [st.seq, st.turn, st.phase, st.round, autoMe, remote]);
 
   /* اختيار وتجهيز */
   const toggle = (c: Card) => {
@@ -591,6 +647,14 @@ const HandTable: React.FC<{
 
   /* المقاعد: أنا تحت، والدور يمشي لليمين */
   const seatAt = (k: number) => (me + k) % st.players;
+  const noteOf = (i: number) => {
+    if (!remote) return undefined;
+    const x = remote.view.seats[i];
+    if (!x?.uid) return undefined;
+    if (x.status === 'left') return 'انسحب، يلعب الكمبيوتر';
+    if (remote.view.auto.includes(x.uid)) return 'الكمبيوتر يلعب عنه';
+    return undefined;
+  };
   const turnFrac = (i: number) => (st.phase === 'play' && st.turn === i ? left / TURN_MS : null);
   const myTeam = teamOf(st, me);
   const scoreLine = st.players === 4
@@ -612,7 +676,7 @@ const HandTable: React.FC<{
     ? st.phase === 'play'
       ? `دور ${st.seats[st.turn].name}…`
       : ''
-    : autoMe
+    : autoMe || remoteAuto
       ? 'الكمبيوتر يلعب عنك…'
       : !drew
         ? 'اسحب من الكومة، أو خذ ورقة النار'
@@ -622,6 +686,15 @@ const HandTable: React.FC<{
             : `النزول: ${ar(stagedPts)} من ${ar(OPEN_MIN)}`
           : 'جهّز بير، حشّ على الطاولة، أو ارمِ ورقة للنار';
 
+  const lastSay = remote?.lastSay;
+  const sayBubble =
+    lastSay && now - lastSay.at < 3500 && QUICK_PHRASES[lastSay.k]
+      ? { ...lastSay, name: lastSay.from === uid ? 'أنت' : remote?.view.seats.find((x) => x.uid === lastSay.from)?.name || '' }
+      : null;
+  useEffect(() => {
+    if (lastSay && lastSay.from !== uid && Date.now() - lastSay.at < 1500) handSfx.select();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastSay?.at]);
   const myMelds = (m: Meld) => teamOf(st, m.owner) === myTeam;
   const melds = [...st.melds].sort((a, b) => Number(myMelds(b)) - Number(myMelds(a)) || a.id - b.id);
 
@@ -665,6 +738,11 @@ const HandTable: React.FC<{
             </React.Fragment>
           ))}
         </button>
+        {remote && (
+          <button type="button" onClick={() => setSheet('say')} className="rounded-full bg-black/40 p-2 text-[17px] leading-none" aria-label="قل للربع">
+            💬
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -680,14 +758,14 @@ const HandTable: React.FC<{
 
       {/* اللاعب اللي قدامي */}
       <div className="relative z-10 flex justify-center pt-1">
-        <Opponent st={st} i={seatAt(st.players === 4 ? 2 : 1)} member={memberOf(seatAt(st.players === 4 ? 2 : 1))} turnLeft={turnFrac(seatAt(st.players === 4 ? 2 : 1))} partner={st.players === 4} />
+        <Opponent note={noteOf(seatAt(st.players === 4 ? 2 : 1))} st={st} i={seatAt(st.players === 4 ? 2 : 1)} member={memberOf(seatAt(st.players === 4 ? 2 : 1))} turnLeft={turnFrac(seatAt(st.players === 4 ? 2 : 1))} partner={st.players === 4} />
       </div>
 
       {/* الوسط: الجنب (للأربعة)، الكومة والنار، والبيرات */}
       <div className="relative z-10 flex min-h-0 flex-1 gap-1 px-1.5 pt-1">
         {st.players === 4 && (
           <div className="flex w-[62px] shrink-0 flex-col items-center justify-start pt-6">
-            <Opponent st={st} i={seatAt(1)} member={memberOf(seatAt(1))} turnLeft={turnFrac(seatAt(1))} partner={false} vertical />
+            <Opponent note={noteOf(seatAt(1))} st={st} i={seatAt(1)} member={memberOf(seatAt(1))} turnLeft={turnFrac(seatAt(1))} partner={false} vertical />
           </div>
         )}
         <div className="flex min-w-0 flex-1 flex-col">
@@ -730,7 +808,7 @@ const HandTable: React.FC<{
         </div>
         {st.players === 4 && (
           <div className="flex w-[62px] shrink-0 flex-col items-center justify-start pt-6">
-            <Opponent st={st} i={seatAt(3)} member={memberOf(seatAt(3))} turnLeft={turnFrac(seatAt(3))} partner={false} vertical />
+            <Opponent note={noteOf(seatAt(3))} st={st} i={seatAt(3)} member={memberOf(seatAt(3))} turnLeft={turnFrac(seatAt(3))} partner={false} vertical />
           </div>
         )}
       </div>
@@ -758,7 +836,7 @@ const HandTable: React.FC<{
           <div className="min-w-0 flex-1">
             <div className="truncate text-[12px] font-bold text-[#F3D98B]">
               {hint}
-              {myTurn && !autoMe && leftSec <= 10 && <span className="mr-1 text-[#FF8A80]">({ar(leftSec)})</span>}
+              {myTurn && !autoMe && !remoteAuto && leftSec <= 10 && <span className="mr-1 text-[#FF8A80]">({ar(leftSec)})</span>}
             </div>
             <div className="text-[10px] text-white/60">
               {opened ? 'نازل' : 'مو نازل'} · ورقك {ar(myHand.length)} · مجموعه {ar(myHand.reduce((s, c) => s + cardPoints(c), 0))}
@@ -770,7 +848,7 @@ const HandTable: React.FC<{
           </button>
         </div>
 
-        {myTurn && !autoMe && drew && (sel.length > 0 || staged.length > 0 || canUntake) && (
+        {myTurn && !autoMe && !remoteAuto && drew && (sel.length > 0 || staged.length > 0 || canUntake) && (
           <div className="mb-1 flex flex-wrap justify-center gap-1.5">
             {sel.length >= 3 && (
               <button type="button" onClick={makeMeld} className="rounded-full bg-[#2E6B47] px-3.5 py-1.5 text-[13px] font-extrabold shadow">
@@ -816,6 +894,16 @@ const HandTable: React.FC<{
 
       </div>
 
+      {/* عبارة سريعة من واحد بالطاولة */}
+      {sayBubble && (
+        <div key={sayBubble.at} className="hand-toast pointer-events-none absolute inset-x-0 top-[30%] z-30 flex justify-center px-6">
+          <div className="flex items-center gap-2 rounded-2xl border border-[#F3D98B]/50 bg-[#1A120A]/95 px-3 py-2 shadow-xl">
+            <span className="text-[12px] font-bold text-[#F3D98B]">{sayBubble.name}:</span>
+            <span className="text-[14px] font-extrabold">{QUICK_PHRASES[sayBubble.k]}</span>
+          </div>
+        </div>
+      )}
+
       {/* رسالة */}
       {toast && (
         <div key={toast.id} className="hand-toast pointer-events-none absolute inset-x-0 top-[42%] z-30 flex justify-center px-6">
@@ -839,7 +927,23 @@ const HandTable: React.FC<{
 
       {/* نهاية الدور */}
       {(st.phase === 'roundEnd' || st.phase === 'over') && lastH && !banner && (
-        <RoundSheet st={st} me={me} onNext={() => act(me, { t: 'next' })} onExit={() => onExit(null)} uid={uid} />
+        <RoundSheet
+          st={st}
+          me={me}
+          uid={uid}
+          recKey={remote ? `online:${remote.view.id}` : `solo:${st.seed}`}
+          waiting={
+            remote && st.phase === 'roundEnd'
+              ? {
+                  mine: remote.view.ready.includes(uid),
+                  left: Math.max(0, Math.ceil((remote.view.nextIn - (now - remote.at)) / 1000)),
+                  names: remote.view.seats.filter((x) => x.uid && (x.status === 'host' || x.status === 'in') && !remote.view.ready.includes(x.uid)).map((x) => (x.uid === uid ? 'أنت' : x.name)),
+                }
+              : null
+          }
+          onNext={() => act(me, { t: 'next' })}
+          onExit={() => (remote ? remote.back() : onExit(null))}
+        />
       )}
 
       {sheet === 'scores' && <ScoresSheet st={st} me={me} onClose={() => setSheet(null)} />}
@@ -902,7 +1006,7 @@ const HandTable: React.FC<{
           </div>
         </Modal>
       )}
-      {sheet === 'leave' && (
+      {sheet === 'leave' && !remote && (
         <Modal onClose={() => setSheet(null)}>
           <div className="text-center text-base font-extrabold">تطلع من الطاولة؟</div>
           <p className="mt-1 text-center text-xs text-[#E8DAC6]">اللعبة تنحفظ بجوالك، وتكمّلها بعدين من نفس المكان.</p>
@@ -913,6 +1017,52 @@ const HandTable: React.FC<{
             <button type="button" onClick={() => setSheet(null)} className="flex-1 rounded-full bg-white/10 py-2 font-bold">
               كمّل
             </button>
+          </div>
+        </Modal>
+      )}
+      {sheet === 'leave' && remote && (
+        <Modal onClose={() => setSheet(null)}>
+          <div className="text-center text-base font-extrabold">وين رايح؟</div>
+          <p className="mt-1 text-center text-xs leading-relaxed text-[#E8DAC6]">
+            لو رجعت للقائمة تظل بكرسيك، ولو خلص وقتك الكمبيوتر يلعب عنك. ولو انسحبت الكمبيوتر ياخذ مكانك لآخر اللعبة وتنحسب عليك خسارة.
+          </p>
+          <div className="mt-4 flex flex-col gap-2">
+            <button type="button" onClick={() => setSheet(null)} className="rounded-full bg-[#D4AF37] py-2 font-black text-[#1A1206]">
+              كمّل اللعب
+            </button>
+            <button type="button" onClick={() => remote.back()} className="rounded-full bg-white/10 py-2 font-bold">
+              ارجع للقائمة (تظل بالطاولة)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (st.phase !== 'over') recordOnce(`online:${remote.view.id}`, uid, false);
+                remote.leave();
+              }}
+              className="rounded-full bg-[#7A1E12] py-2 font-bold"
+            >
+              انسحب
+            </button>
+          </div>
+        </Modal>
+      )}
+      {sheet === 'say' && remote && (
+        <Modal onClose={() => setSheet(null)}>
+          <div className="mb-2 text-center text-base font-extrabold">قل للربع</div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {QUICK_PHRASES.map((p, k) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => {
+                  remote.say(k);
+                  setSheet(null);
+                }}
+                className="rounded-2xl bg-white/10 px-2 py-2.5 text-[13px] font-bold hover:bg-white/20"
+              >
+                {p}
+              </button>
+            ))}
           </div>
         </Modal>
       )}
@@ -936,14 +1086,23 @@ const Modal: React.FC<{ onClose?: () => void; children: React.ReactNode }> = ({ 
   </div>
 );
 
-const RoundSheet: React.FC<{ st: GameState; me: number; uid: string; onNext: () => void; onExit: () => void }> = ({ st, me, uid, onNext, onExit }) => {
+const RoundSheet: React.FC<{
+  st: GameState;
+  me: number;
+  uid: string;
+  recKey: string;
+  /** أونلاين: ننتظر الباقين يضغطون «جاهز» */
+  waiting: { mine: boolean; left: number; names: string[] } | null;
+  onNext: () => void;
+  onExit: () => void;
+}> = ({ st, me, uid, recKey, waiting, onNext, onExit }) => {
   const h = st.history[st.history.length - 1];
   const over = st.phase === 'over';
   const win = winners(st);
   const iWon = win.includes(me) || (st.players === 4 && win.includes(partnerOf(st, me)));
   useEffect(() => {
     if (!over) return;
-    recordOnce(`solo:${st.seed}`, uid, iWon);
+    recordOnce(recKey, uid, iWon);
     if (iWon) handSfx.win();
     else handSfx.lose();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1003,9 +1162,15 @@ const RoundSheet: React.FC<{ st: GameState; me: number; uid: string; onNext: () 
             تمام
           </button>
         ) : (
-          <button type="button" onClick={onNext} className="flex-1 rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206]">
-            الدور الجاي ({ar(st.round + 1)})
-          </button>
+          waiting?.mine ? (
+            <div className="flex-1 rounded-full bg-white/10 py-2.5 text-center text-[13px] font-bold">
+              ننتظر {waiting.names.join('، ') || 'الباقين'}… يبدأ بعد {ar(waiting.left)}
+            </div>
+          ) : (
+            <button type="button" onClick={onNext} className="flex-1 rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206]">
+              {waiting ? `جاهز للدور ${ar(st.round + 1)} (${ar(waiting.left)})` : `الدور الجاي (${ar(st.round + 1)})`}
+            </button>
+          )
         )}
       </div>
     </Modal>
@@ -1076,11 +1241,241 @@ const ScoresSheet: React.FC<{ st: GameState; me: number; onClose: () => void }> 
 /* البداية                                                              */
 /* ------------------------------------------------------------------ */
 
-export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => void }> = ({ uid, members, onBack }) => {
+/* ------------------------------------------------------------------ */
+/* أونلاين: تجهيز الطاولة وغرفة الانتظار                                  */
+/* ------------------------------------------------------------------ */
+
+const STATUS_TEXT: Record<string, string> = {
+  host: 'المضيف',
+  invited: 'ننتظر رده…',
+  in: 'جاهز ✓',
+  declined: 'رفض، يقعد مكانه كمبيوتر',
+  bot: 'كمبيوتر',
+  left: 'انسحب',
+};
+
+/** المضيف يختار اثنين أو أربعة، ومين بكل كرسي (عضو أو كمبيوتر). */
+const TableSetup: React.FC<{ me: Member | undefined; uid: string; members: Member[]; onClose: () => void }> = ({ me, uid, members, onClose }) => {
+  const [players, setPlayers] = useState<2 | 4>(2);
+  const [pick, setPick] = useState<string[]>(['', '', '']);
+  const pool = members.filter((m) => m.uid !== uid && m.approvalStatus === 'approved');
+  // الكراسي: ٢ = قدامك. ٤ = ١ ضدك (يمينك)، ٢ معك (قدامك)، ٣ ضدك (يسارك)
+  const slots = players === 2 ? [{ k: 0, label: 'ضدك' }] : [{ k: 1, label: 'معك (شريكك)' }, { k: 0, label: 'ضدك (يمينك)' }, { k: 2, label: 'ضدك (يسارك)' }];
+  const send = () => {
+    const toPick = (u: string) => {
+      const m = pool.find((x) => x.uid === u);
+      return m ? { uid: m.uid, name: m.displayName, avatarKey: m.avatarKey || '' } : null;
+    };
+    const others = players === 2 ? [toPick(pick[0])] : [toPick(pick[0]), toPick(pick[1]), toPick(pick[2])];
+    if (openTable({ uid, name: me?.displayName || 'المضيف', avatarKey: me?.avatarKey || '' }, players, others)) onClose();
+  };
+  const someone = slots.some((s) => pick[s.k]);
+  return (
+    <div className="space-y-3 rounded-3xl border border-[#D4AF37]/40 bg-[#140A06] p-4">
+      <div className="flex items-center justify-between">
+        <div className="text-base font-black text-[#F3D98B]">طاولة جديدة</div>
+        <button type="button" onClick={onClose} aria-label="سكّر" className="rounded-full bg-white/5 p-1.5">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        {([2, 4] as const).map((n) => (
+          <button
+            key={n}
+            type="button"
+            onClick={() => {
+              setPlayers(n);
+              setPick(['', '', '']);
+            }}
+            className={`rounded-2xl py-2 text-sm font-black ${players === n ? 'bg-[#D4AF37] text-[#1A1206]' : 'bg-white/5 text-[#E8DAC6]'}`}
+          >
+            {n === 2 ? 'اثنين' : 'أربعة (فرق)'}
+          </button>
+        ))}
+      </div>
+      {slots.map(({ k, label }) => (
+        <label key={k} className="block">
+          <span className="mb-1 block text-xs font-bold text-[#B9A590]">{label}</span>
+          <select
+            value={pick[k]}
+            onChange={(e) => setPick((p) => p.map((x, j) => (j === k ? e.target.value : x)))}
+            className="w-full rounded-xl border border-[#D4AF37]/30 bg-[#0B0705] px-3 py-2.5 text-sm text-[#F7EBD3]"
+          >
+            <option value="">🤖 كمبيوتر</option>
+            {pool
+              .filter((m) => m.uid === pick[k] || !pick.includes(m.uid))
+              .map((m) => (
+                <option key={m.uid} value={m.uid}>
+                  {m.displayName}
+                  {m.presence === 'online' ? ' · متصل' : ''}
+                </option>
+              ))}
+          </select>
+        </label>
+      ))}
+      <button type="button" disabled={!someone} onClick={send} className="w-full rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206] disabled:opacity-40">
+        ارسل الدعوات
+      </button>
+      {!someone && <p className="text-center text-[11px] text-[#8E7963]">اختر واحد من الربع على الأقل (ضد الكمبيوتر بس من فوق)</p>}
+    </div>
+  );
+};
+
+/** غرفة الانتظار: مين قبل ومين ننتظره. المضيف يبدأ متى ما بغى، واللي ما رد يقعد مكانه كمبيوتر. */
+const WaitingRoom: React.FC<{ v: TableView; uid: string; members: Member[] }> = ({ v, uid, members }) => {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const host = v.host === uid;
+  const mine = v.seats.find((s) => s.uid === uid);
+  const leftSec = Math.max(0, Math.ceil((v.createdAt + 60_000 - now) / 1000));
+  const team = (i: number) => (v.players === 4 ? (i % 2 === 0 ? 'فريق ١' : 'فريق ٢') : '');
+  return (
+    <div className="space-y-3 rounded-3xl border border-[#46A758]/50 bg-[#0E1A12] p-4">
+      <div className="flex items-center justify-between">
+        <div className="text-base font-black text-[#B8F0C3]">طاولة {v.seats[0].name}</div>
+        <span className="text-xs text-[#E8DAC6]">{v.players === 4 ? 'أربعة' : 'اثنين'}</span>
+      </div>
+      <div className="space-y-1.5">
+        {v.seats.map((s, i) => {
+          const m = s.uid ? members.find((x) => x.uid === s.uid) : undefined;
+          return (
+            <div key={i} className="flex items-center gap-2 rounded-2xl bg-white/5 p-2">
+              {s.uid ? (
+                <FaceCircle uid={s.uid} avatarKey={m?.avatarKey || s.avatarKey} name={s.name} size={34} />
+              ) : (
+                <div className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#10202E] text-[#BFE0FA]">
+                  <Robot weight="duotone" className="h-5 w-5" />
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-bold">{s.uid === uid ? 'أنت' : s.name}</div>
+                <div className={`text-[11px] ${s.status === 'in' || s.status === 'host' ? 'text-[#9BE3A9]' : 'text-[#B9A590]'}`}>{STATUS_TEXT[s.status]}</div>
+              </div>
+              {team(i) && <span className="text-[10px] text-white/50">{team(i)}</span>}
+            </div>
+          );
+        })}
+      </div>
+      {host ? (
+        <>
+          <button type="button" onClick={() => startTable(v.id)} className="w-full rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206]">
+            ابدأ اللعب
+          </button>
+          <p className="text-center text-[11px] text-[#B9A590]">
+            {v.seats.some((s) => s.status === 'invited') ? `الدعوة تنتهي بعد ${ar(leftSec)} ثانية. اللي ما رد يقعد مكانه كمبيوتر.` : 'كلهم ردوا، ابدأ متى ما بغيت.'}
+          </p>
+          <button type="button" onClick={() => leaveTable(v.id)} className="w-full rounded-full bg-white/10 py-2 text-sm font-bold">
+            سكّر الطاولة
+          </button>
+        </>
+      ) : mine?.status === 'invited' ? (
+        <div className="flex gap-2">
+          <button type="button" onClick={() => answer(v.id, true)} className="flex-1 rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206]">
+            قبول
+          </button>
+          <button type="button" onClick={() => answer(v.id, false)} className="flex-1 rounded-full bg-white/10 py-2.5 font-bold">
+            رفض
+          </button>
+        </div>
+      ) : (
+        <>
+          <p className="text-center text-sm font-bold text-[#E8DAC6]">ننتظر {v.seats[0].name} يبدأ…</p>
+          <button type="button" onClick={() => leaveTable(v.id)} className="w-full rounded-full bg-white/10 py-2 text-sm font-bold">
+            اطلع من الطاولة
+          </button>
+        </>
+      )}
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ */
+/* البداية                                                              */
+/* ------------------------------------------------------------------ */
+
+export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => void; isAdmin?: boolean; openTableId?: string | null }> = ({
+  uid,
+  members,
+  onBack,
+  isAdmin = false,
+  openTableId = null,
+}) => {
   const [game, setGame] = useState<GameState | null>(null);
   const [saved, setSaved] = useState<GameState | null>(() => loadSaved());
+  const [setup, setSetup] = useState(false);
+  /** الطاولة اللي طلعت منها للقائمة (تنحفظ عشان الطاولة الخالصة ما ترجع تفتح لحالها) */
+  const [away, setAwayState] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem('alemara:hand:away');
+    } catch {
+      return null;
+    }
+  });
+  const setAway = (id: string | null) => {
+    setAwayState(id);
+    try {
+      if (id) sessionStorage.setItem('alemara:hand:away', id);
+      else sessionStorage.removeItem('alemara:hand:away');
+    } catch {
+      /* ignore */
+    }
+  };
   const meMember = members.find((m) => m.uid === uid);
   const myName = meMember?.displayName || 'أنت';
+  const snap = useHandOnline();
+  const v = snap.view;
+  const pushed = useRef<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    handOnlineStart();
+    refreshOnline();
+  }, [openTableId]);
+  useEffect(() => {
+    if (!snap.err || Date.now() - snap.err.at > 4000) return;
+    setErr(snap.err.msg);
+    handSfx.error();
+    const t = window.setTimeout(() => setErr(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [snap.err]);
+  // المضيف: أول ما تنفتح الطاولة يروح إشعار الدعوة للمعزومين
+  useEffect(() => {
+    if (v && v.host === uid && v.phase === 'lobby' && pushed.current !== v.id && Date.now() - v.createdAt < 20_000) {
+      pushed.current = v.id;
+      pushInvites(v, myName);
+    }
+  }, [v, uid, myName]);
+
+  const seated = !!v && v.me >= 0 && (v.seats[v.me].status === 'host' || v.seats[v.me].status === 'in');
+  const atTable = !!v && seated && (v.phase === 'play' || v.phase === 'done') && !!v.game && away !== v.id;
+
+  if (atTable && v && v.game) {
+    return (
+      <HandTable
+        key={v.id}
+        initial={viewToState(v.game)}
+        me={v.me}
+        uid={uid}
+        members={members}
+        onExit={() => setAway(v.id)}
+        remote={{
+          view: v,
+          at: snap.at,
+          send: (a) => sendAct(v.id, a),
+          back: () => setAway(v.id),
+          leave: () => {
+            leaveTable(v.id);
+            setAway(v.id);
+          },
+          say: (k) => sayOnline(v.id, k),
+          lastSay: snap.say,
+        }}
+      />
+    );
+  }
 
   const start = (players: 2 | 4) => {
     unlockAudio();
@@ -1116,6 +1511,8 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
     );
   }
 
+  const liveMine = v && v.phase !== 'done' && v.me >= 0 && v.seats[v.me].status !== 'declined' && v.seats[v.me].status !== 'left';
+
   return (
     <div className="space-y-3" dir="rtl">
       <div className="flex items-center gap-2">
@@ -1129,35 +1526,72 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
         ١٤ ورقة، واللي يبدأ ١٥. النزول الأول ٧٥، والجوكر ياخذ قيمة مكانه. سبعة أدوار، والأقل نقاط يفوز.
       </p>
 
-      {saved && saved.phase !== 'over' && (
+      {err && <div className="rounded-2xl bg-[#7A1E12]/90 px-4 py-2 text-center text-sm font-bold">{err}</div>}
+
+      {/* طاولة الربع */}
+      {liveMine && v && v.phase === 'lobby' && <WaitingRoom v={v} uid={uid} members={members} />}
+      {liveMine && v && v.phase === 'play' && seated && (
         <button
           type="button"
           onClick={() => {
             unlockAudio();
-            setGame(saved);
+            setAway(null);
           }}
           className="w-full rounded-3xl border border-[#46A758]/60 bg-[#46A758]/15 p-4 text-right"
         >
-          <div className="text-sm font-black text-[#B8F0C3]">كمّل لعبتك</div>
+          <div className="text-sm font-black text-[#B8F0C3]">{v.seats[0].uid === uid ? 'ارجع لطاولتك' : `ارجع لطاولة ${v.seats[0].name}`}</div>
           <div className="text-xs text-[#E8DAC6]">
-            {saved.players === 4 ? 'أربعة' : 'اثنين'} · الدور {ar(saved.round)} من {ar(ROUNDS)} · نقاطك {ar(saved.scores[0])}
+            اللعب شغال · الدور {ar(v.game?.round || 1)} من {ar(ROUNDS)}
           </div>
         </button>
       )}
+      {!liveMine && isAdmin && !setup && (
+        <button
+          type="button"
+          disabled={!!snap.busy}
+          onClick={() => setSetup(true)}
+          className="w-full rounded-3xl border border-[#D4AF37]/60 bg-[#D4AF37]/10 p-4 text-right disabled:opacity-50"
+        >
+          <div className="text-base font-black text-[#F3D98B]">طاولة هاند مع الربع</div>
+          <div className="text-xs text-[#E8DAC6]">{snap.busy ? 'فيه طاولة شغالة الحين، انتظرها تخلص' : 'اعزم الشباب، والكرسي الفاضي يقعد فيه كمبيوتر'}</div>
+        </button>
+      )}
+      {!liveMine && setup && <TableSetup me={meMember} uid={uid} members={members} onClose={() => setSetup(false)} />}
 
-      <div className="grid grid-cols-2 gap-2">
-        <button type="button" onClick={() => start(2)} className="rounded-3xl border border-[#D4AF37]/40 bg-[#140A06] p-4 text-right hover:border-[#D4AF37]">
-          <div className="text-base font-black text-[#F3D98B]">أنت والكمبيوتر</div>
-          <div className="text-xs text-[#E8DAC6]">اثنين، واحد ضد واحد</div>
-        </button>
-        <button type="button" onClick={() => start(4)} className="rounded-3xl border border-[#D4AF37]/40 bg-[#140A06] p-4 text-right hover:border-[#D4AF37]">
-          <div className="text-base font-black text-[#F3D98B]">أربعة</div>
-          <div className="text-xs text-[#E8DAC6]">أنت وكمبيوتر معك، ضد كمبيوترين</div>
-        </button>
-      </div>
-      <div className="rounded-3xl border border-dashed border-[#D4AF37]/25 p-4 text-center text-xs font-bold text-[#8E7963]">
-        طاولة هاند مع الربع (أونلاين) · قريباً
-      </div>
+      {isAdmin && (
+        <>
+          {saved && saved.phase !== 'over' && (
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                setGame(saved);
+              }}
+              className="w-full rounded-3xl border border-[#46A758]/40 bg-white/5 p-4 text-right"
+            >
+              <div className="text-sm font-black text-[#B8F0C3]">كمّل لعبتك ضد الكمبيوتر</div>
+              <div className="text-xs text-[#E8DAC6]">
+                {saved.players === 4 ? 'أربعة' : 'اثنين'} · الدور {ar(saved.round)} من {ar(ROUNDS)} · نقاطك {ar(saved.scores[0])}
+              </div>
+            </button>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={() => start(2)} className="rounded-3xl border border-[#D4AF37]/40 bg-[#140A06] p-4 text-right hover:border-[#D4AF37]">
+              <div className="text-base font-black text-[#F3D98B]">أنت والكمبيوتر</div>
+              <div className="text-xs text-[#E8DAC6]">اثنين، واحد ضد واحد</div>
+            </button>
+            <button type="button" onClick={() => start(4)} className="rounded-3xl border border-[#D4AF37]/40 bg-[#140A06] p-4 text-right hover:border-[#D4AF37]">
+              <div className="text-base font-black text-[#F3D98B]">أربعة ضد الكمبيوتر</div>
+              <div className="text-xs text-[#E8DAC6]">أنت وكمبيوتر معك، ضد كمبيوترين</div>
+            </button>
+          </div>
+        </>
+      )}
+      {!isAdmin && !liveMine && (
+        <div className="rounded-3xl border border-dashed border-[#D4AF37]/25 p-4 text-center text-xs font-bold text-[#8E7963]">
+          الطاولة خلصت أو انسكّرت. الهاند للحين تحت التجربة، وتنفتح للكل قريب.
+        </div>
+      )}
     </div>
   );
 };

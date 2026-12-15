@@ -43,7 +43,7 @@ export const GamesView: React.FC<{
   canPlay?: boolean;
   members?: Member[];
   /** A match to open (from a notification or the challenge banner), with a nonce so the same one reopens. */
-  openGame?: { game: 'plot4' | 'arcane' | 'se2d' | 'colorize'; id: string; nonce: number } | null;
+  openGame?: { game: 'plot4' | 'arcane' | 'se2d' | 'colorize' | 'hand'; id: string; nonce: number } | null;
 }> = ({ currentUid, isAdmin = false, canPlay = false, members = [], openGame = null }) => {
   const [activeGame, setActiveGame] = useState<ActiveGame>(openGame ? openGame.game : 'hub');
   useEffect(() => {
@@ -110,10 +110,18 @@ export const GamesView: React.FC<{
     );
   }
 
-  if (activeGame === 'hand' && currentUid && isAdmin) {
+  // الهاند: المشرف، أو اللي انعزم على طاولة (لين تنفتح للكل)
+  if (activeGame === 'hand' && currentUid && (isAdmin || openGame?.game === 'hand')) {
     return (
       <div className="pb-6 max-w-2xl mx-auto">
-        <HandGame uid={currentUid} members={members} onBack={() => setActiveGame('hub')} />
+        <HandGame
+          key={openGame?.game === 'hand' ? openGame.nonce : 0}
+          uid={currentUid}
+          members={members}
+          isAdmin={isAdmin}
+          openTableId={openGame?.game === 'hand' ? openGame.id : null}
+          onBack={() => setActiveGame('hub')}
+        />
       </div>
     );
   }
