@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Robot, SpeakerHigh, SpeakerSlash, SortAscending, X } from '@phosphor-icons/react';
+import { ArrowRight, Microphone, MicrophoneSlash, Robot, SortAscending, SpeakerHigh, SpeakerSimpleHigh, SpeakerSimpleSlash, SpeakerSlash, X } from '@phosphor-icons/react';
+import { useTableVoice, type TableVoice } from './tableVoice';
 import { FaceCircle } from '../../components/FaceCircle';
 import type { Member } from '../../types/diwaniya';
 import { recordGameResult } from '../gameStats';
@@ -113,7 +114,14 @@ export const RoundRing: React.FC<{ round: number; size?: number; done: number }>
 };
 
 /** صورة اللاعب: وجه العضو، أو الكمبيوتر. حولها دائرة الوقت لما يكون دوره. */
-const SeatFace: React.FC<{ seat: GameState['seats'][number]; member?: Member; size: number; turnLeft: number | null }> = ({ seat, member, size, turnLeft }) => {
+const SeatFace: React.FC<{ seat: GameState['seats'][number]; member?: Member; size: number; turnLeft: number | null; talking?: boolean; micOff?: boolean }> = ({
+  seat,
+  member,
+  size,
+  turnLeft,
+  talking,
+  micOff,
+}) => {
   const ring = size + 8;
   const R = ring / 2 - 2;
   const L = 2 * Math.PI * R;
@@ -135,7 +143,10 @@ const SeatFace: React.FC<{ seat: GameState['seats'][number]; member?: Member; si
           />
         </svg>
       )}
-      <div className="absolute" style={{ inset: 4 }}>
+      <div
+        className="absolute rounded-full"
+        style={{ inset: 4, boxShadow: talking ? '0 0 0 3px #6FE0A0, 0 0 14px 4px rgba(111,224,160,.7)' : undefined, transition: 'box-shadow .15s' }}
+      >
         {seat.bot || !member ? (
           <div className="flex h-full w-full items-center justify-center rounded-full border border-[#8FB8D8]/50 bg-[#10202E] text-[#BFE0FA]">
             <Robot weight="duotone" style={{ width: size * 0.62, height: size * 0.62 }} />
@@ -144,6 +155,11 @@ const SeatFace: React.FC<{ seat: GameState['seats'][number]; member?: Member; si
           <FaceCircle uid={member.uid} avatarKey={member.avatarKey} name={member.displayName} size={size} />
         )}
       </div>
+      {micOff && (
+        <span className="absolute -bottom-0.5 -left-0.5 rounded-full bg-black/80 p-0.5 text-[#FF9C8F]">
+          <MicrophoneSlash weight="bold" className="h-3 w-3" />
+        </span>
+      )}
     </div>
   );
 };
@@ -157,12 +173,14 @@ const Opponent: React.FC<{
   partner: boolean;
   vertical?: boolean;
   note?: string;
-}> = ({ st, i, member, turnLeft, partner, vertical, note }) => {
+  talking?: boolean;
+  micOff?: boolean;
+}> = ({ st, i, member, turnLeft, partner, vertical, note, talking, micOff }) => {
   const s = st.seats[i];
   const n = s.hand.length;
   return (
     <div className={`flex items-center gap-1.5 ${vertical ? 'flex-col' : ''}`}>
-      <SeatFace seat={s} member={member} size={vertical ? 38 : 40} turnLeft={turnLeft} />
+      <SeatFace seat={s} member={member} size={vertical ? 38 : 40} turnLeft={turnLeft} talking={talking} micOff={micOff} />
       <div className={`min-w-0 ${vertical ? 'text-center' : ''}`}>
         <div className="flex items-center gap-1 text-[12px] font-extrabold text-[#F7EBD3] drop-shadow">
           <span className="max-w-[86px] truncate">{s.name}</span>
@@ -307,6 +325,7 @@ export interface RemoteCtl {
   leave: () => void;
   say: (k: number) => void;
   lastSay: { from: string; k: number; at: number } | null;
+  voice: TableVoice;
 }
 
 const HandTable: React.FC<{
@@ -647,6 +666,14 @@ const HandTable: React.FC<{
 
   /* المقاعد: أنا تحت، والدور يمشي لليمين */
   const seatAt = (k: number) => (me + k) % st.players;
+  /** صوت الطاولة: مين يتكلم الحين، ومين مايكه مسكّر */
+  const voiceOf = (i: number) => {
+    const v = remote?.voice;
+    const u = st.seats[i]?.uid;
+    if (!v || !u) return {};
+    const inV = v.inside.find((x) => x.uid === u);
+    return { talking: v.speaking.has(u), micOff: !!inV && inV.muted };
+  };
   const noteOf = (i: number) => {
     if (!remote) return undefined;
     const x = remote.view.seats[i];
@@ -758,14 +785,14 @@ const HandTable: React.FC<{
 
       {/* اللاعب اللي قدامي */}
       <div className="relative z-10 flex justify-center pt-1">
-        <Opponent note={noteOf(seatAt(st.players === 4 ? 2 : 1))} st={st} i={seatAt(st.players === 4 ? 2 : 1)} member={memberOf(seatAt(st.players === 4 ? 2 : 1))} turnLeft={turnFrac(seatAt(st.players === 4 ? 2 : 1))} partner={st.players === 4} />
+        <Opponent note={noteOf(seatAt(st.players === 4 ? 2 : 1))} {...voiceOf(seatAt(st.players === 4 ? 2 : 1))} st={st} i={seatAt(st.players === 4 ? 2 : 1)} member={memberOf(seatAt(st.players === 4 ? 2 : 1))} turnLeft={turnFrac(seatAt(st.players === 4 ? 2 : 1))} partner={st.players === 4} />
       </div>
 
       {/* الوسط: الجنب (للأربعة)، الكومة والنار، والبيرات */}
       <div className="relative z-10 flex min-h-0 flex-1 gap-1 px-1.5 pt-1">
         {st.players === 4 && (
           <div className="flex w-[62px] shrink-0 flex-col items-center justify-start pt-6">
-            <Opponent note={noteOf(seatAt(1))} st={st} i={seatAt(1)} member={memberOf(seatAt(1))} turnLeft={turnFrac(seatAt(1))} partner={false} vertical />
+            <Opponent note={noteOf(seatAt(1))} {...voiceOf(seatAt(1))} st={st} i={seatAt(1)} member={memberOf(seatAt(1))} turnLeft={turnFrac(seatAt(1))} partner={false} vertical />
           </div>
         )}
         <div className="flex min-w-0 flex-1 flex-col">
@@ -808,7 +835,7 @@ const HandTable: React.FC<{
         </div>
         {st.players === 4 && (
           <div className="flex w-[62px] shrink-0 flex-col items-center justify-start pt-6">
-            <Opponent note={noteOf(seatAt(3))} st={st} i={seatAt(3)} member={memberOf(seatAt(3))} turnLeft={turnFrac(seatAt(3))} partner={false} vertical />
+            <Opponent note={noteOf(seatAt(3))} {...voiceOf(seatAt(3))} st={st} i={seatAt(3)} member={memberOf(seatAt(3))} turnLeft={turnFrac(seatAt(3))} partner={false} vertical />
           </div>
         )}
       </div>
@@ -832,7 +859,7 @@ const HandTable: React.FC<{
         )}
 
         <div className="mb-1 flex items-center gap-1.5">
-          <SeatFace seat={st.seats[me]} member={memberOf(me)} size={30} turnLeft={turnFrac(me)} />
+          <SeatFace seat={st.seats[me]} member={memberOf(me)} size={30} turnLeft={turnFrac(me)} {...voiceOf(me)} />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[12px] font-bold text-[#F3D98B]">
               {hint}
@@ -842,6 +869,26 @@ const HandTable: React.FC<{
               {opened ? 'نازل' : 'مو نازل'} · ورقك {ar(myHand.length)} · مجموعه {ar(myHand.reduce((s, c) => s + cardPoints(c), 0))}
             </div>
           </div>
+          {remote?.voice.on && (
+            <>
+              <button
+                type="button"
+                onClick={remote.voice.toggleMute}
+                className={`rounded-full p-2 ${remote.voice.muted ? 'bg-[#7A1E12]/90' : 'bg-[#2E6B47]'}`}
+                aria-label={remote.voice.muted ? 'افتح المايك' : 'سكّر المايك'}
+              >
+                {remote.voice.muted ? <MicrophoneSlash weight="bold" className="h-4 w-4" /> : <Microphone weight="bold" className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={remote.voice.toggleDeaf}
+                className={`rounded-full p-2 ${remote.voice.deaf ? 'bg-[#7A1E12]/90' : 'bg-black/45'}`}
+                aria-label={remote.voice.deaf ? 'شغّل صوت الربع' : 'سكّر صوت الربع'}
+              >
+                {remote.voice.deaf ? <SpeakerSimpleSlash weight="bold" className="h-4 w-4" /> : <SpeakerSimpleHigh weight="bold" className="h-4 w-4" />}
+              </button>
+            </>
+          )}
           <button type="button" onClick={resort} className="flex items-center gap-1 rounded-full bg-black/45 px-2.5 py-1.5 text-[11px] font-bold" aria-label="رتّب">
             <SortAscending className="h-4 w-4" />
             {sortBy === 'suit' ? 'بالشكل' : 'بالرقم'}
@@ -893,6 +940,12 @@ const HandTable: React.FC<{
       </div>
 
       </div>
+
+      {remote?.voice.note && (
+        <div className="hand-toast pointer-events-none absolute inset-x-0 bottom-[30%] z-30 flex justify-center px-6">
+          <div className="rounded-2xl bg-black/80 px-4 py-2 text-center text-[12.5px] font-bold">{remote.voice.note}</div>
+        </div>
+      )}
 
       {/* عبارة سريعة من واحد بالطاولة */}
       {sayBubble && (
@@ -1451,6 +1504,8 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
 
   const seated = !!v && v.me >= 0 && (v.seats[v.me].status === 'host' || v.seats[v.me].status === 'in');
   const atTable = !!v && seated && (v.phase === 'play' || v.phase === 'done') && !!v.game && away !== v.id;
+  // صوت الطاولة: شغال وأنت قاعد على طاولة شغالة
+  const voice = useTableVoice(v?.id ?? null, uid, atTable && v?.phase === 'play');
 
   if (atTable && v && v.game) {
     return (
@@ -1472,6 +1527,7 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
           },
           say: (k) => sayOnline(v.id, k),
           lastSay: snap.say,
+          voice,
         }}
       />
     );

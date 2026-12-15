@@ -29,10 +29,23 @@ function silentWavUrl(): string {
   return `data:audio/wav;base64,${btoa(bin)}`;
 }
 
+/** صوت الطاولة شغال: 'playback' يوقف المايك بالآيفون، فما نغيّر نوع الجلسة وقتها */
+let voiceOn = false;
+export function setVoiceActive(on: boolean) {
+  voiceOn = on;
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type: string } };
+    // 'auto' = الصوت من السماعة الخارجية والمايك شغال (نفس «خارجي» بالمكالمات)
+    if (nav.audioSession) nav.audioSession.type = 'auto';
+  } catch {
+    /* older iOS */
+  }
+}
+
 export function playThroughSilentSwitch() {
   try {
     const nav = navigator as Navigator & { audioSession?: { type: string } };
-    if (nav.audioSession) nav.audioSession.type = 'playback';
+    if (nav.audioSession && !voiceOn) nav.audioSession.type = 'playback';
   } catch {
     /* older iOS */
   }

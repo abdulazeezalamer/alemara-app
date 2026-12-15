@@ -72,6 +72,12 @@ function noise(c: AudioContext) {
   return n;
 }
 
+/** أصوات الألعاب تخف وقت الكلام بصوت الطاولة (١ = عادي) */
+let duck = 1;
+export function setGameSoundDuck(v: number) {
+  duck = Math.max(0.1, Math.min(1, v));
+}
+
 export function tone(type: OscillatorType, f0: number, f1: number, dur: number, vol: number, delay = 0) {
   const c = ac();
   if (!c) return;
@@ -82,7 +88,7 @@ export function tone(type: OscillatorType, f0: number, f1: number, dur: number, 
   o.frequency.setValueAtTime(f0, t);
   o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
   g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol * duck), t + 0.008);
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   o.connect(g).connect(c.destination);
   o.start(t);
@@ -99,7 +105,7 @@ export function hiss(dur: number, vol: number, freq: number, q = 0.8, delay = 0,
   f.frequency.setValueAtTime(freq, t);
   f.Q.value = q;
   const g = c.createGain();
-  g.gain.setValueAtTime(vol, t);
+  g.gain.setValueAtTime(Math.max(0.0002, vol * duck), t);
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   n.connect(f).connect(g).connect(c.destination);
   n.start(t);
