@@ -52,6 +52,7 @@ export function handOnlineStart() {
   onHub('hd:state', (m) => set({ view: m.v as TableView, at: Date.now(), busy: null, loaded: true }));
   onHub('hd:none', (m) => set({ view: null, busy: (m.busy as Snap['busy']) || null, loaded: true }));
   onHub('hd:closed', (m) => {
+    if (m.ended && snap.view && snap.view.id === m.id && snap.view.phase === 'play') set({ err: { msg: 'صاحب الطاولة أنهاها', at: Date.now() } });
     if (!snap.view || snap.view.id === m.id) set({ view: null });
     refresh();
   });
@@ -111,6 +112,8 @@ export const answer = (id: string, yes: boolean) => hubSend({ t: 'hd:answer', id
 export const startTable = (id: string) => hubSend({ t: 'hd:start', id });
 export const sendAct = (id: string, a: Action) => hubSend({ t: 'hd:act', id, a });
 export const leaveTable = (id: string) => hubSend({ t: 'hd:leave', id });
+/** صاحب الطاولة ينهيها عند الكل (بدون نقاط) */
+export const endTable = (id: string) => hubSend({ t: 'hd:end', id });
 export const say = (id: string, k: number) => hubSend({ t: 'hd:say', id, k });
 
 /** نسخة الطاولة → شكل اللعبة اللي تفهمه الشاشة (ورق الباقين أماكن فاضية) */

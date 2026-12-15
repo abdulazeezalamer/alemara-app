@@ -7,7 +7,7 @@ import { recordGameResult } from '../gameStats';
 import { settings, unlockAudio } from '../plot4/sfx';
 import { handSfx } from './sfx';
 import {
-  QUICK_PHRASES, answer, handOnlineStart, leaveTable, openTable, pushInvites, refresh as refreshOnline, say as sayOnline,
+  QUICK_PHRASES, answer, endTable, handOnlineStart, leaveTable, openTable, pushInvites, refresh as refreshOnline, say as sayOnline,
   sendAct, startTable, useHandOnline, viewToState, type TableView,
 } from './online';
 import { HandCard, cardLabel } from './HandCard';
@@ -1309,6 +1309,16 @@ const HandTable: React.FC<{
               كمّل
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              save(null);
+              onExit(null);
+            }}
+            className="mt-2 w-full rounded-full bg-[#7A1E12] py-2 font-bold"
+          >
+            إنهاء اللعبة (تنمسح)
+          </button>
         </Modal>
       )}
       {sheet === 'leave' && remote && (
@@ -1848,6 +1858,9 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
   }
 
   const liveMine = v && v.phase !== 'done' && v.me >= 0 && v.seats[v.me].status !== 'declined' && v.seats[v.me].status !== 'left';
+  /** طاولتي (أنا صاحبها) شغالة، حتى لو انسحبت منها */
+  const myOwn = !!v && v.phase === 'play' && v.host === uid;
+  const [confirmEnd, setConfirmEnd] = useState(false);
 
   return (
     <div className="space-y-3" dir="rtl">
@@ -1881,7 +1894,34 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
           </div>
         </button>
       )}
-      {!liveMine && isAdmin && !setup && (
+      {myOwn && v && (
+        <div className="rounded-3xl border border-[#7A1E12]/70 bg-[#7A1E12]/15 p-3">
+          {!seated && <div className="mb-2 text-center text-xs text-[#E8DAC6]">طاولتك للحين شغالة عند الباقين</div>}
+          {confirmEnd ? (
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  endTable(v.id);
+                  setConfirmEnd(false);
+                }}
+                className="flex-1 rounded-full bg-[#9C2B1C] py-2 text-sm font-black"
+              >
+                إيه، أنهها عند الكل
+              </button>
+              <button type="button" onClick={() => setConfirmEnd(false)} className="flex-1 rounded-full bg-white/10 py-2 text-sm font-bold">
+                لا
+              </button>
+            </div>
+          ) : (
+            <button type="button" onClick={() => setConfirmEnd(true)} className="w-full rounded-full bg-[#7A1E12] py-2 text-sm font-black">
+              إنهاء الطاولة
+            </button>
+          )}
+          {confirmEnd && <div className="mt-1.5 text-center text-[11px] text-[#FF9C8F]">تنتهي عند الكل، وما تنحسب نقاط لأحد</div>}
+        </div>
+      )}
+      {!liveMine && !myOwn && isAdmin && !setup && (
         <button
           type="button"
           disabled={!!snap.busy}
@@ -1892,11 +1932,23 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
           <div className="text-xs text-[#E8DAC6]">{snap.busy ? 'فيه طاولة شغالة الحين، انتظرها تخلص' : 'اعزم الشباب، والكرسي الفاضي يقعد فيه كمبيوتر'}</div>
         </button>
       )}
-      {!liveMine && setup && <TableSetup me={meMember} uid={uid} members={members} onClose={() => setSetup(false)} />}
+      {!liveMine && !myOwn && setup && <TableSetup me={meMember} uid={uid} members={members} onClose={() => setSetup(false)} />}
 
       {isAdmin && (
         <>
           {saved && saved.phase !== 'over' && (
+            <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                save(null);
+                setSaved(null);
+              }}
+              className="absolute left-2 top-2 z-10 rounded-full bg-black/50 p-1.5"
+              aria-label="امسح اللعبة"
+            >
+              <X className="h-4 w-4" />
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1910,6 +1962,7 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
                 {saved.players === 4 ? 'أربعة' : 'اثنين'} · الدور {ar(saved.round)} من {ar(ROUNDS)} · نقاطك {ar(saved.scores[0])}
               </div>
             </button>
+            </div>
           )}
           <div className="grid grid-cols-2 gap-2">
             <button type="button" onClick={() => start(2)} className="rounded-3xl border border-[#D4AF37]/40 bg-[#140A06] p-4 text-right hover:border-[#D4AF37]">
