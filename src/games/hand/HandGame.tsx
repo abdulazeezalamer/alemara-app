@@ -228,26 +228,135 @@ const MeldView: React.FC<{ m: Meld; mine: boolean; ownerName: string; onTap?: ()
 };
 
 /* ------------------------------------------------------------------ */
-/* يدي: سحب للترتيب، ضغطة للاختيار                                       */
+/* يدي: صفين، سحب للترتيب، ضغطة للاختيار، والبيرات المركّبة تتحوّط        */
 /* ------------------------------------------------------------------ */
+
+/** ألوان البيرات (علامة الزاوية والإطار) */
+const GROUP_COLORS = ['#F3D98B', '#6FE0A0', '#7CC4FF', '#FF9C8F', '#D9A6FF', '#FFC46B'];
+
+/**
+ * البيرات من ترتيب اللاعب: الورق المتجاور اللي يكوّن بير صحيح (٣ أو أكثر).
+ * من اليسار لليمين، وكل مرة ناخذ أطول بير يبدأ من هالورقة. فاللاعب هو اللي يقرر الورقة لأي بير بترتيبه.
+ */
+export function groupsFromOrder(order: Card[]): Card[][] {
+  const out: Card[][] = [];
+  let i = 0;
+  while (i < order.length) {
+    let best = 0;
+    for (let j = order.length; j >= i + 3; j -= 1) {
+      if (asMeld(order.slice(i, j))) {
+        best = j;
+        break;
+      }
+    }
+    if (best) {
+      out.push(order.slice(i, best));
+      i = best;
+    } else i += 1;
+  }
+  return out;
+}
+
+const groupKey = (g: Card[]) => g.slice().sort((x, y) => x - y).join('-');
 
 const MyHand: React.FC<{
   cards: Card[];
+  groups: Card[][];
   selected: Set<Card>;
   fresh: Card | null;
   onToggle: (c: Card) => void;
   onReorder: (next: Card[]) => void;
-}> = ({ cards, selected, fresh, onToggle, onReorder }) => {
+}> = ({ cards, groups, selected, fresh, onToggle, onReorder }) => {
   const [box, W] = useBoxWidth<HTMLDivElement>();
   const n = cards.length;
-  const w = Math.max(46, Math.min(74, W / 6.2));
-  const step = n > 1 ? Math.min(w * 0.7, (W - w) / (n - 1)) : 0;
-  const total = w + step * Math.max(0, n - 1);
-  const left0 = (W - total) / 2;
-  const drag = useRef<{ card: Card; x0: number; y0: number; moved: boolean; id: number } | null>(null);
-  const [dragX, setDragX] = useState<{ card: Card; x: number } | null>(null);
+  const w = Math.max(46, Math.min(80, W / 5.4));
+  const h = w * 1.5;
+  const GAP = Math.max(5, w * 0.1);
 
-  const indexAt = (x: number) => Math.max(0, Math.min(n - 1, Math.round((x - left0 - w / 2) / Math.max(1, step))));
+  // قطع: كل بير قطعة، وكل ورقة برّه البيرات قطعة
+  const groupOf = new Map<Card, number>();
+  groups.forEach((g, gi) => g.forEach((c) => groupOf.set(c, gi)));
+  const segs: Card[][] = [];
+  for (let i = 0; i < n; ) {
+    const gi = groupOf.get(cards[i]);
+    if (gi !== undefined) {
+      const g = groups[gi];
+      segs.push(cards.slice(i, i + g.length));
+      i += g.length;
+    } else {
+      segs.push([cards[i]]);
+      i += 1;
+    }
+  }
+  // صفين مثل الورق باليد: نقسم عند حد قطعة، والبير ما ينقسم
+  const target = Math.ceil(n / 2);
+  const rows: Card[][][] = [[], []];
+  let count = 0;
+  for (const sg of segs) {
+    const r = count >= target || (count > 0 && count + sg.length > target + 1) ? 1 : 0;
+    rows[r].push(sg);
+    if (r === 0) count += sg.length;
+  }
+  if (!rows[1].length && rows[0].length > 1 && n > 8) rows[1].push(rows[0].pop() as Card[]);
+
+  // أماكن الورق
+  const pos = new Map<Card, { x: number; y: number; row: number }>();
+  const frames: Array<{ gi: number; x: number; y: number; wd: number }> = [];
+  const rowY = [0, h * 0.56];
+  rows.forEach((rsegs, r) => {
+    const cnt = rsegs.reduce((a, g) => a + g.length, 0);
+    if (!cnt) return;
+    const gaps = Math.max(0, rsegs.length - 1) * GAP;
+    const step = cnt > 1 ? Math.min(w * 0.74, (W - w - gaps) / (cnt - 1)) : 0;
+    const total = w + step * (cnt - 1) + gaps;
+    let x = (W - total) / 2;
+    rsegs.forEach((sg, si) => {
+      const x0 = x;
+      sg.forEach((c, k) => {
+        pos.set(c, { x, y: rowY[r], row: r });
+        if (k < sg.length - 1) x += step;
+      });
+      const gi = groupOf.get(sg[0]);
+      if (gi !== undefined && sg.length > 1) frames.push({ gi, x: x0, y: rowY[r], wd: x - x0 + w });
+      if (si < rsegs.length - 1) x += step + GAP;
+    });
+  });
+
+  // بير جديد انركّب: لمعة وصوت ورجّة
+  const known = useRef<Set<string> | null>(null);
+  const [shine, setShine] = useState<Set<string>>(new Set());
+  const keys = groups.map(groupKey);
+  useEffect(() => {
+    const prev = known.current;
+    known.current = new Set(keys);
+    if (!prev) return;
+    const fresh2 = keys.filter((k) => !prev.has(k));
+    if (!fresh2.length) return;
+    handSfx.meld();
+    setShine(new Set(fresh2));
+    const t = window.setTimeout(() => setShine(new Set()), 1300);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keys.join('|')]);
+
+  const drag = useRef<{ card: Card; x0: number; y0: number; moved: boolean; id: number } | null>(null);
+  const [dragP, setDragP] = useState<{ card: Card; x: number; y: number } | null>(null);
+
+  const nearest = (x: number, y: number, except: Card) => {
+    let bestI = -1;
+    let bestD = Infinity;
+    cards.forEach((c, i) => {
+      if (c === except) return;
+      const p = pos.get(c);
+      if (!p) return;
+      const d = (p.x + w / 2 - x) ** 2 + ((p.y + h / 2 - y) * 1.6) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        bestI = i;
+      }
+    });
+    return bestI;
+  };
 
   const down = (e: React.PointerEvent, c: Card) => {
     drag.current = { card: c, x0: e.clientX, y0: e.clientY, moved: false, id: e.pointerId };
@@ -256,14 +365,15 @@ const MyHand: React.FC<{
   const move = (e: React.PointerEvent) => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
-    if (!d.moved && Math.abs(e.clientX - d.x0) < 9) return;
+    if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 9) return;
     d.moved = true;
     const rect = box.current!.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    setDragX({ card: d.card, x });
-    const to = indexAt(x);
+    const y = e.clientY - rect.top;
+    setDragP({ card: d.card, x, y });
+    const to = nearest(x, y, d.card);
     const from = cards.indexOf(d.card);
-    if (to !== from && from >= 0) {
+    if (to >= 0 && from >= 0 && to !== from) {
       const next = cards.slice();
       next.splice(from, 1);
       next.splice(to, 0, d.card);
@@ -274,16 +384,17 @@ const MyHand: React.FC<{
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
     drag.current = null;
-    setDragX(null);
+    setDragP(null);
     if (!d.moved) onToggle(d.card);
   };
 
   return (
-    <div ref={box} className="relative w-full touch-none" style={{ height: w * 1.5 + 18 }} dir="ltr">
+    <div ref={box} className="relative w-full touch-none" style={{ height: rowY[1] + h + 14 }} dir="ltr">
       {cards.map((c, k) => {
         const sel = selected.has(c);
-        const dragging = dragX?.card === c;
-        const x = dragging ? dragX!.x - w / 2 : left0 + k * step;
+        const dragging = dragP?.card === c;
+        const p = pos.get(c) || { x: 0, y: 0, row: 0 };
+        const gi = groupOf.get(c);
         return (
           <div
             key={c}
@@ -293,16 +404,51 @@ const MyHand: React.FC<{
             onPointerCancel={up}
             className="absolute"
             style={{
-              left: x,
-              top: sel ? 0 : 16,
-              zIndex: dragging ? 50 : k,
+              left: dragging ? dragP!.x - w / 2 : p.x,
+              top: dragging ? dragP!.y - h / 2 : p.y + (sel ? 0 : 12),
+              zIndex: dragging ? 60 : p.row * 20 + k,
               transition: dragging ? 'none' : 'left .18s ease, top .15s ease',
             }}
           >
             <HandCard card={c} w={w} selected={sel} fresh={fresh === c} />
+            {gi !== undefined && (
+              <span
+                className="pointer-events-none absolute left-0 top-0"
+                style={{
+                  width: 0,
+                  height: 0,
+                  borderTop: `${w * 0.2}px solid ${GROUP_COLORS[gi % GROUP_COLORS.length]}`,
+                  borderRight: `${w * 0.2}px solid transparent`,
+                  borderTopLeftRadius: w * 0.08,
+                }}
+              />
+            )}
           </div>
         );
       })}
+      {/* إطار كل بير مركّب (فوق الورق، ما يمسك اللمس) */}
+      {!dragP &&
+        frames.map((f) => {
+          const color = GROUP_COLORS[f.gi % GROUP_COLORS.length];
+          const shining = shine.has(keys[f.gi]);
+          return (
+            <div
+              key={keys[f.gi]}
+              className={`pointer-events-none absolute rounded-[10px] ${shining ? 'hand-meld-new' : ''}`}
+              style={{
+                left: f.x - 3,
+                top: f.y + 12 - 3,
+                width: f.wd + 6,
+                height: h + 6,
+                border: `2px solid ${color}`,
+                boxShadow: `0 0 10px ${color}88, inset 0 0 8px ${color}44`,
+                zIndex: f.y > 0 ? 39 : 19,
+              }}
+            >
+              <span className="hand-shine absolute inset-0 overflow-hidden rounded-[8px]" />
+            </div>
+          );
+        })}
     </div>
   );
 };
@@ -311,7 +457,7 @@ const MyHand: React.FC<{
 /* الطاولة                                                              */
 /* ------------------------------------------------------------------ */
 
-type Sheet = null | 'scores' | 'leave' | 'take' | 'lay' | 'say';
+type Sheet = null | 'scores' | 'leave' | 'take' | 'lay' | 'say' | 'finish' | 'help';
 
 /** الطاولة أونلاين: الحالة من الـ Hub، والحركات تروح له */
 export interface RemoteCtl {
@@ -351,7 +497,6 @@ const HandTable: React.FC<{
   const [order, setOrder] = useState<Card[]>(() => sortCards(initial.seats[me].hand, 'suit'));
   const [sortBy, setSortBy] = useState<'suit' | 'rank'>('suit');
   const [selected, setSelected] = useState<Set<Card>>(new Set());
-  const [staged, setStaged] = useState<Card[][]>([]);
   const [toast, setToast] = useState<{ text: string; bad: boolean; id: number } | null>(null);
   const [banner, setBanner] = useState<{ text: string; kind: string; id: number } | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -377,6 +522,18 @@ const HandTable: React.FC<{
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  /* الشرح يطلع لحاله أول مرة */
+  useEffect(() => {
+    try {
+      if (!localStorage.getItem(HELP_KEY)) {
+        localStorage.setItem(HELP_KEY, '1');
+        setSheet('help');
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   /* حفظ اللعبة بالجوال (تكمّلها بعدين) */
   useEffect(() => {
     if (!remote) save(st.phase === 'over' ? null : st);
@@ -388,7 +545,6 @@ const HandTable: React.FC<{
     if (lastRound.current !== st.round) {
       lastRound.current = st.round;
       setOrder(sortCards(myHand, sortBy));
-      setStaged([]);
       setSelected(new Set());
       return;
     }
@@ -399,7 +555,6 @@ const HandTable: React.FC<{
       if (add.length === 1 && prev.length) setFresh(add[0]);
       return [...keep, ...add];
     });
-    setStaged((prev) => prev.filter((g) => g.every((c) => myHand.includes(c))));
     setSelected((prev) => new Set([...prev].filter((c) => myHand.includes(c))));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [myHand.join(','), st.round]);
@@ -431,15 +586,13 @@ const HandTable: React.FC<{
       handSfx.tick(leftSec <= 3);
     }
     if (left <= 0 && remote) {
-      setSheet((x) => (x === 'take' || x === 'lay' ? null : x));
-      setStaged([]);
+      setSheet((x) => (x === 'take' || x === 'lay' || x === 'finish' ? null : x));
       setSelected(new Set());
       return;
     }
     if (left <= 0) {
       setAutoMe(true);
-      setSheet((x) => (x === 'take' || x === 'lay' ? null : x));
-      setStaged([]);
+      setSheet((x) => (x === 'take' || x === 'lay' || x === 'finish' ? null : x));
       setSelected(new Set());
       say('خلص وقتك، الكمبيوتر لعب عنك');
     }
@@ -578,42 +731,63 @@ const HandTable: React.FC<{
       return n;
     });
   };
-  const stagedSet = useMemo(() => new Set(staged.flat()), [staged]);
-  const handRow = order.filter((c) => !stagedSet.has(c));
-  const sel = [...selected].filter((c) => handRow.includes(c));
-  const stagedPts = staged.reduce((s, g) => s + meldPoints(asMeld(g)!), 0);
+  const sel = [...selected].filter((c) => myHand.includes(c));
   const opened = st.seats[me].opened;
   const drew = st.ts.drew;
 
-  const makeMeld = () => {
-    if (sel.length < 3) return say('البير ٣ ورق أو أكثر', true);
-    const m = asMeld(sel);
-    if (!m) return say('هالورق ما يصير بير', true);
-    // نرتّب ورق البير مثل ما بيطلع على الطاولة
-    setStaged((p) => [...p, m.cards.slice()]);
-    setSelected(new Set());
-    handSfx.add();
-  };
-  const unstage = (i: number) => setStaged((p) => p.filter((_, k) => k !== i));
-  /** «نزّل»: نتأكد إنه يصير، وبعدها نسأله «موافق؟» */
-  const layAll = () => {
-    if (!staged.length) return;
-    if (!opened && stagedPts < OPEN_MIN) return say(`النزول الأول ${ar(OPEN_MIN)}، معك ${ar(stagedPts)}`, true);
-    const r = apply(stRef.current, me, { t: 'lay', melds: staged });
-    if (typeof r === 'string') return say(r, true);
+  /* البيرات اللي ركّبها بترتيبه، ومجموعها، ووش باقي برّه */
+  const groups = useMemo(() => groupsFromOrder(order.filter((c) => myHand.includes(c))), [order, myHand]);
+  const groupPts = groups.reduce((x, g) => x + meldPoints(asMeld(g)!), 0);
+  const inGroup = new Set(groups.flat());
+  const leftover = myHand.filter((c) => !inGroup.has(c));
+  /** يخلّص بضغطة؟ هند / أجكري / أمكري (ما نزل قبل)، أو خالصة (نازل) */
+  const finishKind: null | 'hand' | 'ajkari' | 'amkari' | 'khalsa' = !groups.length
+    ? null
+    : leftover.length === 1
+      ? opened
+        ? 'khalsa'
+        : isJoker(leftover[0])
+          ? 'ajkari'
+          : 'hand'
+      : leftover.length === 2 && leftover.every(isJoker) && !opened
+        ? 'amkari'
+        : null;
+  const FINISH_BTN = { hand: 'هند 🔥', ajkari: 'أجكري 🔥🔥', amkari: 'أمكري 🔥🔥🔥', khalsa: 'خلّص ✓' } as const;
+  const canAct = myTurn && !autoMe && !remoteAuto;
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+
+  /** زر «انزل»: لو يقدر يخلّص يفتح التأكيد، وإلا يفتح اختيار البيرات */
+  const mainBtn = () => {
+    unlockAudio();
+    if (!myTurn) return say('مو دورك');
+    if (autoMe || remoteAuto) return;
+    if (!drew) return say('اسحب أول، من الكومة أو النار');
+    if (!groups.length) return say('رتّب ورقك: حط البير جنب بعض لين يتحوّط', true);
+    if (finishKind) {
+      const r = apply(stRef.current, me, { t: 'out', melds: groups, discard: leftover });
+      if (typeof r === 'string') return say(r, true);
+      setSheet('finish');
+      return;
+    }
+    setChosen(new Set(groups.map(groupKey)));
     setSheet('lay');
   };
+  const chosenGroups = groups.filter((g) => chosen.has(groupKey(g)));
+  const chosenPts = chosenGroups.reduce((x, g) => x + meldPoints(asMeld(g)!), 0);
+  const chosenLeaves = myHand.length - chosenGroups.reduce((x, g) => x + g.length, 0);
+  const layReady = chosenGroups.length > 0 && chosenLeaves >= 1 && (opened || chosenPts >= OPEN_MIN);
   const confirmLay = () => {
+    if (!layReady) return;
     setSheet(null);
-    if (act(me, { t: 'lay', melds: staged })) {
-      setStaged([]);
-      setSelected(new Set());
-    }
+    if (act(me, { t: 'lay', melds: chosenGroups })) setSelected(new Set());
+  };
+  const confirmFinish = () => {
+    setSheet(null);
+    if (act(me, { t: 'out', melds: groups, discard: leftover })) setSelected(new Set());
   };
   const discard = (c?: Card) => {
     const card = c ?? sel[0];
     if (card === undefined) return say('اختر ورقة ترميها', true);
-    if (staged.length) return say('نزّل البيرات اللي جهزتها أو رجّعها أول', true);
     if (act(me, { t: 'discard', card })) setSelected(new Set());
   };
   const discard2 = () => {
@@ -639,7 +813,6 @@ const HandTable: React.FC<{
   };
   const tapMeld = (m: Meld) => {
     if (!myTurn || !drew || !sel.length) return;
-    if (staged.length) return say('نزّل البيرات اللي جهزتها أول', true);
     const r = apply(stRef.current, me, { t: 'add', meld: m.id, cards: sel });
     if (typeof r !== 'string') {
       act(me, { t: 'add', meld: m.id, cards: sel });
@@ -707,11 +880,9 @@ const HandTable: React.FC<{
       ? 'الكمبيوتر يلعب عنك…'
       : !drew
         ? 'اسحب من الكومة، أو خذ ورقة النار'
-        : staged.length
-          ? opened
-            ? 'نزّل البيرات'
-            : `النزول: ${ar(stagedPts)} من ${ar(OPEN_MIN)}`
-          : 'جهّز بير، حشّ على الطاولة، أو ارمِ ورقة للنار';
+        : finishKind
+          ? `ورقك كامل! اضغط «${FINISH_BTN[finishKind]}»`
+          : 'انزل، أو حشّ على الطاولة، أو ارمِ ورقة للنار';
 
   const lastSay = remote?.lastSay;
   const sayBubble =
@@ -736,6 +907,11 @@ const HandTable: React.FC<{
         .hand-banner { animation: hand-banner var(--d, 3.2s) ease forwards }
         @keyframes hand-toast { from { transform: translateY(8px); opacity: 0 } to { transform: none; opacity: 1 } }
         .hand-toast { animation: hand-toast .2s ease }
+        @keyframes hand-meld-new { 0% { transform: scale(1.08); opacity: 0 } 30% { transform: scale(1); opacity: 1 } }
+        .hand-meld-new { animation: hand-meld-new .45s ease-out }
+        @keyframes hand-shine { from { transform: translateX(-120%) } to { transform: translateX(220%) } }
+        .hand-shine::after { content: ''; position: absolute; top: 0; bottom: 0; width: 40%; background: linear-gradient(100deg, transparent, rgba(255,255,255,.35), transparent); transform: translateX(-120%) }
+        .hand-meld-new .hand-shine::after { animation: hand-shine 1.1s ease-out }
       `}</style>
       <img src="/hand/table.webp" alt="" className="pointer-events-none absolute inset-0 h-full w-full object-cover" draggable={false} />
       {/* كل شي داخل القماش الأخضر (الإطار الخشبي برّه) */}
@@ -842,22 +1018,6 @@ const HandTable: React.FC<{
 
       {/* تحت: أنا */}
       <div className="relative z-10 px-0.5 pb-1">
-        {staged.length > 0 && (
-          <div className="mb-1 flex items-end gap-1.5 overflow-x-auto rounded-xl bg-black/30 p-1.5" dir="ltr">
-            {staged.map((g, i) => (
-              <button key={i} type="button" onClick={() => unstage(i)} className="relative shrink-0" aria-label="رجّع البير ليدك" style={{ width: 34 + (g.length - 1) * 15, height: 51 }}>
-                {g.map((c, k) => (
-                  <HandCard key={c} card={c} w={34} className="absolute top-0" style={{ left: k * 15 }} />
-                ))}
-                <X className="absolute -right-1 -top-1 h-4 w-4 rounded-full bg-black/80 p-0.5" />
-              </button>
-            ))}
-            <span className={`ml-auto shrink-0 self-center rounded-full px-2 py-0.5 text-[12px] font-black ${opened || stagedPts >= OPEN_MIN ? 'bg-[#46A758]/30 text-[#B8F0C3]' : 'bg-black/50 text-[#F3D98B]'}`} dir="rtl">
-              {opened ? ar(stagedPts) : `${ar(stagedPts)} من ${ar(OPEN_MIN)}`}
-            </span>
-          </div>
-        )}
-
         <div className="mb-1 flex items-center gap-1.5">
           <SeatFace seat={st.seats[me]} member={memberOf(me)} size={30} turnLeft={turnFrac(me)} {...voiceOf(me)} />
           <div className="min-w-0 flex-1">
@@ -893,26 +1053,45 @@ const HandTable: React.FC<{
             <SortAscending className="h-4 w-4" />
             {sortBy === 'suit' ? 'بالشكل' : 'بالرقم'}
           </button>
+          <button type="button" onClick={() => setSheet('help')} className="rounded-full bg-black/45 px-2.5 py-1.5 text-[12px] font-black" aria-label="كيف ألعب">
+            ؟
+          </button>
         </div>
 
-        {myTurn && !autoMe && !remoteAuto && drew && (sel.length > 0 || staged.length > 0 || canUntake) && (
+        {/* شريط المجموع وزر «انزل» (يصير «هند» و«أجكري» و«أمكري» لما يكمل ورقك) */}
+        <div className="mb-1 flex items-center gap-1.5">
+          <div
+            className={`shrink-0 rounded-2xl px-3 py-1.5 text-center leading-tight ${!opened && groupPts >= OPEN_MIN ? 'bg-[#46A758]/30' : 'bg-black/45'}`}
+          >
+            <div className="text-[9.5px] text-white/60">المجموع</div>
+            <div className={`text-[15px] font-black ${!opened && groupPts >= OPEN_MIN ? 'text-[#B8F0C3]' : 'text-[#F3D98B]'}`}>
+              {opened ? ar(groupPts) : `${ar(groupPts)} / ${ar(OPEN_MIN)}`}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={mainBtn}
+            className={`flex-1 rounded-2xl py-2.5 text-[16px] font-black shadow-lg transition ${
+              canAct && drew
+                ? finishKind
+                  ? 'hand-pulse bg-gradient-to-b from-[#FFB347] to-[#E2572B] text-white'
+                  : 'bg-gradient-to-b from-[#F3D98B] to-[#C9982E] text-[#1A1206]'
+                : 'bg-[#C9982E]/35 text-[#1A1206]/60'
+            }`}
+          >
+            {finishKind ? FINISH_BTN[finishKind] : 'انزل'}
+            {canAct && !drew && <span className="block text-[10px] font-bold opacity-80">اسحب أول</span>}
+          </button>
+        </div>
+
+        {canAct && drew && (sel.length > 0 || canUntake) && (
           <div className="mb-1 flex flex-wrap justify-center gap-1.5">
-            {sel.length >= 3 && (
-              <button type="button" onClick={makeMeld} className="rounded-full bg-[#2E6B47] px-3.5 py-1.5 text-[13px] font-extrabold shadow">
-                جهّز بير ({ar(sel.length)})
-              </button>
-            )}
-            {staged.length > 0 && (
-              <button type="button" onClick={layAll} className="rounded-full bg-[#D4AF37] px-4 py-1.5 text-[13px] font-black text-[#1A1206] shadow">
-                نزّل
-              </button>
-            )}
-            {sel.length === 1 && !staged.length && (
+            {sel.length === 1 && (
               <button type="button" onClick={() => discard()} className="rounded-full bg-[#9C2B1C] px-3.5 py-1.5 text-[13px] font-extrabold shadow">
                 ارمِ {cardLabel(sel[0])} 🔥
               </button>
             )}
-            {twoJokers && !staged.length && (
+            {twoJokers && (
               <button type="button" onClick={discard2} className="rounded-full bg-[#8E4EC6] px-3.5 py-1.5 text-[13px] font-extrabold shadow">
                 ارمِ الجوكرين (أمكري)
               </button>
@@ -931,11 +1110,12 @@ const HandTable: React.FC<{
         )}
 
         <MyHand
-          cards={handRow}
+          cards={order.filter((c) => myHand.includes(c))}
+          groups={groups}
           selected={selected}
           fresh={fresh}
           onToggle={toggle}
-          onReorder={(next) => setOrder([...next, ...order.filter((c) => stagedSet.has(c))])}
+          onReorder={setOrder}
         />
       </div>
 
@@ -1030,35 +1210,93 @@ const HandTable: React.FC<{
           </div>
         </Modal>
       )}
-      {sheet === 'lay' && staged.length > 0 && (
+      {sheet === 'lay' && (
         <Modal onClose={() => setSheet(null)}>
-          <div className="text-center text-base font-extrabold">
-            {opened ? `تنزّل هالورق بـ${ar(stagedPts)}؟` : `تنزل بـ${ar(stagedPts)}؟`}
-          </div>
-          {!opened && (
-            <p className="mt-1 text-center text-xs text-[#E8DAC6]">
-              {handRow.length === 1 ? 'وبعدها ترمي آخر ورقة: هند!' : 'هذا نزولك الأول، وبعده تقدر تحشّي على الطاولة.'}
-            </p>
-          )}
+          <div className="text-center text-base font-extrabold">اختر البيرات اللي تنزّلها</div>
+          <p className="mt-0.5 text-center text-[11px] text-[#E8DAC6]">اضغط على البير تختاره أو تشيله</p>
           <div className="mt-3 flex flex-wrap justify-center gap-2" dir="ltr">
-            {staged.map((g, i) => (
-              <div key={i} className="relative" style={{ width: 36 + (g.length - 1) * 16, height: 54 }}>
-                {g.map((c, k) => (
-                  <HandCard key={c} card={c} w={36} className="absolute top-0" style={{ left: k * 16 }} />
-                ))}
-              </div>
-            ))}
+            {groups.map((g, gi) => {
+              const k = groupKey(g);
+              const on = chosen.has(k);
+              const color = GROUP_COLORS[gi % GROUP_COLORS.length];
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() =>
+                    setChosen((p) => {
+                      const n2 = new Set(p);
+                      if (n2.has(k)) n2.delete(k);
+                      else n2.add(k);
+                      return n2;
+                    })
+                  }
+                  className={`relative rounded-xl p-1.5 transition ${on ? '' : 'opacity-35'}`}
+                  style={{ boxShadow: on ? `0 0 0 2px ${color}, 0 0 10px ${color}88` : undefined }}
+                >
+                  <div className="relative" style={{ width: 34 + (g.length - 1) * 16, height: 51 }}>
+                    {g.map((c, j) => (
+                      <HandCard key={c} card={c} w={34} className="absolute top-0" style={{ left: j * 16 }} />
+                    ))}
+                  </div>
+                  <div className="mt-0.5 text-center text-[10px] font-bold text-[#F3D98B]">{ar(meldPoints(asMeld(g)!))}</div>
+                </button>
+              );
+            })}
           </div>
-          <div className="mt-4 flex gap-2">
-            <button type="button" onClick={confirmLay} className="flex-1 rounded-full bg-[#D4AF37] py-2 font-black text-[#1A1206]">
-              موافق، نزّل
+          <div className={`mt-3 text-center text-lg font-black ${opened || chosenPts >= OPEN_MIN ? 'text-[#B8F0C3]' : 'text-[#F3D98B]'}`}>
+            {opened ? `المجموع ${ar(chosenPts)}` : `المجموع ${ar(chosenPts)} / ${ar(OPEN_MIN)}`}
+          </div>
+          {!opened && chosenPts < OPEN_MIN && <div className="text-center text-xs text-[#FF9C8F]">ناقصك {ar(OPEN_MIN - chosenPts)}</div>}
+          {chosenLeaves < 1 && <div className="text-center text-xs text-[#FF9C8F]">لازم تخلي ورقة للنار</div>}
+          <div className="mt-3 flex gap-2">
+            <button type="button" disabled={!layReady} onClick={confirmLay} className="flex-1 rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206] disabled:opacity-40">
+              انزل
             </button>
-            <button type="button" onClick={() => setSheet(null)} className="flex-1 rounded-full bg-white/10 py-2 font-bold">
+            <button type="button" onClick={() => setSheet(null)} className="flex-1 rounded-full bg-white/10 py-2.5 font-bold">
               رجوع
             </button>
           </div>
         </Modal>
       )}
+      {sheet === 'finish' && finishKind && (
+        <Modal onClose={() => setSheet(null)}>
+          <div className="text-center text-xl font-black text-[#FFB347]">
+            {{ hand: 'تهنّد؟', ajkari: 'أجكري؟', amkari: 'أمكري؟', khalsa: 'تخلّص؟' }[finishKind]}
+          </div>
+          <p className="mt-1 text-center text-xs text-[#E8DAC6]">
+            {finishKind === 'khalsa'
+              ? 'تنزّل بيراتك وترمي آخر ورقة، ويخلص الدور.'
+              : 'ورقك كله ينكشف للكل، ويخلص الدور. بدون رقم وبدون نزول قبله.'}
+          </p>
+          <div className="mt-3 flex flex-wrap items-end justify-center gap-2" dir="ltr">
+            {groups.map((g, gi) => (
+              <div key={gi} className="rounded-lg p-1" style={{ boxShadow: `0 0 0 2px ${GROUP_COLORS[gi % GROUP_COLORS.length]}` }}>
+                <div className="relative" style={{ width: 30 + (g.length - 1) * 14, height: 45 }}>
+                  {g.map((c, j) => (
+                    <HandCard key={c} card={c} w={30} className="absolute top-0" style={{ left: j * 14 }} />
+                  ))}
+                </div>
+              </div>
+            ))}
+            <div className="flex items-end gap-1 rounded-lg bg-[#7A1E12]/60 p-1">
+              {leftover.map((c) => (
+                <HandCard key={c} card={c} w={30} />
+              ))}
+              <span className="text-[10px]">🔥</span>
+            </div>
+          </div>
+          <div className="mt-4 flex gap-2">
+            <button type="button" onClick={confirmFinish} className="flex-1 rounded-full bg-gradient-to-b from-[#FFB347] to-[#E2572B] py-2.5 font-black text-white">
+              {FINISH_BTN[finishKind]}
+            </button>
+            <button type="button" onClick={() => setSheet(null)} className="flex-1 rounded-full bg-white/10 py-2.5 font-bold">
+              رجوع
+            </button>
+          </div>
+        </Modal>
+      )}
+      {sheet === 'help' && <HelpSheet onClose={() => setSheet(null)} />}
       {sheet === 'leave' && !remote && (
         <Modal onClose={() => setSheet(null)}>
           <div className="text-center text-base font-extrabold">تطلع من الطاولة؟</div>
@@ -1137,6 +1375,48 @@ const Modal: React.FC<{ onClose?: () => void; children: React.ReactNode }> = ({ 
       {children}
     </div>
   </div>
+);
+
+const HELP_KEY = 'alemara:hand:help:v1';
+
+/** «كيف ألعب»: الخطوات بالترتيب، والتخليصات، والنقاط. */
+const HelpSheet: React.FC<{ onClose: () => void }> = ({ onClose }) => (
+  <Modal onClose={onClose}>
+    <div className="text-center text-lg font-black text-[#F3D98B]">كيف تلعب الهاند</div>
+    <ol className="mt-2 space-y-1.5 text-[13px] leading-relaxed">
+      <li>
+        <b>١. رتّب ورقك:</b> اسحب الورقة بإصبعك وحطها جنب أخواتها. أول ما يصير ٣ ورق أو أكثر بير صحيح يتحوّط بإطار ملوّن. تقدر ترتب وأنت تنتظر دورك.
+      </li>
+      <li>
+        <b>٢. البير:</b> نفس الرقم بأشكال مختلفة (٧♠ ٧♥ ٧♦)، أو أرقام ورا بعض بنفس الشكل (٤♣ ٥♣ ٦♣). الجوكر ياخذ مكان أي ورقة.
+      </li>
+      <li>
+        <b>٣. بدورك اسحب:</b> من الكومة، أو خذ ورقة النار (بس لو بتنزّل فيها).
+      </li>
+      <li>
+        <b>٤. انزل:</b> أول نزول مجموعه ٧٥ أو أكثر. اضغط «انزل» واختر البيرات.
+      </li>
+      <li>
+        <b>٥. حشّ:</b> بعد ما تنزل، اختر ورقة واضغط على أي بير بالطاولة يركب عليه. وتقدر تسحب الجوكر لو عندك الورقة اللي مكانه.
+      </li>
+      <li>
+        <b>٦. ارمِ:</b> كل دور يخلص بورقة للنار: اختر ورقة واضغط «ارمِ» أو اضغط النار.
+      </li>
+    </ol>
+    <div className="mt-3 rounded-2xl bg-white/5 p-2.5 text-[12.5px] leading-relaxed">
+      <b className="text-[#FFB347]">التخليص بضغطة:</b> لو كل ورقك صار بيرات وبقت ورقة وحدة، زر «انزل» يصير:
+      <br />• <b>هند</b>: ما نزلت قبل، وآخر ورقة عادية (بدون رقم).
+      <br />• <b>أجكري</b>: هند وآخر ورقة جوكر.
+      <br />• <b>أمكري</b>: هند وتبقى معك الجوكرين.
+      <br />• <b>خلّص</b>: نازل من قبل وكمّلت ورقك.
+    </div>
+    <div className="mt-2 rounded-2xl bg-white/5 p-2.5 text-[12px] leading-relaxed text-[#E8DAC6]">
+      <b className="text-[#F3D98B]">النقاط:</b> سبعة أدوار والأقل يفوز. الفايز: خالصة −٣٠، هند −٦٠، أجكري −١٢٠، أمكري −٢٤٠. اللي ما نزل ينحسب عليه ٥٠ (والهند ٢٠٠، والأجكري ٤٠٠، والأمكري ٨٠٠)، واللي نزل مجموع ورقه (ويتضاعف مع الهند والأجكري والأمكري).
+    </div>
+    <button type="button" onClick={onClose} className="mt-3 w-full rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206]">
+      فهمت
+    </button>
+  </Modal>
 );
 
 const RoundSheet: React.FC<{

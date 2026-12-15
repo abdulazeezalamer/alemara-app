@@ -31,6 +31,11 @@ export const handSfx = {
     [880, 1175, 1568, 2093].forEach((f, i) => tone('triangle', f, f * 1.01, 0.1, 0.06, i * 0.06));
     hiss(0.3, 0.05, 6000, 0.5, 0, 'highpass');
   },
+  /** بير جديد تركّب باليد: لمعة صغيرة */
+  meld() {
+    [1047, 1319, 1568].forEach((f, i) => tone('triangle', f, f, 0.09, 0.05, i * 0.05));
+    buzz(15);
+  },
   select() {
     tone('square', 1500, 1300, 0.025, 0.025);
   },
