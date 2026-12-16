@@ -5,7 +5,10 @@ import { ac, settings } from '../plot4/sfx';
  * الملف ينحمّل أول مرة تختاره بس (مو مع التطبيق)، وينحفظ بالذاكرة لين تسكّر.
  */
 
-export const TRACKS = [{ id: 'track1', name: 'جلسة الديوانية', src: '/hand/music/track1.m4a' }] as const;
+export const TRACKS = [
+  { id: 'track1', name: 'جلسة الديوانية', src: '/hand/music/track1.m4a' },
+  { id: 'track2', name: 'سمرة الليل', src: '/hand/music/track2.m4a' },
+] as const;
 export type TrackId = 'off' | (typeof TRACKS)[number]['id'];
 
 const KEY = 'alemara:hand:music';
