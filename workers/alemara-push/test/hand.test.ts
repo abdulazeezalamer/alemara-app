@@ -324,6 +324,63 @@ t('الأجكري والأمكري بضغطة، والنازل يخلّص خال
   assert.equal(s4.history[s4.history.length - 1].kind, 'khalsa');
 });
 
+// اللون الواحد والطردة وثلاث جواكر (عزيز، ١٦ ديسمبر). الأشكال: 0 سبيت 1 كوبة 2 دينار 3 سينك
+const RED14 = [
+  [c(1, 1), c(2, 1), c(3, 1), c(4, 1), c(5, 1)],
+  [c(6, 2), c(7, 2), c(8, 2)],
+  [c(9, 1), c(10, 1), c(11, 1)],
+  [c(11, 2), c(12, 2), c(13, 2)],
+];
+const outWith = (melds: Card[][], discard: Card[]) => {
+  let st = setup([[...melds.flat(), ...discard], [c(3, 3)]]);
+  st.ts.drew = true;
+  st = must(apply(st, 0, { t: 'out', melds, discard }));
+  return st;
+};
+const lastR = (st: GameState) => st.history[st.history.length - 1];
+
+t('اللون الواحد: أجكري، ومع الجوكر أمكري، ومع الجوكرين ثلاث جواكر', () => {
+  let st = outWith(RED14, [c(2, 2)]);
+  assert.equal(lastR(st).kind, 'ajkari');
+  assert.equal(lastR(st).tone, 'red');
+  // ورقة النار من لون ثاني: هند عادية
+  st = outWith(RED14, [c(2, 0)]);
+  assert.equal(lastR(st).kind, 'hand');
+  st = outWith(RED14, [J1]);
+  assert.equal(lastR(st).kind, 'amkari');
+  const red13 = [[c(1, 1), c(2, 1), c(3, 1), c(4, 1)], ...RED14.slice(1)];
+  st = outWith(red13, [J1, J2]);
+  assert.equal(lastR(st).kind, 'three');
+  assert.deepEqual(lastR(st).delta, [-360, 2400]);
+  // فيه ثلاثي: ما هو لون حتى لو كله أحمر
+  const withSet = [[c(7, 1), c(7, 2), c(7, 1, 1)], ...RED14.slice(0, 1)];
+  void withSet;
+  // جوكر داخل السلسلة عادي
+  const jIn = [[c(1, 1), J2, c(3, 1), c(4, 1), c(5, 1)], ...RED14.slice(1)];
+  st = outWith(jIn, [c(2, 2)]);
+  assert.equal(lastR(st).kind, 'ajkari');
+});
+
+t('الطردة: نقشة وحدة تنهي اللعبة ويفوز صاحبها', () => {
+  const hearts = [
+    [c(1, 1), c(2, 1), c(3, 1), c(4, 1), c(5, 1), c(6, 1), c(7, 1), c(8, 1)],
+    [c(9, 1), c(10, 1), c(11, 1)],
+    [c(5, 1, 1), c(6, 1, 1), c(7, 1, 1)],
+  ];
+  let st = outWith(hearts, [c(12, 1)]);
+  assert.equal(lastR(st).kind, 'tarda');
+  assert.equal(st.phase, 'over');
+  assert.equal(st.round, 1);
+  const w = st.last && st.last.t === 'over' ? st.last.winners : [];
+  assert.deepEqual(w, [0]);
+  // الأخيرة جوكر: بعد طردة
+  st = outWith(hearts, [J1]);
+  assert.equal(lastR(st).kind, 'tarda');
+  // الأخيرة من نقشة ثانية بس نفس اللون: أجكري لون
+  st = outWith(hearts, [c(12, 2)]);
+  assert.equal(lastR(st).kind, 'ajkari');
+});
+
 t('ورقة النار لازم تنزل فيها (١٦ ديسمبر)', () => {
   // سحب ٩♦ من النار ونزّل بيرات ثانية بدونها: ما يقدر يرمي لين يستخدمها أو يرجّعها
   const melds = [[c(13, 0), c(13, 1), c(13, 2)], [c(10, 3), c(11, 3), c(12, 3)], [c(9, 0), c(9, 1), c(9, 3)]];

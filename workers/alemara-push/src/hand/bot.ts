@@ -30,13 +30,17 @@ export function candidateMelds(hand: Card[]): Card[][] {
     }
   }
   // سلاسل: لكل شكل
+  // الورق دستين: نبني السلاسل مرة بالنسخة الأولى من كل ورقة ومرة بالثانية، عشان سلسلتين من نفس الشكل (مثل ٥ ٦ ٧ كوبة مرتين) تنشاف
+  const seen = new Set<string>();
   for (let s = 0; s < 4; s += 1) {
-    const cards = nat.filter((c) => suitOf(c) === s);
+   const cards = nat.filter((c) => suitOf(c) === s);
+   for (const prefer of [0, 1]) {
     const byVal = new Map<number, Card>();
     for (const c of cards) {
       const r = rankOf(c);
-      if (!byVal.has(r)) byVal.set(r, c);
-      if (r === 1 && !byVal.has(14)) byVal.set(14, c);
+      const mine = Math.floor(c / 52) === prefer;
+      if (!byVal.has(r) || mine) byVal.set(r, c);
+      if (r === 1 && (!byVal.has(14) || mine)) byVal.set(14, c);
     }
     for (let start = 1; start <= 12; start += 1) {
       const seq: Card[] = [];
@@ -49,17 +53,24 @@ export function candidateMelds(hand: Card[]): Card[][] {
           seq.push(js.shift() as Card);
           usedJ += 1;
         } else break;
-        if (seq.length >= 3 && !isJoker(seq[seq.length - 1]) && asMeld(seq)) out.push(seq.slice());
+        if (seq.length >= 3 && !isJoker(seq[seq.length - 1]) && asMeld(seq)) {
+          const k = seq.join(',');
+          if (!seen.has(k)) {
+            seen.add(k);
+            out.push(seq.slice());
+          }
+        }
       }
     }
+   }
   }
   return out;
 }
 
 /** أفضل تقسيم لورق اليد على بيرات (ما يتكرر الورق). الهدف: أكثر ورق، وبعده أعلى قيمة. */
-export function bestPartition(hand: Card[], opts: { keep?: number } = {}): { melds: Card[][]; points: number; covered: number } {
+export function bestPartition(hand: Card[], opts: { keep?: number; runsOnly?: boolean } = {}): { melds: Card[][]; points: number; covered: number } {
   const keep = opts.keep ?? 1;
-  const cands = candidateMelds(hand)
+  const cands = candidateMelds(hand).filter((m) => !opts.runsOnly || asMeld(m)?.kind === 'run')
     .map((m) => ({ m, mask: m.reduce((a, c) => a | (1 << hand.indexOf(c)), 0), pts: meldPoints(asMeld(m)!) }))
     .filter((x) => x.m.every((c) => hand.indexOf(c) >= 0) && new Set(x.m).size === x.m.length);
   const n = hand.length;

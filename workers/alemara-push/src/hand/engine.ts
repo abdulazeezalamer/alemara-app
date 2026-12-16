@@ -220,14 +220,43 @@ export function swapJoker(m: Meld, give: Card[]): { meld: Meld; jokers: Card[] }
 
 /* ------------------------------------------------------------------ اللعبة */
 
-export type FinishKind = 'khalsa' | 'hand' | 'ajkari' | 'amkari';
-export const FINISH_NAMES: Record<FinishKind, string> = { khalsa: 'خالصة', hand: 'هند', ajkari: 'أجكري', amkari: 'أمكري' };
+export type FinishKind = 'khalsa' | 'hand' | 'ajkari' | 'amkari' | 'three' | 'tarda';
+export const FINISH_NAMES: Record<FinishKind, string> = { khalsa: 'خالصة', hand: 'هند', ajkari: 'أجكري', amkari: 'أمكري', three: 'ثلاث جواكر', tarda: 'طردة' };
+/** الترتيب من الأصغر للأكبر */
+export const FINISH_RANK: Record<FinishKind, number> = { khalsa: 0, hand: 1, ajkari: 2, amkari: 3, three: 4, tarda: 5 };
+export type Tone = 'red' | 'black';
+
+/**
+ * نوع التخليصة (عزيز، ١٦ ديسمبر). كله لما يخلّص مرة وحدة بدون نزول قبل (هند):
+ * - عادية + ورقة = هند، + جوكر = أجكري، + جوكرين = أمكري.
+ * - لون واحد (كل البيرات سلاسل، وكل الورق العادي فيها وبالنار من لون واحد):
+ *   + ورقة من نفس اللون = أجكري، + جوكر = أمكري، + جوكرين = ثلاث جواكر.
+ * - نقشة وحدة (نفس الشي من نقشة وحدة): طردة، تنهي اللعبة ويفوز.
+ * ورقة النار من لون ثاني = ما ينحسب لون.
+ */
+export function classifyOut(melds: { kind: 'run' | 'set'; cards: Card[] }[], discard: Card[], hand: boolean): { kind: FinishKind; tone: Tone | null } {
+  if (!hand) return { kind: 'khalsa', tone: null };
+  const jokers = discard.filter(isJoker).length;
+  const plain: FinishKind = jokers === 2 ? 'amkari' : jokers === 1 ? 'ajkari' : 'hand';
+  if (!melds.length || !melds.every((m) => m.kind === 'run')) return { kind: plain, tone: null };
+  const nat = [...melds.flatMap((m) => m.cards), ...discard].filter((c) => !isJoker(c));
+  if (!nat.length) return { kind: plain, tone: null };
+  const red = isRed(nat[0]);
+  if (!nat.every((c) => isRed(c) === red)) return { kind: plain, tone: null };
+  const tone: Tone = red ? 'red' : 'black';
+  if (nat.every((c) => suitOf(c) === suitOf(nat[0]))) return { kind: 'tarda', tone };
+  return { kind: jokers === 2 ? 'three' : jokers === 1 ? 'amkari' : 'ajkari', tone };
+}
 /** الفايز بالناقص، وكل خصم مو نازل بالزايد، والنازل مجموع ورقه × المضاعف. */
 export const SCORE_TABLE: Record<FinishKind, { winner: number; unopened: number; mult: number }> = {
   khalsa: { winner: -30, unopened: 50, mult: 1 },
   hand: { winner: -60, unopened: 200, mult: 2 },
   ajkari: { winner: -120, unopened: 400, mult: 4 },
   amkari: { winner: -240, unopened: 800, mult: 8 },
+  // ثلاث مرات الأجكري للفايز، وثلاث مرات الأمكري على اللي مو نازل (عزيز)
+  three: { winner: -360, unopened: 2400, mult: 12 },
+  // الطردة تنهي اللعبة ويفوز صاحبها مهما كانت النقاط (الحساب نفس ثلاث جواكر عشان الجدول)
+  tarda: { winner: -360, unopened: 2400, mult: 12 },
 };
 export const OPEN_MIN = 75;
 /** كم لازم ينزل الحين: ٧٥، ولو أحد نزل قبل بهالدور لازم يزيد عليه (عزيز، ١٦ ديسمبر) */
@@ -248,6 +277,8 @@ export interface RoundResult {
   round: number;
   finisher: number;
   kind: FinishKind;
+  /** لو خلّص باللون الواحد (أحمر/أسود) */
+  tone?: Tone | null;
   /** لكل لاعب: كم انحسب عليه بهالدور */
   delta: number[];
   /** لكل لاعب: نازل ولا لا، ومجموع ورقه */
@@ -273,6 +304,8 @@ export interface GameState {
   botLevel?: BotLevel;
   /** لعبة تجربة (ما تنحسب نقاطها) */
   practice?: boolean;
+  /** اللي سوى طردة (اللعبة انتهت عليها) */
+  tarda?: number | null;
   seed: number;
   players: 2 | 4;
   seats: Seat[];
@@ -514,7 +547,7 @@ export function apply(prev: GameState, seat: number, a: Action): GameState | str
       me.hand = h;
       st.fire.push(a.card);
       st.last = { t: 'discard', seat, cards: [a.card] };
-      if (!h.length) return finishRound(st, seat, isJoker(a.card) ? 'joker' : 'card');
+      if (!h.length) return finishRound(st, seat, [a.card]);
       return endTurn(st);
     }
     case 'out': {
@@ -551,7 +584,7 @@ export function apply(prev: GameState, seat: number, a: Action): GameState | str
       ts.laid = true;
       st.fire.push(...a.discard);
       st.last = { t: 'lay', seat, melds: ids, opened: opening, points };
-      return finishRound(st, seat, two ? 'two-jokers' : isJoker(a.discard[0]) ? 'joker' : 'card');
+      return finishRound(st, seat, a.discard);
     }
     case 'discard2': {
       if (!ts.drew) return 'اسحب أول';
@@ -564,7 +597,7 @@ export function apply(prev: GameState, seat: number, a: Action): GameState | str
       me.hand = h;
       st.fire.push(x, y);
       st.last = { t: 'discard', seat, cards: [x, y] };
-      return finishRound(st, seat, 'two-jokers');
+      return finishRound(st, seat, [x, y]);
     }
   }
   return 'حركة مو معروفة';
@@ -598,9 +631,10 @@ function endTurn(st: GameState): GameState {
   return st;
 }
 
-function finishRound(st: GameState, seat: number, how: 'card' | 'joker' | 'two-jokers'): GameState {
+function finishRound(st: GameState, seat: number, discard: Card[]): GameState {
   const hand = isHandTurn(st, seat);
-  const kind: FinishKind = !hand ? 'khalsa' : how === 'two-jokers' ? 'amkari' : how === 'joker' ? 'ajkari' : 'hand';
+  // بالهند كل البيرات نزلت بهالدور (ما كان نازل قبل)
+  const { kind, tone } = classifyOut(hand ? st.melds.filter((m) => m.owner === seat) : [], discard, hand);
   const sc = SCORE_TABLE[kind];
   const n = st.players;
   const delta = Array(n).fill(0) as number[];
@@ -618,15 +652,22 @@ function finishRound(st: GameState, seat: number, how: 'card' | 'joker' | 'two-j
     delta[seat] = sc.winner;
   }
   for (let i = 0; i < n; i += 1) st.scores[i] += delta[i];
-  st.history.push({ round: st.round, finisher: seat, kind, delta, detail });
+  st.history.push({ round: st.round, finisher: seat, kind, tone, delta, detail });
   st.last = { t: 'finish', seat, kind };
-  st.phase = st.round >= ROUNDS ? 'over' : 'roundEnd';
+  // الطردة تنهي اللعبة كلها
+  if (kind === 'tarda') st.tarda = seat;
+  st.phase = st.round >= ROUNDS || kind === 'tarda' ? 'over' : 'roundEnd';
   if (st.phase === 'over') st.last = { t: 'over', winners: winners(st) };
   return st;
 }
 
 /** الأقل نقاط يفوز (وبالفرق: الفريق كامل). */
 export function winners(st: GameState): number[] {
+  // الطردة: صاحبها (وشريكه) يفوزون مهما كانت النقاط
+  if (st.tarda !== undefined && st.tarda !== null) {
+    const team = teamOf(st, st.tarda);
+    return st.scores.map((_, i) => (teamOf(st, i) === team ? i : -1)).filter((i) => i >= 0);
+  }
   const min = Math.min(...st.scores);
   return st.scores.map((s, i) => (s === min ? i : -1)).filter((i) => i >= 0);
 }
