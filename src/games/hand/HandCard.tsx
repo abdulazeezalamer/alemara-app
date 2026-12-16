@@ -62,11 +62,13 @@ export const HandCard: React.FC<{
   selected?: boolean;
   /** ورقة جديدة (سحبها توه) */
   fresh?: boolean;
+  /** تكبير الزاوية (الرقم والشكل) للورق الصغير المتراكب */
+  cornerScale?: number;
   dim?: boolean;
   className?: string;
   style?: React.CSSProperties;
   onClick?: () => void;
-}> = ({ card, w, faceDown, selected, fresh, dim, className = '', style, onClick }) => {
+}> = ({ card, w, faceDown, selected, fresh, dim, className = '', style, onClick, cornerScale = 1 }) => {
   const h = w * 1.5;
   const radius = w * 0.08;
   const base: React.CSSProperties = {
@@ -127,7 +129,7 @@ export const HandCard: React.FC<{
           ))}
         </div>
       )}
-      <Corner c={card} w={w} boxed={!!FACE_IMG[r]} />
+      <Corner c={card} w={w * cornerScale} boxed={!!FACE_IMG[r] || cornerScale > 1} />
       <Corner c={card} w={w} flip boxed={!!FACE_IMG[r]} />
     </div>
   );

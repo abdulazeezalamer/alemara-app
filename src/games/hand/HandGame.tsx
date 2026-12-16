@@ -287,23 +287,68 @@ const Opponent: React.FC<{
 };
 
 /** بير على الطاولة (ورق صغير متداخل). */
-const MeldView: React.FC<{ m: Meld; mine: boolean; ownerName: string; onTap?: () => void; armed: boolean; w?: number }> = ({ m, mine, ownerName, onTap, armed, w = 28 }) => {
-  const step = Math.round(w * 0.5);
+const MeldView: React.FC<{
+  m: Meld;
+  mine: boolean;
+  ownerName: string;
+  onTap?: () => void;
+  armed: boolean;
+  w?: number;
+  /** أعرض شي يقدر ياخذه (الجنبين ضيقين): يتراكب أكثر، ولو ما كفى ينقسم صفين */
+  maxW?: number;
+  /** مسكة تكبّر */
+  onZoom?: (m: Meld | null) => void;
+}> = ({ m, mine, ownerName, onTap, armed, w = 28, maxW, onZoom }) => {
   // الثلاثي يطلع مرتب بالأشكال (السلسلة مرتبة أصلاً من المحرك)
   const shown = m.kind === 'set' ? canonGroup(m.cards) : m.cards;
+  const n = shown.length;
+  const cs = w < 40 ? 1.3 : 1.1;
+  const minStep = w * 0.27 * cs + w * 0.07;
+  const room = (maxW ?? Infinity) - 8;
+  // كم ورقة تكفي بالصف لو تراكبت لين تبين الزاوية بس
+  const fit = Math.max(3, Math.floor((room - w) / minStep) + 1);
+  const lines = n > fit ? 2 : 1;
+  const perLine = Math.ceil(n / lines);
+  const step = perLine > 1 ? Math.min(w * 0.5, Math.max(minStep, (room - w) / (perLine - 1))) : 0;
+  const lineH = w * 1.5;
+  const lineGap = w * 0.55;
+  const press = useRef<{ t: number; fired: boolean } | null>(null);
+  const endPress = () => {
+    if (press.current) window.clearTimeout(press.current.t);
+    if (press.current?.fired) onZoom?.(null);
+  };
   return (
     <button
       type="button"
-      onClick={onTap}
-      disabled={!onTap}
+      onClick={() => {
+        const fired = press.current?.fired;
+        press.current = null;
+        if (!fired) onTap?.();
+      }}
+      onPointerDown={() => {
+        if (!onZoom) return;
+        const st = { t: 0, fired: false };
+        st.t = window.setTimeout(() => {
+          st.fired = true;
+          onZoom(m);
+        }, 380);
+        press.current = st;
+      }}
+      onPointerUp={endPress}
+      onPointerCancel={endPress}
+      onPointerLeave={endPress}
+      onContextMenu={(e) => e.preventDefault()}
       data-meld={m.id}
-      className={`hand-pop relative shrink-0 rounded-lg p-1 pb-3 text-right transition ${armed ? 'hand-pulse bg-[#6FE0A0]/20 ring-2 ring-[#6FE0A0]' : ''}`}
+      className={`hand-pop relative shrink-0 select-none rounded-lg p-1 pb-3 text-right transition ${armed ? 'hand-pulse bg-[#6FE0A0]/20 ring-2 ring-[#6FE0A0]' : ''}`}
+      style={{ WebkitTouchCallout: 'none' }}
       aria-label={`بير ${ownerName}`}
     >
-      <div className="relative" dir="ltr" style={{ width: w + (m.cards.length - 1) * step, height: w * 1.5 }}>
-        {shown.map((c, k) => (
-          <HandCard key={c} card={c} w={w} className="absolute top-0" style={{ left: k * step }} />
-        ))}
+      <div className="relative" dir="ltr" style={{ width: w + (perLine - 1) * step, height: lineH + (lines - 1) * lineGap }}>
+        {shown.map((c, k) => {
+          const line = Math.floor(k / perLine);
+          const col = k % perLine;
+          return <HandCard key={c} card={c} w={w} cornerScale={cs} className="absolute" style={{ left: col * step, top: line * lineGap }} />;
+        })}
       </div>
       <span
         className={`absolute bottom-0 left-1 right-1 truncate text-center text-[8.5px] font-bold ${mine ? 'text-[#F3D98B]' : 'text-[#BFD8EA]'}`}
@@ -321,100 +366,123 @@ const MeldView: React.FC<{ m: Meld; mine: boolean; ownerName: string; onTap?: ()
 /** ألوان البيرات (علامة الزاوية والإطار) */
 const GROUP_COLORS = ['#F3D98B', '#6FE0A0', '#7CC4FF', '#FF9C8F', '#D9A6FF', '#FFC46B'];
 
-/**
- * البيرات من ترتيب اللاعب: الورق المتجاور اللي يكوّن بير صحيح (٣ أو أكثر).
- * من اليسار لليمين، وكل مرة ناخذ أطول بير يبدأ من هالورقة. فاللاعب هو اللي يقرر الورقة لأي بير بترتيبه.
- */
-export function groupsFromOrder(order: Card[]): Card[][] {
-  const out: Card[][] = [];
+/** كم ورقة بالصف الواحد (يتراكب أكثر كل ما زاد، والزاوية تبقى باينة) */
+export const ROW_MAX = 11;
+export type Rows = [Card[], Card[]];
+/** آخر ورقة نزّلها اللاعب، وجنب أي ورقة نزلها (عشان لو التقسيمتين نفس العدد، تروح لقصده) */
+export type DropHint = { card: Card; anchor: Card | null } | null;
+
+/** أول الدور أو بعد الترتيب: تقريباً نص فوق ونص تحت، بدون ما ينقسم بير بين الصفين */
+export function splitRows(cards: Card[]): Rows {
+  const n = cards.length;
+  const half = Math.min(ROW_MAX, Math.ceil(n / 2));
+  // حدود البيرات بالترتيب (لو كله صف واحد)
+  const inside = new Set<number>();
   let i = 0;
-  while (i < order.length) {
-    let best = 0;
-    for (let j = order.length; j >= i + 3; j -= 1) {
-      if (asMeld(order.slice(i, j))) {
-        best = j;
-        break;
-      }
-    }
-    if (best) {
-      out.push(order.slice(i, best));
-      i = best;
-    } else i += 1;
+  for (const g of partitionRow(cards)) {
+    const st = cards.indexOf(g[0], i);
+    for (let k = st + 1; k < st + g.length; k += 1) inside.add(k);
+    i = st + g.length;
   }
-  return out;
+  // أقرب قطع للنص ما يقع داخل بير، وكل صف ما يزيد عن ١١
+  let cut = half;
+  for (let d = 0; d <= n; d += 1) {
+    const cands = [half - d, half + d].filter((c) => c >= Math.max(0, n - ROW_MAX) && c <= Math.min(ROW_MAX, n));
+    const ok = cands.find((c) => !inside.has(c));
+    if (ok !== undefined) {
+      cut = ok;
+      break;
+    }
+  }
+  return [cards.slice(0, cut), cards.slice(cut)];
+}
+
+/**
+ * بيرات صف واحد: الورق المتجاور اللي يكوّن بير (٣ أو أكثر).
+ * نختار التقسيمة اللي تدخّل أكثر ورق ببيرات (مو أطول بير من اليسار)، وبعدها الأقل بيرات،
+ * وبعدها اللي الورقة اللي نزلتها توه مع الورقة اللي نزلتها جنبها.
+ */
+export function partitionRow(row: Card[], hint: DropHint = null): Card[][] {
+  const n = row.length;
+  const best: { s: number; g: [number, number][] }[] = new Array(n + 1);
+  best[n] = { s: 0, g: [] };
+  for (let i = n - 1; i >= 0; i -= 1) {
+    let b = { s: best[i + 1].s, g: best[i + 1].g };
+    for (let j = i + 3; j <= n; j += 1) {
+      const seg = row.slice(i, j);
+      if (!asMeld(seg)) continue;
+      let sc = (j - i) * 100 - 2 + best[j].s;
+      if (hint && hint.anchor !== null && seg.includes(hint.card) && seg.includes(hint.anchor)) sc += 1;
+      if (sc > b.s) b = { s: sc, g: [[i, j], ...best[j].g] };
+    }
+    best[i] = b;
+  }
+  return best[0].g.map(([i, j]) => row.slice(i, j));
+}
+
+/** البيرات من الصفين (كل صف لحاله: البير ما يكمل من صف للثاني) */
+export function groupsFromRows(rows: Rows, hint: DropHint = null): Card[][] {
+  return [...partitionRow(rows[0], hint), ...partitionRow(rows[1], hint)];
 }
 
 const groupKey = (g: Card[]) => g.slice().sort((x, y) => x - y).join('-');
 
 const MyHand: React.FC<{
-  cards: Card[];
+  rows: Rows;
   groups: Card[][];
   selected: Set<Card>;
-  fresh: Card | null;
+  /** ورقة السحب (ضو يدور حولها لين تلمسها): وردي من الكومة، برتقالي من النار */
+  glow: Map<Card, 'draw' | 'fire'>;
   onToggle: (c: Card) => void;
-  onReorder: (next: Card[]) => void;
+  /** نزّلت الورقة بالصف r قبل الورقة رقم idx (من غير الورقة نفسها)، وجنب anchor */
+  onMove: (c: Card, r: 0 | 1, idx: number, anchor: Card | null) => void;
+  onTouch: (c: Card) => void;
   /** سحب ورقة وحطها على بير بالطاولة = تحشية */
   onDropMeld?: (c: Card, meldId: number) => void;
   onDragCard?: (c: Card | null) => void;
-}> = ({ cards, groups, selected, fresh, onToggle, onReorder, onDropMeld, onDragCard }) => {
+}> = ({ rows, groups, selected, glow, onToggle, onMove, onTouch, onDropMeld, onDragCard }) => {
   const [box, W] = useBoxWidth<HTMLDivElement>();
-  const n = cards.length;
   const w = Math.max(46, Math.min(80, W / 5.4));
   const h = w * 1.5;
   const GAP = Math.max(5, w * 0.1);
+  const rowY = [0, h * 0.56];
 
-  // قطع: كل بير قطعة، وكل ورقة برّه البيرات قطعة
   const groupOf = new Map<Card, number>();
   groups.forEach((g, gi) => g.forEach((c) => groupOf.set(c, gi)));
-  const segs: Card[][] = [];
-  for (let i = 0; i < n; ) {
-    const gi = groupOf.get(cards[i]);
-    if (gi !== undefined) {
-      const g = groups[gi];
-      segs.push(cards.slice(i, i + g.length));
-      i += g.length;
-    } else {
-      segs.push([cards[i]]);
-      i += 1;
-    }
-  }
-  // صفين مثل الورق باليد: نقسم عند حد قطعة، والبير ما ينقسم
-  const target = Math.ceil(n / 2);
-  const rows: Card[][][] = [[], []];
-  let count = 0;
-  for (const sg of segs) {
-    const r = count >= target || (count > 0 && count + sg.length > target + 1) ? 1 : 0;
-    rows[r].push(sg);
-    if (r === 0) count += sg.length;
-  }
-  if (!rows[1].length && rows[0].length > 1 && n > 8) rows[1].push(rows[0].pop() as Card[]);
 
-  // أماكن الورق
-  const pos = new Map<Card, { x: number; y: number; row: number }>();
+  // أماكن الورق: كل صف لحاله، وبين البيرات فراغ صغير
+  const pos = new Map<Card, { x: number; y: number; row: 0 | 1 }>();
   const frames: Array<{ gi: number; x: number; y: number; wd: number }> = [];
-  const rowY = [0, h * 0.56];
-  rows.forEach((rsegs, r) => {
-    const cnt = rsegs.reduce((a, g) => a + g.length, 0);
+  const steps: number[] = [0, 0];
+  rows.forEach((row, r) => {
+    const segs: Card[][] = [];
+    for (let i = 0; i < row.length; ) {
+      const gi = groupOf.get(row[i]);
+      const len = gi !== undefined && groups[gi][0] === row[i] ? groups[gi].length : 1;
+      segs.push(row.slice(i, i + len));
+      i += len;
+    }
+    const cnt = row.length;
     if (!cnt) return;
-    const gaps = Math.max(0, rsegs.length - 1) * GAP;
+    const gaps = Math.max(0, segs.length - 1) * GAP;
     const step = cnt > 1 ? Math.min(w * 0.74, (W - w - gaps) / (cnt - 1)) : 0;
+    steps[r] = step;
     const total = w + step * (cnt - 1) + gaps;
     let x = (W - total) / 2;
-    rsegs.forEach((sg, si) => {
+    segs.forEach((sg, si) => {
       const x0 = x;
       sg.forEach((c, k) => {
-        pos.set(c, { x, y: rowY[r], row: r });
+        pos.set(c, { x, y: rowY[r], row: r as 0 | 1 });
         if (k < sg.length - 1) x += step;
       });
       const gi = groupOf.get(sg[0]);
-      // الإطار يوقف قبل القطعة اللي بعده (الورق متراكب) إلا آخر قطعة بالصف
-      const lastInRow = si === rsegs.length - 1;
+      const lastInRow = si === segs.length - 1;
       if (gi !== undefined && sg.length > 1) frames.push({ gi, x: x0, y: rowY[r], wd: x - x0 + (lastInRow ? w : Math.min(w, step + GAP / 2)) });
-      if (si < rsegs.length - 1) x += step + GAP;
+      if (si < segs.length - 1) x += step + GAP;
     });
   });
 
-  // بير جديد انركّب: لمعة وصوت ورجّة
+  // بير جديد انركّب: لمعة وصوت (بعد ما تشيل إصبعك بس، لأن الورق ما يتحرك وأنت ساحب)
   const known = useRef<Set<string> | null>(null);
   const [shine, setShine] = useState<Set<string>>(new Set());
   const keys = groups.map(groupKey);
@@ -433,26 +501,41 @@ const MyHand: React.FC<{
 
   const drag = useRef<{ card: Card; x0: number; y0: number; moved: boolean; id: number } | null>(null);
   const [dragP, setDragP] = useState<{ card: Card; x: number; y: number } | null>(null);
+  /** وين بتنزل: الصف، وقبل أي ورقة، ومكان الخط الذهبي، والورقة اللي جنبها */
+  type Target = { row: 0 | 1; idx: number; x: number; anchor: Card | null; full: boolean };
+  const [target, setTarget] = useState<Target | null>(null);
 
-  const nearest = (x: number, y: number, except: Card) => {
-    let bestI = -1;
-    let bestD = Infinity;
-    cards.forEach((c, i) => {
-      if (c === except) return;
-      const p = pos.get(c);
-      if (!p) return;
-      const d = (p.x + w / 2 - x) ** 2 + ((p.y + h / 2 - y) * 1.6) ** 2;
-      if (d < bestD) {
-        bestD = d;
-        bestI = i;
+  const findTarget = (x: number, y: number, c: Card): Target => {
+    const row: 0 | 1 = y < rowY[1] + h * 0.22 ? 0 : 1;
+    const others = rows[row].filter((k) => k !== c);
+    const full = others.length >= ROW_MAX && !rows[row].includes(c);
+    // قبل أول ورقة نصها بعد الإصبع
+    const step = Math.max(steps[row], w * 0.3);
+    let idx = others.length;
+    for (let i = 0; i < others.length; i += 1) {
+      const p = pos.get(others[i]);
+      if (!p) continue;
+      const mid = p.x + Math.min(w, step) / 2;
+      if (x < mid) {
+        idx = i;
+        break;
       }
-    });
-    return bestI;
+    }
+    const left = idx > 0 ? others[idx - 1] : null;
+    const right = idx < others.length ? others[idx] : null;
+    const pl = left ? pos.get(left) : null;
+    const pr = right ? pos.get(right) : null;
+    const lx = pr ? pr.x - 2 : pl ? pl.x + Math.min(w, step) + 2 : W / 2;
+    // الورقة اللي جنبها: الأقرب للإصبع
+    let anchor: Card | null = left ?? right;
+    if (pl && pr) anchor = Math.abs(x - (pl.x + Math.min(w, step) / 2)) <= Math.abs(x - (pr.x + Math.min(w, step) / 2)) ? left : right;
+    return { row, idx, x: lx, anchor, full };
   };
 
   const down = (e: React.PointerEvent, c: Card) => {
     drag.current = { card: c, x0: e.clientX, y0: e.clientY, moved: false, id: e.pointerId };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    if (glow.has(c)) onTouch(c);
   };
   const move = (e: React.PointerEvent) => {
     const d = drag.current;
@@ -464,38 +547,40 @@ const MyHand: React.FC<{
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     setDragP({ card: d.card, x, y });
-    if (y < -20) return; // طالع فوق اليد (رايح للطاولة): ما نرتّب
-    const to = nearest(x, y, d.card);
-    const from = cards.indexOf(d.card);
-    if (to >= 0 && from >= 0 && to !== from) {
-      const next = cards.slice();
-      next.splice(from, 1);
-      next.splice(to, 0, d.card);
-      onReorder(next);
-    }
+    // طالع فوق اليد (رايح للطاولة): ما فيه مكان باليد
+    setTarget(y < -20 ? null : findTarget(x, y, d.card));
   };
   const up = (e: React.PointerEvent) => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
     drag.current = null;
+    const t = target;
     setDragP(null);
+    setTarget(null);
     if (d.moved) onDragCard?.(null);
     if (!d.moved) {
       onToggle(d.card);
       return;
     }
-    // انحط على بير؟
+    // انحط على بير بالطاولة؟
     const el = document.elementsFromPoint(e.clientX, e.clientY).find((n) => (n as HTMLElement).dataset?.meld);
-    if (el && onDropMeld) onDropMeld(d.card, Number((el as HTMLElement).dataset.meld));
+    if (el && onDropMeld) {
+      onDropMeld(d.card, Number((el as HTMLElement).dataset.meld));
+      return;
+    }
+    if (t) onMove(d.card, t.row, t.idx, t.anchor);
   };
 
+  const all = [...rows[0], ...rows[1]];
   return (
     <div ref={box} className="relative w-full touch-none" style={{ height: rowY[1] + h + 14 }} dir="ltr">
-      {cards.map((c, k) => {
+      {all.map((c) => {
         const sel = selected.has(c);
         const dragging = dragP?.card === c;
         const p = pos.get(c) || { x: 0, y: 0, row: 0 };
+        const k = rows[p.row].indexOf(c);
         const gi = groupOf.get(c);
+        const g = glow.get(c);
         return (
           <div
             key={c}
@@ -506,12 +591,19 @@ const MyHand: React.FC<{
             className="absolute"
             style={{
               left: dragging ? dragP!.x - w / 2 : p.x,
-              top: dragging ? dragP!.y - h / 2 : p.y + (sel ? 0 : 12),
+              top: dragging ? dragP!.y - h * 0.95 : p.y + (sel ? 0 : 12),
               zIndex: dragging ? 60 : p.row * 20 + k,
-              transition: dragging ? 'none' : 'left .18s ease, top .15s ease',
+              transition: dragging ? 'none' : 'left .22s cubic-bezier(.2,.8,.3,1), top .2s ease',
+              filter: dragging ? 'drop-shadow(0 10px 14px rgba(0,0,0,.55))' : undefined,
+              transform: dragging ? 'scale(1.06) rotate(-3deg)' : undefined,
             }}
           >
-            <HandCard card={c} w={w} selected={sel} fresh={fresh === c} />
+            {g && (
+              <span className="pointer-events-none absolute -inset-[4px] overflow-hidden" style={{ borderRadius: w * 0.11 }}>
+                <span className={`hand-runner ${g === 'fire' ? 'hand-runner-fire' : ''}`} />
+              </span>
+            )}
+            <HandCard card={c} w={w} selected={sel} />
             {gi !== undefined && (
               <span
                 className="pointer-events-none absolute left-0 top-0"
@@ -528,28 +620,44 @@ const MyHand: React.FC<{
         );
       })}
       {/* إطار كل بير مركّب (فوق الورق، ما يمسك اللمس) */}
-      {!dragP &&
-        frames.map((f) => {
-          const color = GROUP_COLORS[f.gi % GROUP_COLORS.length];
-          const shining = shine.has(keys[f.gi]);
-          return (
-            <div
-              key={keys[f.gi]}
-              className={`pointer-events-none absolute rounded-[10px] ${shining ? 'hand-meld-new' : ''}`}
-              style={{
-                left: f.x - 3,
-                top: f.y + 12 - 3,
-                width: f.wd + 6,
-                height: h + 6,
-                border: `2px solid ${color}`,
-                boxShadow: `0 0 10px ${color}88, inset 0 0 8px ${color}44`,
-                zIndex: f.y > 0 ? 39 : 19,
-              }}
-            >
-              <span className="hand-shine absolute inset-0 overflow-hidden rounded-[8px]" />
-            </div>
-          );
-        })}
+      {frames.map((f) => {
+        const color = GROUP_COLORS[f.gi % GROUP_COLORS.length];
+        const shining = shine.has(keys[f.gi]);
+        return (
+          <div
+            key={keys[f.gi]}
+            className={`pointer-events-none absolute rounded-[10px] ${shining ? 'hand-meld-new' : ''}`}
+            style={{
+              left: f.x - 3,
+              top: f.y + 12 - 3,
+              width: f.wd + 6,
+              height: h + 6,
+              border: `2px solid ${color}`,
+              boxShadow: `0 0 10px ${color}88, inset 0 0 8px ${color}44`,
+              zIndex: f.y > 0 ? 39 : 19,
+              opacity: dragP ? 0.55 : 1,
+              transition: 'opacity .15s',
+            }}
+          >
+            <span className="hand-shine absolute inset-0 overflow-hidden rounded-[8px]" />
+          </div>
+        );
+      })}
+      {/* الخط الذهبي: وين بتنزل الورقة */}
+      {target && (
+        <div
+          className="pointer-events-none absolute rounded-full"
+          style={{
+            left: target.x - 2,
+            top: rowY[target.row] + 8,
+            width: 4,
+            height: target.row === 0 ? rowY[1] + 2 : h,
+            zIndex: 61,
+            background: target.full ? '#FF6B5A' : '#F3D98B',
+            boxShadow: `0 0 10px ${target.full ? '#FF6B5A' : '#F3D98B'}`,
+          }}
+        />
+      )}
     </div>
   );
 };
@@ -597,7 +705,8 @@ const HandTable: React.FC<{
     setSt(n);
     pending.current = 0;
   }, [remote?.view, remote?.at]);
-  const [order, setOrder] = useState<Card[]>(() => sortCards(initial.seats[me].hand, 'suit'));
+  const [rows, setRows] = useState<Rows>(() => splitRows(sortCards(initial.seats[me].hand, 'suit')));
+  const [dropHint, setDropHint] = useState<DropHint>(null);
   const [sortBy, setSortBy] = useState<'suit' | 'rank'>('suit');
   const [selected, setSelected] = useState<Set<Card>>(new Set());
   const [toast, setToast] = useState<{ text: string; bad: boolean; id: number } | null>(null);
@@ -672,16 +781,24 @@ const HandTable: React.FC<{
   useEffect(() => {
     if (lastRound.current !== st.round) {
       lastRound.current = st.round;
-      setOrder(sortCards(myHand, sortBy));
+      setRows(splitRows(sortCards(myHand, sortBy)));
+      setDropHint(null);
+      setFresh(null);
       setSelected(new Set());
       return;
     }
-    setOrder((prev) => {
-      const keep = prev.filter((c) => myHand.includes(c));
-      const add = myHand.filter((c) => !keep.includes(c));
-      // الورقة اللي سحبتها توه تتلوّن
-      if (add.length === 1 && prev.length) setFresh(add[0]);
-      return [...keep, ...add];
+    setRows((prev) => {
+      const inHand = new Set(myHand);
+      const keep: Rows = [prev[0].filter((c) => inHand.has(c)), prev[1].filter((c) => inHand.has(c))];
+      const had = new Set([...keep[0], ...keep[1]]);
+      const add = myHand.filter((c) => !had.has(c));
+      // الورقة اللي سحبتها توه: ضو يدور حولها، وتروح آخر الصف اللي ورقه أقل
+      if (add.length === 1 && had.size) setFresh(add[0]);
+      for (const c of add) {
+        const r = keep[0].length <= keep[1].length ? 0 : 1;
+        (keep[r].length < ROW_MAX ? keep[r] : keep[1 - r]).push(c);
+      }
+      return keep;
     });
     setSelected((prev) => new Set([...prev].filter((c) => myHand.includes(c))));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -868,23 +985,37 @@ const HandTable: React.FC<{
   const drew = st.ts.drew;
 
   /* البيرات اللي ركّبها بترتيبه، ومجموعها، ووش باقي برّه */
-  const groups = useMemo(() => groupsFromOrder(order.filter((c) => myHand.includes(c))), [order, myHand]);
-  // البير اللي تحوّط يترتب لحاله (٥ ٦ ٧، والجوكر بمكانه)، والورق ينزلق
-  useEffect(() => {
-    const cur = order.filter((c) => myHand.includes(c));
-    const next = cur.slice();
-    let changed = false;
-    for (const g of groups) {
-      const start = next.indexOf(g[0]);
-      if (start < 0) continue;
-      canonGroup(g).forEach((x, k) => {
-        if (next[start + k] !== x) changed = true;
-        next[start + k] = x;
+  const handRows = useMemo((): Rows => {
+    const inHand = new Set(myHand);
+    return [rows[0].filter((c) => inHand.has(c)), rows[1].filter((c) => inHand.has(c))];
+  }, [rows, myHand]);
+  const groups = useMemo(() => groupsFromRows(handRows, dropHint), [handRows, dropHint]);
+  /** نزّلت ورقة بيدك: تقعد وين حطيتها، ولو ركبت مع بير جديد يترتب هالبير بس (مرة وحدة) */
+  const moveCard = (c: Card, r: 0 | 1, idx: number, anchor: Card | null) => {
+    const next: Rows = [handRows[0].filter((x) => x !== c), handRows[1].filter((x) => x !== c)];
+    if (next[r].length >= ROW_MAX) {
+      say('الصف تعبى (١١ ورقة)، حطها بالصف الثاني', true);
+      return;
+    }
+    next[r].splice(Math.min(idx, next[r].length), 0, c);
+    const h2: DropHint = { card: c, anchor };
+    const before = groups.find((g) => g.includes(c));
+    const after = groupsFromRows(next, h2).find((g) => g.includes(c));
+    if (after && (!before || groupKey(before) !== groupKey(after))) {
+      const row = next[r];
+      const start = row.indexOf(after[0]);
+      canonGroup(after).forEach((x, k) => {
+        row[start + k] = x;
       });
     }
-    if (changed) setOrder(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups]);
+    setDropHint(h2);
+    setRows(next);
+  };
+  const glow = useMemo(() => {
+    const m = new Map<Card, 'draw' | 'fire'>();
+    if (fresh !== null && myHand.includes(fresh)) m.set(fresh, st.ts.took === fresh ? 'fire' : 'draw');
+    return m;
+  }, [fresh, myHand, st.ts.took]);
   const groupPts = groups.reduce((x, g) => x + meldPoints(asMeld(g)!), 0);
   const inGroup = new Set(groups.flat());
   const leftover = myHand.filter((c) => !inGroup.has(c));
@@ -1027,6 +1158,9 @@ const HandTable: React.FC<{
     say(r, true);
   };
   const [dragCard, setDragCard] = useState<Card | null>(null);
+  /** مسكة على بير بالطاولة: يطلع كبير لين تشيل إصبعك */
+  const [zoomMeld, setZoomMeld] = useState<Meld | null>(null);
+  const tableW = typeof window !== 'undefined' ? window.innerWidth : 390;
   const [sayText, setSayText] = useState('');
   const dropOnMeld = (c: Card, id: number) => {
     const m = stRef.current.melds.find((x) => x.id === id);
@@ -1044,7 +1178,8 @@ const HandTable: React.FC<{
   const resort = () => {
     const by = sortBy === 'suit' ? 'rank' : 'suit';
     setSortBy(by);
-    setOrder(sortCards(myHand, by));
+    setRows(splitRows(sortCards(myHand, by)));
+    setDropHint(null);
     handSfx.select();
   };
 
@@ -1108,7 +1243,7 @@ const HandTable: React.FC<{
   const acrossSeat = seatAt(st.players === 4 ? 2 : 1);
   const meldsOf = (seat: number) => st.melds.filter((m) => m.owner === seat);
   /** بيرات لاعب قدامه: صف (فوق وتحت) أو عمود (الجنب) */
-  const meldZone = ({ ms, w, column, label }: { ms: Meld[]; w: number; column?: boolean; label?: string }) =>
+  const meldZone = ({ ms, w, column, label, maxW }: { ms: Meld[]; w: number; column?: boolean; label?: string; maxW?: number }) =>
     ms.length ? (
       <div
         className={`flex shrink-0 justify-center gap-0.5 overflow-auto overscroll-contain ${column ? 'max-h-[34vh] flex-col items-center' : 'max-h-[19vh] flex-wrap content-start py-0.5'}`}
@@ -1123,6 +1258,8 @@ const HandTable: React.FC<{
             ownerName={m.owner === me ? 'أنت' : st.seats[m.owner].name}
             armed={accepts(m)}
             onTap={() => tapMeld(m)}
+            maxW={maxW}
+            onZoom={setZoomMeld}
           />
         ))}
       </div>
@@ -1139,6 +1276,9 @@ const HandTable: React.FC<{
         .hand-pop { animation: hand-pop .28s cubic-bezier(.2,1.4,.5,1) }
         @keyframes hand-banner { 0% { transform: scale(.4) rotate(-6deg); opacity: 0 } 15% { transform: scale(1.12) rotate(2deg); opacity: 1 } 25% { transform: scale(1) rotate(0) } 85% { opacity: 1 } 100% { opacity: 0; transform: scale(1.05) } }
         .hand-banner { animation: hand-banner var(--d, 3.2s) ease forwards }
+        @keyframes hand-run { to { transform: translate(-50%,-50%) rotate(360deg) } }
+        .hand-runner { position: absolute; left: 50%; top: 50%; width: 300%; height: 300%; transform: translate(-50%,-50%); background: conic-gradient(from 0deg, transparent 0 62%, rgba(255,61,184,.25) 72%, #FF3DB8 86%, #fff 93%, transparent 96%); animation: hand-run 1.3s linear infinite }
+        .hand-runner-fire { background: conic-gradient(from 0deg, transparent 0 62%, rgba(255,110,30,.25) 72%, #FF6A1A 86%, #FFF1B0 93%, transparent 96%) }
         @keyframes hand-quake { 0% { transform: none } 25% { transform: translateY(-9px) rotate(-3deg) } 55% { transform: translateY(3px) rotate(2deg) } 100% { transform: none } }
         .hand-quake [data-meld] { animation: hand-quake .38s cubic-bezier(.3,1.6,.5,1) }
         .hand-quake [data-meld]:nth-child(2n) { animation-duration: .44s; animation-direction: reverse }
@@ -1206,12 +1346,12 @@ const HandTable: React.FC<{
         <div className="flex justify-center">
           <Opponent note={noteOf(acrossSeat)} {...voiceOf(acrossSeat)} st={st} i={acrossSeat} member={memberOf(acrossSeat)} turnLeft={turnFrac(acrossSeat)} partner={st.players === 4} />
         </div>
-        {meldZone({ ms: meldsOf(acrossSeat), w: 32 })}
+        {meldZone({ ms: meldsOf(acrossSeat), w: 42, maxW: tableW - 16 })}
         <div className="flex min-h-0 flex-1 items-center gap-1">
           {st.players === 4 && (
-            <div className="flex w-[86px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
+            <div className="flex w-[104px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
               <Opponent note={noteOf(seatAt(1))} {...voiceOf(seatAt(1))} st={st} i={seatAt(1)} member={memberOf(seatAt(1))} turnLeft={turnFrac(seatAt(1))} partner={false} vertical />
-              {meldZone({ ms: meldsOf(seatAt(1)), w: 23, column: true })}
+              {meldZone({ ms: meldsOf(seatAt(1)), w: 30, column: true, maxW: 100 })}
             </div>
           )}
           <div className="flex min-w-0 flex-1 items-center justify-center gap-5">
@@ -1233,14 +1373,14 @@ const HandTable: React.FC<{
             </button>
           </div>
           {st.players === 4 && (
-            <div className="flex w-[86px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
+            <div className="flex w-[104px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
               <Opponent note={noteOf(seatAt(3))} {...voiceOf(seatAt(3))} st={st} i={seatAt(3)} member={memberOf(seatAt(3))} turnLeft={turnFrac(seatAt(3))} partner={false} vertical />
-              {meldZone({ ms: meldsOf(seatAt(3)), w: 23, column: true })}
+              {meldZone({ ms: meldsOf(seatAt(3)), w: 30, column: true, maxW: 100 })}
             </div>
           )}
         </div>
         {/* بيراتي قدامي */}
-        {meldZone({ ms: meldsOf(me), w: 34, label: st.melds.length ? undefined : 'محد نزّل للحين' })}
+        {meldZone({ ms: meldsOf(me), w: 42, maxW: tableW - 16, label: st.melds.length ? undefined : 'محد نزّل للحين' })}
       </div>
 
       {/* تحت: أنا */}
@@ -1338,12 +1478,13 @@ const HandTable: React.FC<{
         )}
 
         <MyHand
-          cards={order.filter((c) => myHand.includes(c))}
+          rows={handRows}
           groups={groups}
           selected={selected}
-          fresh={fresh}
+          glow={glow}
           onToggle={toggle}
-          onReorder={setOrder}
+          onMove={moveCard}
+          onTouch={() => setFresh(null)}
           onDropMeld={dropOnMeld}
           onDragCard={setDragCard}
         />
@@ -1371,6 +1512,17 @@ const HandTable: React.FC<{
       {toast && (
         <div key={toast.id} className="hand-toast pointer-events-none absolute inset-x-0 top-[42%] z-30 flex justify-center px-6">
           <div className={`rounded-2xl px-4 py-2 text-center text-[13px] font-bold shadow-xl ${toast.bad ? 'bg-[#7A1E12]/95' : 'bg-black/80'}`}>{toast.text}</div>
+        </div>
+      )}
+
+      {zoomMeld && (
+        <div className="pointer-events-none fixed inset-0 z-[80] flex items-center justify-center bg-black/55 px-3">
+          <div className="hand-pop rounded-2xl border border-[#F3D98B]/50 bg-[#0E2A1C] p-3 text-center shadow-2xl">
+            <div className="mb-1 text-[13px] font-black text-[#F3D98B]">
+              بير {zoomMeld.owner === me ? 'أنت' : st.seats[zoomMeld.owner].name} · {ar(meldPoints(zoomMeld))}
+            </div>
+            <MeldView m={zoomMeld} mine={myMelds(zoomMeld)} ownerName="" armed={false} w={58} maxW={tableW - 48} />
+          </div>
         </div>
       )}
 
