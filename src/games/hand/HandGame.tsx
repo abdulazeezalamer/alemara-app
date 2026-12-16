@@ -10,7 +10,7 @@ import { handSfx } from './sfx';
 import { FX_DUR, HandFx, preloadFx } from './HandFx';
 import {
   QUICK_PHRASES, answer, endTable, handOnlineStart, leaveTable, openTable, pushInvites, refresh as refreshOnline, say as sayOnline,
-  sendAct, startTable, useHandOnline, viewToState, type TableView,
+  sendAct, startTable, useHandOnline, viewToState, moveSeat, requestSwap, answerSwap, shuffleSeats, type TableView,
 } from './online';
 import { HandCard, cardLabel } from './HandCard';
 import {
@@ -573,6 +573,8 @@ export interface RemoteCtl {
   say: (k: number, text?: string) => void;
   lastSay: { from: string; k: number; text?: string; at: number } | null;
   voice: TableVoice;
+  /** المضيف بعد ما تخلص: طاولة جديدة بنفس الفرق والكراسي */
+  again?: () => void;
 }
 
 const HandTable: React.FC<{
@@ -1393,6 +1395,7 @@ const HandTable: React.FC<{
           }
           onNext={() => act(me, { t: 'next' })}
           onExit={() => (remote ? remote.back() : onExit(null))}
+          onAgain={remote?.again}
         />
       )}
 
@@ -1699,7 +1702,8 @@ const RoundSheet: React.FC<{
   waiting: { mine: boolean; left: number; names: string[] } | null;
   onNext: () => void;
   onExit: () => void;
-}> = ({ st, me, uid, recKey, waiting, onNext, onExit }) => {
+  onAgain?: () => void;
+}> = ({ st, me, uid, recKey, waiting, onNext, onExit, onAgain }) => {
   const h = st.history[st.history.length - 1];
   const over = st.phase === 'over';
   const win = winners(st);
@@ -1762,9 +1766,16 @@ const RoundSheet: React.FC<{
       <ScoreTable st={st} me={me} />
       <div className="mt-3 flex gap-2">
         {over ? (
-          <button type="button" onClick={onExit} className="flex-1 rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206]">
-            تمام
-          </button>
+          <>
+            {onAgain && (
+              <button type="button" onClick={onAgain} className="flex-1 rounded-full bg-[#46A758] py-2.5 font-black text-white">
+                {st.players === 4 ? 'مرة ثانية، نفس الفرق' : 'مرة ثانية'}
+              </button>
+            )}
+            <button type="button" onClick={onExit} className={`flex-1 rounded-full py-2.5 font-black ${onAgain ? 'bg-white/10' : 'bg-[#D4AF37] text-[#1A1206]'}`}>
+              تمام
+            </button>
+          </>
         ) : (
           waiting?.mine ? (
             <div className="flex-1 rounded-full bg-white/10 py-2.5 text-center text-[13px] font-bold">
@@ -1928,6 +1939,178 @@ const TableSetup: React.FC<{ me: Member | undefined; uid: string; members: Membe
 };
 
 /** غرفة الانتظار: مين قبل ومين ننتظره. المضيف يبدأ متى ما بغى، واللي ما رد يقعد مكانه كمبيوتر. */
+/** ألوان الفريقين: فريقي ذهبي، والخصم أخضر */
+const TEAM_RING = ['#D4AF37', '#46C98A'];
+
+/**
+ * الانتظار بالأربعة: طاولة صغيرة بأربع كراسي، وأنت دايماً تحت وشريكك قدامك (فوق).
+ * كرسي فاضي: تنتقل له. كرسي فيه أحد: تطلب تتبادلون. المضيف: يضغط وجه وبعدين كرسي (ينقل بدون ما يستأذن)، وعنده «قرعة».
+ */
+const SeatTable: React.FC<{ v: TableView; uid: string; members: Member[] }> = ({ v, uid, members }) => {
+  const host = v.host === uid;
+  const meIdx = Math.max(0, v.seats.findIndex((x) => x.uid === uid));
+  const [pick, setPick] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(t);
+  }, []);
+  // طلبات التبديل: نحسب الـ ١٥ ثانية من وقت ما وصلت عندي (ساعة الجوال تختلف عن السيرفر)
+  const firstSeen = useRef(new Map<string, number>());
+  const live = v.swaps.filter((x) => {
+    const k = `${x.from}>${x.to}:${x.at}`;
+    if (!firstSeen.current.has(k)) firstSeen.current.set(k, Date.now());
+    return now - (firstSeen.current.get(k) as number) < 15_000;
+  });
+  const incoming = live.find((x) => x.to === uid);
+  const outgoing = live.find((x) => x.from === uid);
+  // القرعة: الوجوه تلف
+  const [spin, setSpin] = useState(false);
+  const lastShuffle = useRef(v.shuffledAt);
+  useEffect(() => {
+    if (v.shuffledAt && v.shuffledAt !== lastShuffle.current) {
+      lastShuffle.current = v.shuffledAt;
+      setSpin(true);
+      handSfx.shuffle();
+      const t = window.setTimeout(() => setSpin(false), 1100);
+      return () => window.clearTimeout(t);
+    }
+  }, [v.shuffledAt]);
+  useEffect(() => {
+    if (incoming) handSfx.myTurn();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incoming?.from, incoming?.at]);
+  useEffect(() => {
+    if (!note) return;
+    const t = window.setTimeout(() => setNote(null), 2500);
+    return () => window.clearTimeout(t);
+  }, [note]);
+
+  const seatedHuman = (i: number) => {
+    const x = v.seats[i];
+    return !!x.uid && (x.status === 'host' || x.status === 'in');
+  };
+  const iAmIn = seatedHuman(meIdx) || v.seats[meIdx]?.status === 'invited';
+  const tap = (i: number) => {
+    unlockAudio();
+    const x = v.seats[i];
+    if (host) {
+      if (pick) {
+        // المضيف: اخترت واحد، وهذا الكرسي اللي ينتقل له
+        if (x.uid !== pick) moveSeat(v.id, i, pick);
+        setPick(null);
+        return;
+      }
+      if (x.uid && x.uid !== uid && (x.status === 'in' || x.status === 'invited')) {
+        setPick(x.uid);
+        setNote(`اختر الكرسي اللي ينتقل له ${x.name}`);
+        return;
+      }
+      if (i !== meIdx) moveSeat(v.id, i);
+      return;
+    }
+    if (!iAmIn || i === meIdx) return;
+    if (seatedHuman(i)) {
+      requestSwap(v.id, i);
+      setNote(`طلبت من ${x.name} تتبادلون`);
+    } else moveSeat(v.id, i);
+  };
+
+  // مكان كل كرسي من جهتي: أنا تحت، اللي بعدي يمين، وشريكي فوق، واللي قبلي يسار
+  const POS = [
+    'left-1/2 bottom-1 -translate-x-1/2',
+    'right-1 top-1/2 -translate-y-1/2',
+    'left-1/2 top-1 -translate-x-1/2',
+    'left-1 top-1/2 -translate-y-1/2',
+  ];
+  return (
+    <div className="space-y-2">
+      <style>{`@keyframes seat-spin { 0% { transform: rotate(0) scale(1) } 50% { transform: rotate(540deg) scale(.7) } 100% { transform: rotate(720deg) scale(1) } } .seat-spin { animation: seat-spin 1s cubic-bezier(.4,0,.2,1) }`}</style>
+      <div className="relative mx-auto aspect-square w-full max-w-[300px]">
+        {/* الطاولة */}
+        <div className="absolute inset-[22%] rounded-[28%] border-4 border-[#5A3A1C] bg-[radial-gradient(circle_at_50%_40%,#1E6B42,#0B3A22)] shadow-[inset_0_0_30px_rgba(0,0,0,.5)]">
+          <div className="absolute inset-0 flex items-center justify-center text-center text-[10px] font-bold leading-tight text-white/45">
+            شريكك
+            <br />
+            اللي قدامك
+          </div>
+        </div>
+        {[0, 1, 2, 3].map((k) => {
+          const i = (meIdx + k) % 4;
+          const x = v.seats[i];
+          const human = !!x.uid && x.status !== 'declined' && x.status !== 'left' && x.status !== 'bot';
+          const m = x.uid ? members.find((mm) => mm.uid === x.uid) : undefined;
+          const ring = TEAM_RING[k % 2];
+          const picked = pick && x.uid === pick;
+          const canTap = host || (iAmIn && k !== 0);
+          return (
+            <button
+              key={k}
+              type="button"
+              onClick={() => tap(i)}
+              disabled={!canTap}
+              className={`absolute ${POS[k]} flex w-[33%] flex-col items-center gap-0.5`}
+            >
+              <div
+                className={`relative rounded-full p-[3px] transition ${spin ? 'seat-spin' : ''} ${picked ? 'hand-pulse' : ''}`}
+                style={{ background: ring, boxShadow: picked ? '0 0 0 3px #fff' : x.uid === incoming?.from ? '0 0 0 3px #FFB347' : undefined }}
+              >
+                {human ? (
+                  <div className={x.status === 'invited' ? 'opacity-45' : ''}>
+                    <FaceCircle uid={x.uid as string} avatarKey={m?.avatarKey || x.avatarKey} name={x.name} size={50} />
+                  </div>
+                ) : (
+                  <div className="flex h-[50px] w-[50px] items-center justify-center rounded-full bg-[#10202E] text-[#BFE0FA]">
+                    <Robot weight="duotone" className="h-6 w-6" />
+                  </div>
+                )}
+              </div>
+              <div className="max-w-full truncate text-[12px] font-black">{x.uid === uid ? 'أنت' : human ? x.name : 'فاضي'}</div>
+              <div className={`text-[9.5px] font-bold ${x.status === 'in' || x.status === 'host' ? 'text-[#9BE3A9]' : 'text-[#B9A590]'}`}>
+                {human ? STATUS_TEXT[x.status] : 'كمبيوتر · اضغط تقعد'}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex items-center justify-center gap-3 text-[10.5px] font-bold">
+        <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: TEAM_RING[0] }} /> فريقك</span>
+        <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: TEAM_RING[1] }} /> الخصم</span>
+      </div>
+      {incoming && (
+        <div className="hand-pop rounded-2xl border border-[#FFB347]/60 bg-[#3A2208] p-2.5">
+          <div className="mb-2 text-center text-[13px] font-black">
+            {v.seats.find((x) => x.uid === incoming.from)?.name} يبي يتبادل معك المكان
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => answerSwap(v.id, incoming.from, true)} className="flex-1 rounded-full bg-[#D4AF37] py-2 text-sm font-black text-[#1A1206]">
+              قبول
+            </button>
+            <button type="button" onClick={() => answerSwap(v.id, incoming.from, false)} className="flex-1 rounded-full bg-white/10 py-2 text-sm font-bold">
+              لا
+            </button>
+          </div>
+        </div>
+      )}
+      {outgoing && !incoming && (
+        <div className="text-center text-[11px] font-bold text-[#FFB347]">ننتظر {v.seats.find((x) => x.uid === outgoing.to)?.name} يرد على طلبك…</div>
+      )}
+      {note && <div className="text-center text-[11px] font-bold text-[#E8DAC6]">{note}</div>}
+      <p className="text-center text-[10.5px] text-[#B9A590]">
+        {host
+          ? 'اضغط كرسي فاضي تنتقل له. تبي تنقل أحد؟ اضغط وجهه وبعدين الكرسي.'
+          : 'اضغط كرسي فاضي تنتقل له، أو كرسي أحد تطلب تتبادلون.'}
+      </p>
+      {host && (
+        <button type="button" onClick={() => shuffleSeats(v.id)} className="w-full rounded-full border border-[#D4AF37]/50 bg-[#D4AF37]/10 py-2 text-sm font-black text-[#F3D98B]">
+          🎲 قرعة على الكراسي
+        </button>
+      )}
+    </div>
+  );
+};
+
 const WaitingRoom: React.FC<{ v: TableView; uid: string; members: Member[] }> = ({ v, uid, members }) => {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -1941,30 +2124,34 @@ const WaitingRoom: React.FC<{ v: TableView; uid: string; members: Member[] }> = 
   return (
     <div className="space-y-3 rounded-3xl border border-[#46A758]/50 bg-[#0E1A12] p-4">
       <div className="flex items-center justify-between">
-        <div className="text-base font-black text-[#B8F0C3]">طاولة {v.seats[0].name}</div>
+        <div className="text-base font-black text-[#B8F0C3]">طاولة {(v.seats.find((x) => x.uid === v.host) ?? v.seats[0]).name}</div>
         <span className="text-xs text-[#E8DAC6]">{v.players === 4 ? 'أربعة' : 'اثنين'}</span>
       </div>
+      {v.players === 4 ? (
+        <SeatTable v={v} uid={uid} members={members} />
+      ) : (
       <div className="space-y-1.5">
-        {v.seats.map((s, i) => {
-          const m = s.uid ? members.find((x) => x.uid === s.uid) : undefined;
-          return (
-            <div key={i} className="flex items-center gap-2 rounded-2xl bg-white/5 p-2">
-              {s.uid ? (
-                <FaceCircle uid={s.uid} avatarKey={m?.avatarKey || s.avatarKey} name={s.name} size={34} />
-              ) : (
-                <div className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#10202E] text-[#BFE0FA]">
-                  <Robot weight="duotone" className="h-5 w-5" />
+          {v.seats.map((s, i) => {
+            const m = s.uid ? members.find((x) => x.uid === s.uid) : undefined;
+            return (
+              <div key={i} className="flex items-center gap-2 rounded-2xl bg-white/5 p-2">
+                {s.uid ? (
+                  <FaceCircle uid={s.uid} avatarKey={m?.avatarKey || s.avatarKey} name={s.name} size={34} />
+                ) : (
+                  <div className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#10202E] text-[#BFE0FA]">
+                    <Robot weight="duotone" className="h-5 w-5" />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-bold">{s.uid === uid ? 'أنت' : s.name}</div>
+                  <div className={`text-[11px] ${s.status === 'in' || s.status === 'host' ? 'text-[#9BE3A9]' : 'text-[#B9A590]'}`}>{STATUS_TEXT[s.status]}</div>
                 </div>
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-bold">{s.uid === uid ? 'أنت' : s.name}</div>
-                <div className={`text-[11px] ${s.status === 'in' || s.status === 'host' ? 'text-[#9BE3A9]' : 'text-[#B9A590]'}`}>{STATUS_TEXT[s.status]}</div>
+                {team(i) && <span className="text-[10px] text-white/50">{team(i)}</span>}
               </div>
-              {team(i) && <span className="text-[10px] text-white/50">{team(i)}</span>}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
       {host ? (
         <>
           <button type="button" onClick={() => startTable(v.id)} className="w-full rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206]">
@@ -1988,7 +2175,7 @@ const WaitingRoom: React.FC<{ v: TableView; uid: string; members: Member[] }> = 
         </div>
       ) : (
         <>
-          <p className="text-center text-sm font-bold text-[#E8DAC6]">ننتظر {v.seats[0].name} يبدأ…</p>
+          <p className="text-center text-sm font-bold text-[#E8DAC6]">ننتظر {(v.seats.find((x) => x.uid === v.host) ?? v.seats[0]).name} يبدأ…</p>
           <button type="button" onClick={() => leaveTable(v.id)} className="w-full rounded-full bg-white/10 py-2 text-sm font-bold">
             اطلع من الطاولة
           </button>
@@ -2084,6 +2271,18 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
           say: (k, text) => sayOnline(v.id, k, text),
           lastSay: snap.say,
           voice,
+          // المضيف: نفس الناس بنفس الكراسي (ندوّرها لين يصير هو الأول، والفرق ما تتغيّر)، ويقبلون من جديد
+          again:
+            v.host === uid
+              ? () => {
+                  const n = v.seats.length;
+                  const hi = Math.max(0, v.seats.findIndex((x) => x.uid === uid));
+                  const others = Array.from({ length: n - 1 }, (_, k) => v.seats[(hi + k + 1) % n]).map((x) =>
+                    x.uid && (x.status === 'in' || x.status === 'host') ? { uid: x.uid, name: x.name, avatarKey: x.avatarKey } : null
+                  );
+                  if (openTable({ uid, name: meMember?.displayName || 'المضيف', avatarKey: meMember?.avatarKey || '' }, v.players, others, v.level ?? 'mid')) setAway(null);
+                }
+              : undefined,
         }}
       />
     );

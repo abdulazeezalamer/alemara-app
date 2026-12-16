@@ -110,6 +110,11 @@ export function pushInvites(v: TableView, meName: string) {
 
 export const answer = (id: string, yes: boolean) => hubSend({ t: 'hd:answer', id, yes });
 export const startTable = (id: string) => hubSend({ t: 'hd:start', id });
+/** الانتظار (أربعة): انتقل لكرسي فاضي (المضيف ينقل غيره بـ who)، اطلب تبديل، رد، قرعة */
+export const moveSeat = (id: string, to: number, who?: string) => hubSend({ t: 'hd:seat', id, to, who });
+export const requestSwap = (id: string, to: number) => hubSend({ t: 'hd:swap', id, to });
+export const answerSwap = (id: string, from: string, yes: boolean) => hubSend({ t: 'hd:swapAns', id, from, yes });
+export const shuffleSeats = (id: string) => hubSend({ t: 'hd:shuffle', id });
 export const sendAct = (id: string, a: Action) => hubSend({ t: 'hd:act', id, a });
 export const leaveTable = (id: string) => hubSend({ t: 'hd:leave', id });
 /** صاحب الطاولة ينهيها عند الكل (بدون نقاط) */
