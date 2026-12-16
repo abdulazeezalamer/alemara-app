@@ -40,6 +40,10 @@ export interface HandTable {
   endAt: number;
   createdAt: number;
   at: number;
+  /** طلبات تبديل الكراسي بالانتظار (تنتهي بعد SWAP_MS) */
+  swaps?: { from: string; to: string; at: number }[];
+  /** آخر قرعة (عشان الجوالات تلف الوجوه) */
+  shuffledAt?: number;
 }
 
 export const INVITE_MS = 60_000;
@@ -99,6 +103,64 @@ export function openTable(opts: {
   };
 }
 
+export const SWAP_MS = 15_000;
+const seated = (s: TableSeat) => !!s.uid && (s.status === 'host' || s.status === 'in');
+const freshSwaps = (t: HandTable, now: number) => (t.swaps || []).filter((x) => now - x.at < SWAP_MS);
+const swapSeats = (seats: TableSeat[], a: number, b: number) => seats.map((s, k) => (k === a ? seats[b] : k === b ? seats[a] : s));
+
+/**
+ * الانتظار (أربعة): كل واحد يقعد وين يبي، وشريكه اللي قدامه (الكرسي +٢).
+ * كرسي فاضي (كمبيوتر، أو معزوم ما رد، أو رافض): ينتقل له على طول.
+ * كرسي فيه أحد: يطلب يتبادلون (`requestSwap`). المضيف ينقل أي واحد بدون ما يستأذن.
+ */
+export function moveSeat(t: HandTable, by: string, to: number, now: number, who: string = by): HandTable | string {
+  if (t.phase !== 'lobby') return 'الطاولة بدأت';
+  if (t.players !== 4) return t;
+  if (!Number.isInteger(to) || to < 0 || to >= t.seats.length) return 'كرسي غلط';
+  if (who !== by && by !== t.host) return 'المضيف بس ينقل غيره';
+  const from = t.seats.findIndex((s) => s.uid === who && (s.status === 'host' || s.status === 'in' || s.status === 'invited'));
+  if (from < 0) return 'مو قاعد على هالطاولة';
+  if (from === to) return t;
+  if (seated(t.seats[to]) && by !== t.host) return 'الكرسي فيه أحد، اطلب منه تتبادلون';
+  const moved = [who, t.seats[to].uid].filter(Boolean) as string[];
+  return { ...t, seats: swapSeats(t.seats, from, to), swaps: freshSwaps(t, now).filter((x) => !moved.includes(x.from) && !moved.includes(x.to)), at: now };
+}
+
+export function requestSwap(t: HandTable, by: string, to: number, now: number): HandTable | string {
+  if (t.phase !== 'lobby' || t.players !== 4) return 'الطاولة بدأت';
+  const me = t.seats.findIndex((s) => s.uid === by && seated(s));
+  if (me < 0) return 'اقبل الدعوة أول';
+  const target = t.seats[to];
+  if (!target || !seated(target)) return moveSeat(t, by, to, now);
+  if (target.uid === by) return t;
+  const swaps = freshSwaps(t, now).filter((x) => x.from !== by);
+  return { ...t, swaps: [...swaps, { from: by, to: target.uid as string, at: now }], at: now };
+}
+
+export function answerSwap(t: HandTable, by: string, from: string, yes: boolean, now: number): HandTable | string {
+  if (t.phase !== 'lobby') return 'الطاولة بدأت';
+  const req = freshSwaps(t, now).find((x) => x.from === from && x.to === by);
+  if (!req) return 'الطلب انتهى';
+  const rest = freshSwaps(t, now).filter((x) => x !== req);
+  if (!yes) return { ...t, swaps: rest, at: now };
+  const a = t.seats.findIndex((s) => s.uid === from && seated(s));
+  const b = t.seats.findIndex((s) => s.uid === by && seated(s));
+  if (a < 0 || b < 0) return { ...t, swaps: rest, at: now };
+  return { ...t, seats: swapSeats(t.seats, a, b), swaps: rest.filter((x) => x.from !== from && x.to !== from && x.from !== by && x.to !== by), at: now };
+}
+
+/** قرعة: المضيف يخلط الكراسي عشوائي */
+export function shuffleSeats(t: HandTable, by: string, now: number, rand: () => number = Math.random): HandTable | string {
+  if (t.phase !== 'lobby' || t.players !== 4) return 'الطاولة بدأت';
+  if (by !== t.host) return 'المضيف بس يسوي قرعة';
+  const seats = t.seats.slice();
+  for (let i = seats.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rand() * (i + 1));
+    [seats[i], seats[j]] = [seats[j], seats[i]];
+  }
+  return { ...t, seats, swaps: [], shuffledAt: now, at: now };
+}
+
 /** المعزوم رد */
 export function answer(t: HandTable, uid: string, yes: boolean, now: number): HandTable | string {
   const i = t.seats.findIndex((s) => s.uid === uid);
@@ -115,11 +177,12 @@ export function start(t: HandTable, by: string, now: number, seed: number): Hand
   if (by !== t.host) return 'المضيف بس يبدأ';
   let bots = 0;
   const seats = t.seats.map((s) => {
-    if (s.status === 'host' || s.status === 'in' || s.status === 'bot') return s;
+    if (s.status === 'host' || s.status === 'in') return s;
     bots += 1;
+    // الكراسي تغيّرت بالانتظار، فأسماء الكمبيوتر تنعاد (بدون «معك»)
+    if (s.status === 'bot') return { ...s, name: `كمبيوتر ${['١', '٢', '٣'][bots - 1] ?? bots}` };
     return { ...s, status: 'bot' as const, name: `${s.name} (كمبيوتر)` };
   });
-  void bots;
   const game = newGame({
     players: t.players,
     seed,
@@ -127,7 +190,7 @@ export function start(t: HandTable, by: string, now: number, seed: number): Hand
     level: levelOf(t),
     seats: seats.map((s) => ({ name: s.name, uid: s.status === 'bot' ? null : s.uid, bot: s.status === 'bot' })),
   });
-  return schedule({ ...t, seats, phase: 'play', game, turnAt: now, plan: null, auto: [], ready: [], endAt: 0, at: now }, now, () => true);
+  return schedule({ ...t, seats, phase: 'play', game, turnAt: now, plan: null, auto: [], ready: [], endAt: 0, at: now, swaps: [] }, now, () => true);
 }
 
 /** الكرسي هذا يلعبه الكمبيوتر الحين؟ */
@@ -250,6 +313,8 @@ export interface TableView {
   players: 2 | 4;
   level: BotLevel;
   seats: TableSeat[];
+  swaps: { from: string; to: string; at: number }[];
+  shuffledAt: number;
   phase: HandTable['phase'];
   me: number;
   game: PlayerView | null;
@@ -272,6 +337,8 @@ export function viewOf(t: HandTable, uid: string, now: number): TableView {
     players: t.players,
     level: levelOf(t),
     seats: t.seats,
+    swaps: t.phase === 'lobby' ? freshSwaps(t, now) : [],
+    shuffledAt: t.shuffledAt ?? 0,
     phase: t.phase,
     me,
     game: g ? viewFor(g, Math.max(0, me)) : null,

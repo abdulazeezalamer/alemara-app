@@ -841,6 +841,23 @@ export class Hub extends DurableObject {
       if (m.yes !== true) this.reply(ws, { t: 'hd:closed', id: t.id });
       return;
     }
+    if (m.t === 'hd:seat' || m.t === 'hd:swap' || m.t === 'hd:swapAns' || m.t === 'hd:shuffle') {
+      // الكراسي بالانتظار (أربعة): انتقال، طلب تبديل، رد، قرعة
+      const to = typeof m.to === 'number' ? m.to : -1;
+      const r =
+        m.t === 'hd:seat'
+          ? hand.moveSeat(t, me.uid, to, now, isUid(m.who) ? m.who : me.uid)
+          : m.t === 'hd:swap'
+            ? hand.requestSwap(t, me.uid, to, now)
+            : m.t === 'hd:swapAns'
+              ? isUid(m.from)
+                ? hand.answerSwap(t, me.uid, m.from, m.yes === true, now)
+                : 'طلب غلط'
+              : hand.shuffleSeats(t, me.uid, now);
+      if (typeof r === 'string') return err(r);
+      if (r !== t) await this.handSave(r, now);
+      return;
+    }
     if (m.t === 'hd:start') {
       const r = hand.start(t, me.uid, now, (Math.random() * 2 ** 32) >>> 0);
       if (typeof r === 'string') return err(r);
