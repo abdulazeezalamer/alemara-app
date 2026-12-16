@@ -13,7 +13,7 @@ import {
 } from './online';
 import { HandCard, cardLabel } from './HandCard';
 import {
-  apply, asMeld, botTurn, cardPoints, extendMeld, isJoker, meldPoints, newGame, openNeed, partnerOf, rankOf, suitOf, swapJoker, teamOf, winners,
+  apply, asMeld, bestPartition, botTurn, cardPoints, trimOne, extendMeld, isJoker, meldPoints, newGame, openNeed, partnerOf, rankOf, suitOf, swapJoker, teamOf, winners,
   FINISH_NAMES, OPEN_MIN, ROUNDS, TURN_MS, type Action, type Card, type GameState, type Meld,
 } from './engine';
 
@@ -204,7 +204,7 @@ const Opponent: React.FC<{
 
 /** بير على الطاولة (ورق صغير متداخل). */
 const MeldView: React.FC<{ m: Meld; mine: boolean; ownerName: string; onTap?: () => void; armed: boolean; w?: number }> = ({ m, mine, ownerName, onTap, armed, w = 28 }) => {
-  const step = Math.round(w * 0.46);
+  const step = Math.round(w * 0.5);
   return (
     <button
       type="button"
@@ -321,7 +321,9 @@ const MyHand: React.FC<{
         if (k < sg.length - 1) x += step;
       });
       const gi = groupOf.get(sg[0]);
-      if (gi !== undefined && sg.length > 1) frames.push({ gi, x: x0, y: rowY[r], wd: x - x0 + w });
+      // الإطار يوقف قبل القطعة اللي بعده (الورق متراكب) إلا آخر قطعة بالصف
+      const lastInRow = si === rsegs.length - 1;
+      if (gi !== undefined && sg.length > 1) frames.push({ gi, x: x0, y: rowY[r], wd: x - x0 + (lastInRow ? w : Math.min(w, step + GAP / 2)) });
       if (si < rsegs.length - 1) x += step + GAP;
     });
   });
@@ -776,18 +778,41 @@ const HandTable: React.FC<{
   const groupPts = groups.reduce((x, g) => x + meldPoints(asMeld(g)!), 0);
   const inGroup = new Set(groups.flat());
   const leftover = myHand.filter((c) => !inGroup.has(c));
-  /** يخلّص بضغطة؟ هند / أجكري / أمكري (ما نزل قبل)، أو خالصة (نازل) */
-  const finishKind: null | 'hand' | 'ajkari' | 'amkari' | 'khalsa' = !groups.length
+  /**
+   * يخلّص بضغطة؟ هند / أجكري / أمكري (ما نزل قبل)، أو خالصة (نازل).
+   * لو كل الورق دخل بيرات وما بقى شي للنار: نشيل ورقة من طرف سلسلة طويلة أو من رباعي (الجوكر أول = أجكري)،
+   * ولو ما ضبط نجرب تقسيمة ثانية للورق (مثل ورق عزيز ١٦ ديسمبر: ٢♠ لين ٧♠، فتروح ٧♠ للنار).
+   */
+  const finishPlan = useMemo((): { melds: Card[][]; discard: Card[] } | null => {
+    if (!groups.length) return null;
+    if (leftover.length === 1) return { melds: groups, discard: leftover };
+    if (leftover.length === 2 && leftover.every(isJoker) && !opened) return { melds: groups, discard: leftover };
+    if (leftover.length === 0) {
+      const t = trimOne(groups);
+      if (t) {
+        const keep = new Set(t.flat());
+        return { melds: t, discard: myHand.filter((c) => !keep.has(c)) };
+      }
+      const bp = bestPartition(myHand, { keep: 1 });
+      if (bp.covered === myHand.length - 1) {
+        const used = new Set(bp.melds.flat());
+        return { melds: bp.melds, discard: myHand.filter((c) => !used.has(c)) };
+      }
+    }
+    return null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups, leftover.join(','), opened, myHand.join(',')]);
+  const finishKind: null | 'hand' | 'ajkari' | 'amkari' | 'khalsa' = !finishPlan
     ? null
-    : leftover.length === 1
-      ? opened
+    : opened
+      ? finishPlan.discard.length === 1
         ? 'khalsa'
-        : isJoker(leftover[0])
-          ? 'ajkari'
-          : 'hand'
-      : leftover.length === 2 && leftover.every(isJoker) && !opened
+        : null
+      : finishPlan.discard.length === 2
         ? 'amkari'
-        : null;
+        : isJoker(finishPlan.discard[0])
+          ? 'ajkari'
+          : 'hand';
   const FINISH_BTN = { hand: 'هند 🔥', ajkari: 'أجكري 🔥🔥', amkari: 'أمكري 🔥🔥🔥', khalsa: 'خلّص ✓' } as const;
   const canAct = myTurn && !autoMe && !remoteAuto;
   const [chosen, setChosen] = useState<Set<string>>(new Set());
@@ -800,7 +825,7 @@ const HandTable: React.FC<{
     if (!drew) return say('اسحب أول، من الكومة أو النار');
     if (!groups.length) return say('رتّب ورقك: حط البير جنب بعض لين يتحوّط', true);
     if (finishKind) {
-      const r = apply(stRef.current, me, { t: 'out', melds: groups, discard: leftover });
+      const r = apply(stRef.current, me, { t: 'out', melds: finishPlan!.melds, discard: finishPlan!.discard });
       if (typeof r === 'string') return say(r, true);
       setSheet('finish');
       return;
@@ -821,7 +846,7 @@ const HandTable: React.FC<{
   };
   const confirmFinish = () => {
     setSheet(null);
-    if (act(me, { t: 'out', melds: groups, discard: leftover })) setSelected(new Set());
+    if (finishPlan && act(me, { t: 'out', melds: finishPlan.melds, discard: finishPlan.discard })) setSelected(new Set());
   };
   const discard = (c?: Card) => {
     const card = c ?? sel[0];
@@ -1051,12 +1076,12 @@ const HandTable: React.FC<{
         <div className="flex justify-center">
           <Opponent note={noteOf(acrossSeat)} {...voiceOf(acrossSeat)} st={st} i={acrossSeat} member={memberOf(acrossSeat)} turnLeft={turnFrac(acrossSeat)} partner={st.players === 4} />
         </div>
-        {meldZone({ ms: meldsOf(acrossSeat), w: 24 })}
+        {meldZone({ ms: meldsOf(acrossSeat), w: 32 })}
         <div className="flex min-h-0 flex-1 items-center gap-1">
           {st.players === 4 && (
-            <div className="flex w-[74px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
+            <div className="flex w-[86px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
               <Opponent note={noteOf(seatAt(1))} {...voiceOf(seatAt(1))} st={st} i={seatAt(1)} member={memberOf(seatAt(1))} turnLeft={turnFrac(seatAt(1))} partner={false} vertical />
-              {meldZone({ ms: meldsOf(seatAt(1)), w: 17, column: true })}
+              {meldZone({ ms: meldsOf(seatAt(1)), w: 23, column: true })}
             </div>
           )}
           <div className="flex min-w-0 flex-1 items-center justify-center gap-5">
@@ -1078,14 +1103,14 @@ const HandTable: React.FC<{
             </button>
           </div>
           {st.players === 4 && (
-            <div className="flex w-[74px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
+            <div className="flex w-[86px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
               <Opponent note={noteOf(seatAt(3))} {...voiceOf(seatAt(3))} st={st} i={seatAt(3)} member={memberOf(seatAt(3))} turnLeft={turnFrac(seatAt(3))} partner={false} vertical />
-              {meldZone({ ms: meldsOf(seatAt(3)), w: 17, column: true })}
+              {meldZone({ ms: meldsOf(seatAt(3)), w: 23, column: true })}
             </div>
           )}
         </div>
         {/* بيراتي قدامي */}
-        {meldZone({ ms: meldsOf(me), w: 26, label: st.melds.length ? undefined : 'محد نزّل للحين' })}
+        {meldZone({ ms: meldsOf(me), w: 34, label: st.melds.length ? undefined : 'محد نزّل للحين' })}
       </div>
 
       {/* تحت: أنا */}
@@ -1344,7 +1369,7 @@ const HandTable: React.FC<{
               : 'ورقك كله ينكشف للكل، ويخلص الدور. بدون رقم وبدون نزول قبله.'}
           </p>
           <div className="mt-3 flex flex-wrap items-end justify-center gap-2" dir="ltr">
-            {groups.map((g, gi) => (
+            {(finishPlan?.melds || []).map((g, gi) => (
               <div key={gi} className="rounded-lg p-1" style={{ boxShadow: `0 0 0 2px ${GROUP_COLORS[gi % GROUP_COLORS.length]}` }}>
                 <div className="relative" style={{ width: 30 + (g.length - 1) * 14, height: 45 }}>
                   {g.map((c, j) => (
@@ -1354,10 +1379,10 @@ const HandTable: React.FC<{
               </div>
             ))}
             <div className="flex items-end gap-1 rounded-lg bg-[#7A1E12]/60 p-1">
-              {leftover.map((c) => (
+              {(finishPlan?.discard || []).map((c) => (
                 <HandCard key={c} card={c} w={30} />
               ))}
-              <span className="text-[10px]">🔥</span>
+              <span className="text-[10px]">🔥 للنار</span>
             </div>
           </div>
           <div className="mt-4 flex gap-2">
