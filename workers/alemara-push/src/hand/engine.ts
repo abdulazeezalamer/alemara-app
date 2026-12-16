@@ -230,6 +230,8 @@ export const SCORE_TABLE: Record<FinishKind, { winner: number; unopened: number;
   amkari: { winner: -240, unopened: 800, mult: 8 },
 };
 export const OPEN_MIN = 75;
+/** كم لازم ينزل الحين: ٧٥، ولو أحد نزل قبل بهالدور لازم يزيد عليه (عزيز، ١٦ ديسمبر) */
+export const openNeed = (st: Pick<GameState, 'lastOpen'>) => Math.max(OPEN_MIN, (st.lastOpen || 0) + 1);
 export const ROUNDS = 7;
 export const TURN_MS = 50_000;
 
@@ -282,6 +284,8 @@ export interface GameState {
   history: RoundResult[];
   /** آخر حدث (للأصوات والرسايل) */
   last: GameEvent | null;
+  /** أعلى نزول أول بهالدور (اللي بعده لازم يزيد عليه). 0 = ما أحد نزل */
+  lastOpen?: number;
   seq: number;
 }
 
@@ -352,6 +356,7 @@ export function dealRound(prev: GameState, starter: number): GameState {
   st.stock = deck;
   st.fire = [];
   st.melds = [];
+  st.lastOpen = 0;
   st.starter = starter;
   st.turn = starter;
   st.phase = 'play';
@@ -412,7 +417,7 @@ export function apply(prev: GameState, seat: number, a: Action): GameState | str
     }
     case 'untake': {
       if (ts.took === null) return 'ما سحبت من النار';
-      if (ts.laid || ts.added) return 'نزّلت خلاص';
+      if (!me.hand.includes(ts.took)) return 'نزّلت بورقة النار خلاص';
       const h = removeCards(me.hand, [ts.took]);
       if (!h) return 'الورقة مو عندك';
       me.hand = h;
@@ -441,7 +446,10 @@ export function apply(prev: GameState, seat: number, a: Action): GameState | str
       }
       const points = built.reduce((s, m) => s + meldPoints(m), 0);
       const opening = !me.opened;
-      if (opening && points < OPEN_MIN) return `النزول الأول ${OPEN_MIN}، معك ${points}`;
+      const need = openNeed(st);
+      if (opening && points < need)
+        return need > OPEN_MIN ? `لازم تنزل أكثر من ${need - 1} (آخر نزول)، معك ${points}` : `النزول الأول ${OPEN_MIN}، معك ${points}`;
+      if (opening) st.lastOpen = Math.max(st.lastOpen || 0, points);
       const ids: number[] = [];
       for (const m of built) {
         const id = st.nextMeldId++;
@@ -475,6 +483,7 @@ export function apply(prev: GameState, seat: number, a: Action): GameState | str
       if (!me.opened) return 'نزّل أول عشان تسحب الجوكر';
       const m = st.melds.find((x) => x.id === a.meld);
       if (!m) return 'البير مو موجود';
+      if (m.owner === seat) return 'الجوكر اللي نزّلته ما تاخذه';
       const h = removeCards(me.hand, a.cards);
       if (!h) return 'الورق مو عندك';
       const r = swapJoker(m, a.cards);
@@ -503,6 +512,7 @@ export function apply(prev: GameState, seat: number, a: Action): GameState | str
     case 'out': {
       if (!ts.drew) return 'اسحب أول';
       if (!Array.isArray(a.melds) || !a.melds.length || !Array.isArray(a.discard)) return 'رتّب بيراتك أول';
+      if (ts.took !== null && a.discard.includes(ts.took)) return 'ورقة النار لازم تنزل فيها، ما ترميها';
       const all = [...a.melds.flat(), ...a.discard];
       if (new Set(all).size !== all.length) return 'ورقة مكررة';
       const h = removeCards(me.hand, all);
@@ -556,9 +566,8 @@ export function apply(prev: GameState, seat: number, a: Action): GameState | str
 function takeRule(st: GameState, seat: number): string | null {
   const ts = st.ts;
   if (ts.took === null) return null;
-  const me = st.seats[seat];
-  if (!ts.openedAtStart && !me.opened) return 'سحبت من النار: نزّل، ولا رجّع الورقة';
-  if (ts.openedAtStart && !ts.laid && !ts.added) return 'سحبت من النار: نزّل أو حشّ، ولا رجّع الورقة';
+  // ورقة وحدة من النار، ولازم تنزل فيها أو تحشّي فيها بنفس الدور، وإلا ترجّعها
+  if (st.seats[seat].hand.includes(ts.took)) return 'سحبت من النار: نزّل فيها أو حشّ فيها، ولا رجّعها';
   return null;
 }
 

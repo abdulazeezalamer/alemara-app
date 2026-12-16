@@ -877,9 +877,11 @@ export class Hub extends DurableObject {
     }
     if (m.t === 'hd:say') {
       // عبارة سريعة: رقمها من القائمة (ما ينحفظ شي)
+      // عبارة جاهزة (رقمها) أو كلام يكتبه (لين ٨٠ حرف)
       const k = typeof m.k === 'number' && Number.isInteger(m.k) && m.k >= 0 && m.k < 40 ? m.k : -1;
-      if (k < 0 || !mine) return;
-      this.toUids(hand.audience(t), { t: 'hd:say', id: t.id, from: me.uid, k, at: now });
+      const text = typeof m.text === 'string' ? m.text.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      if ((k < 0 && !text) || !mine) return;
+      this.toUids(hand.audience(t), { t: 'hd:say', id: t.id, from: me.uid, k, text: k < 0 ? text : '', at: now });
     }
   }
 

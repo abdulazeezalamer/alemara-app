@@ -323,4 +323,38 @@ t('الأجكري والأمكري بضغطة، والنازل يخلّص خال
   assert.equal(s4.history[s4.history.length - 1].kind, 'khalsa');
 });
 
+t('ورقة النار لازم تنزل فيها (١٦ ديسمبر)', () => {
+  // سحب ٩♦ من النار ونزّل بيرات ثانية بدونها: ما يقدر يرمي لين يستخدمها أو يرجّعها
+  const melds = [[c(13, 0), c(13, 1), c(13, 2)], [c(10, 3), c(11, 3), c(12, 3)], [c(9, 0), c(9, 1), c(9, 3)]];
+  let st = setup([[...melds.flat(), c(2, 1), c(5, 2)], [c(3, 3)]], { fire: [c(9, 2)] });
+  st = must(apply(st, 0, { t: 'take' }));
+  st = must(apply(st, 0, { t: 'lay', melds }));
+  assert.match(String(apply(st, 0, { t: 'discard', card: c(2, 1) })), /النار/);
+  // يرجّعها (لسا بيده) ويسحب من الكومة
+  st = must(apply(st, 0, { t: 'untake' }));
+  assert.ok(!st.seats[0].hand.includes(c(9, 2)));
+  must(apply(st, 0, { t: 'discard', card: c(2, 1) }));
+});
+
+t('الجوكر اللي نزّلته ما تاخذه، وغيرك ياخذه', () => {
+  let st = setup([[c(6, 0), c(2, 2), c(3, 3)], [c(6, 0, 1), c(8, 2), c(4, 3)]], { opened: [true, true] });
+  st.melds = [{ id: 1, owner: 0, ...asMeld([c(5, 0), JOKER_COLOR, c(7, 0)])! } as Meld];
+  st.ts.drew = true;
+  assert.equal(apply(st, 0, { t: 'swap', meld: 1, cards: [c(6, 0)] }), 'الجوكر اللي نزّلته ما تاخذه');
+  st = must(apply(st, 0, { t: 'discard', card: c(2, 2) }));
+  st.ts.drew = true;
+  must(apply(st, 1, { t: 'swap', meld: 1, cards: [c(6, 0, 1)] }));
+});
+
+t('النزول يزيد على آخر نزول بالدور', () => {
+  const m75 = [[c(13, 0), c(13, 1), c(13, 2)], [c(10, 3), c(11, 3), c(12, 3)], [c(5, 0), c(5, 1), c(5, 3)]]; // 30+30+15 = 75
+  let st = setup([[...m75.flat(), c(2, 1), c(8, 2)], [...m75.map((m) => m.map((x) => x + 52)).flat(), c(3, 2)]]);
+  st.ts.drew = true;
+  st = must(apply(st, 0, { t: 'lay', melds: m75 }));
+  assert.equal(st.lastOpen, 75);
+  st = must(apply(st, 0, { t: 'discard', card: c(2, 1) }));
+  st.ts.drew = true;
+  assert.match(String(apply(st, 1, { t: 'lay', melds: m75.map((m) => m.map((x) => x + 52)) })), /أكثر من 75/);
+});
+
 console.log(`✓ ${passed} اختبار للهاند`);

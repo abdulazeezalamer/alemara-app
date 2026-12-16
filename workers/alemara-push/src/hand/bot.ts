@@ -3,7 +3,7 @@
  * يرجّع حركات دوره وحدة وحدة، والشاشة تمشّيها بفاصل عشان تبان طبيعية.
  */
 import {
-  apply, asMeld, cardPoints, extendMeld, isJoker, meldPoints, partnerOf, rankOf, suitOf, swapJoker,
+  apply, asMeld, cardPoints, extendMeld, isJoker, meldPoints, openNeed, partnerOf, rankOf, suitOf, swapJoker,
   OPEN_MIN, type Action, type Card, type GameState,
 } from './engine';
 
@@ -170,11 +170,12 @@ export function botTurn(state: GameState, seat: number): Action[] {
       if (!me().opened) {
         const p = bestPartition(withTop);
         // تفتح لي نزول ٧٥، أو تكمّل لي هند (بدون رقم)
-        take = p.points >= OPEN_MIN || (p.covered === withTop.length - 1 && p.melds.flat().includes(top));
+        const usesTop = p.melds.flat().includes(top);
+        take = usesTop && (p.points >= openNeed(st) || p.covered === withTop.length - 1);
       } else {
         const p0 = bestPartition(me().hand);
         const p1 = bestPartition(withTop);
-        take = p1.covered > p0.covered + 1 || st.melds.some((m) => extendMeld(m, [top]));
+        take = (p1.covered > p0.covered + 1 && p1.melds.flat().includes(top)) || st.melds.some((m) => extendMeld(m, [top]));
       }
     }
     if (!(take && step({ t: 'take' }))) step({ t: 'draw' });
@@ -198,7 +199,7 @@ export function botTurn(state: GameState, seat: number): Action[] {
   }
   if (!me().opened) {
     const p = bestPartition(me().hand);
-    if (p.points >= OPEN_MIN) step({ t: 'lay', melds: p.melds });
+    if (p.points >= openNeed(st)) step({ t: 'lay', melds: p.melds });
   } else {
     const p = bestPartition(me().hand);
     if (p.melds.length) step({ t: 'lay', melds: p.melds });
@@ -212,7 +213,7 @@ export function botTurn(state: GameState, seat: number): Action[] {
       again = false;
       // سحب جوكر من بير بورقة وحدة (السلاسل) أو بالأشكال الناقصة (الثلاثي)
       for (const m of st.melds) {
-        if (!m.cards.some(isJoker) || me().hand.length < 2) continue;
+        if (!m.cards.some(isJoker) || me().hand.length < 2 || m.owner === seat) continue;
         const hand = me().hand.filter((c) => !isJoker(c));
         const tries: Card[][] = hand.map((c) => [c]);
         if (m.kind === 'set') {
@@ -248,7 +249,12 @@ export function botTurn(state: GameState, seat: number): Action[] {
   }
 
   // ٤) لو سحب من النار وما ضبط، يرجّعها (ما يصير عادةً لأنه يسحب بس لو يقدر)
-  if (st.ts.took !== null && !st.ts.laid && !st.ts.added) step({ t: 'untake' });
+  if (st.ts.took !== null && me().hand.includes(st.ts.took)) {
+    // ورقة النار ما نزلت: يحاول يحشّيها، ولا يرجّعها
+    const took = st.ts.took;
+    const target = me().opened ? st.melds.find((m) => extendMeld(m, [took])) : undefined;
+    if (!(target && me().hand.length > 1 && step({ t: 'add', meld: target.id, cards: [took] }))) step({ t: 'untake' });
+  }
 
   // ٥) الرمي: الجوكر يترمى بس لو هو آخر ورقة (أجكري لو هند)
   const hand = me().hand;
