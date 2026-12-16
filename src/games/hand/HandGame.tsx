@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Microphone, MicrophoneSlash, Robot, SortAscending, SpeakerHigh, SpeakerSimpleHigh, SpeakerSimpleSlash, SpeakerSlash, X } from '@phosphor-icons/react';
 import { useTableVoice, type TableVoice } from './tableVoice';
+import { TRACKS, playMusic, savedTrack, stopMusic, type TrackId } from './music';
 import { FaceCircle } from '../../components/FaceCircle';
 import type { Member } from '../../types/diwaniya';
 import { recordGameResult } from '../gameStats';
@@ -12,7 +13,7 @@ import {
 } from './online';
 import { HandCard, cardLabel } from './HandCard';
 import {
-  apply, asMeld, botTurn, cardPoints, isJoker, meldPoints, newGame, partnerOf, rankOf, suitOf, teamOf, winners,
+  apply, asMeld, botTurn, cardPoints, extendMeld, isJoker, meldPoints, newGame, openNeed, partnerOf, rankOf, suitOf, swapJoker, teamOf, winners,
   FINISH_NAMES, OPEN_MIN, ROUNDS, TURN_MS, type Action, type Card, type GameState, type Meld,
 } from './engine';
 
@@ -202,15 +203,15 @@ const Opponent: React.FC<{
 };
 
 /** بير على الطاولة (ورق صغير متداخل). */
-const MeldView: React.FC<{ m: Meld; mine: boolean; ownerName: string; onTap?: () => void; armed: boolean }> = ({ m, mine, ownerName, onTap, armed }) => {
-  const w = 30;
-  const step = 14;
+const MeldView: React.FC<{ m: Meld; mine: boolean; ownerName: string; onTap?: () => void; armed: boolean; w?: number }> = ({ m, mine, ownerName, onTap, armed, w = 28 }) => {
+  const step = Math.round(w * 0.46);
   return (
     <button
       type="button"
       onClick={onTap}
       disabled={!onTap}
-      className={`hand-pop relative shrink-0 rounded-lg p-1 pb-3 text-right transition ${armed ? 'bg-[#F3D98B]/15 ring-1 ring-[#F3D98B]/60' : ''}`}
+      data-meld={m.id}
+      className={`hand-pop relative shrink-0 rounded-lg p-1 pb-3 text-right transition ${armed ? 'hand-pulse bg-[#6FE0A0]/20 ring-2 ring-[#6FE0A0]' : ''}`}
       aria-label={`بير ${ownerName}`}
     >
       <div className="relative" dir="ltr" style={{ width: w + (m.cards.length - 1) * step, height: w * 1.5 }}>
@@ -221,7 +222,7 @@ const MeldView: React.FC<{ m: Meld; mine: boolean; ownerName: string; onTap?: ()
       <span
         className={`absolute bottom-0 left-1 right-1 truncate text-center text-[8.5px] font-bold ${mine ? 'text-[#F3D98B]' : 'text-[#BFD8EA]'}`}
       >
-        {ownerName} · {ar(meldPoints(m))}
+        {ar(meldPoints(m))}
       </span>
     </button>
   );
@@ -266,7 +267,10 @@ const MyHand: React.FC<{
   fresh: Card | null;
   onToggle: (c: Card) => void;
   onReorder: (next: Card[]) => void;
-}> = ({ cards, groups, selected, fresh, onToggle, onReorder }) => {
+  /** سحب ورقة وحطها على بير بالطاولة = تحشية */
+  onDropMeld?: (c: Card, meldId: number) => void;
+  onDragCard?: (c: Card | null) => void;
+}> = ({ cards, groups, selected, fresh, onToggle, onReorder, onDropMeld, onDragCard }) => {
   const [box, W] = useBoxWidth<HTMLDivElement>();
   const n = cards.length;
   const w = Math.max(46, Math.min(80, W / 5.4));
@@ -366,11 +370,13 @@ const MyHand: React.FC<{
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
     if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 9) return;
+    if (!d.moved) onDragCard?.(d.card);
     d.moved = true;
     const rect = box.current!.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     setDragP({ card: d.card, x, y });
+    if (y < -20) return; // طالع فوق اليد (رايح للطاولة): ما نرتّب
     const to = nearest(x, y, d.card);
     const from = cards.indexOf(d.card);
     if (to >= 0 && from >= 0 && to !== from) {
@@ -385,7 +391,14 @@ const MyHand: React.FC<{
     if (!d || d.id !== e.pointerId) return;
     drag.current = null;
     setDragP(null);
-    if (!d.moved) onToggle(d.card);
+    if (d.moved) onDragCard?.(null);
+    if (!d.moved) {
+      onToggle(d.card);
+      return;
+    }
+    // انحط على بير؟
+    const el = document.elementsFromPoint(e.clientX, e.clientY).find((n) => (n as HTMLElement).dataset?.meld);
+    if (el && onDropMeld) onDropMeld(d.card, Number((el as HTMLElement).dataset.meld));
   };
 
   return (
@@ -457,7 +470,7 @@ const MyHand: React.FC<{
 /* الطاولة                                                              */
 /* ------------------------------------------------------------------ */
 
-type Sheet = null | 'scores' | 'leave' | 'take' | 'lay' | 'say' | 'finish' | 'help';
+type Sheet = null | 'scores' | 'leave' | 'take' | 'lay' | 'say' | 'finish' | 'help' | 'music';
 
 /** الطاولة أونلاين: الحالة من الـ Hub، والحركات تروح له */
 export interface RemoteCtl {
@@ -469,8 +482,8 @@ export interface RemoteCtl {
   back: () => void;
   /** ينسحب (تنحسب خسارة) */
   leave: () => void;
-  say: (k: number) => void;
-  lastSay: { from: string; k: number; at: number } | null;
+  say: (k: number, text?: string) => void;
+  lastSay: { from: string; k: number; text?: string; at: number } | null;
   voice: TableVoice;
 }
 
@@ -521,6 +534,29 @@ const HandTable: React.FC<{
     const t = window.setTimeout(() => setToast(null), toast.bad ? 2600 : 2000);
     return () => window.clearTimeout(t);
   }, [toast]);
+
+  /* الموسيقى: تكمّل اللي اختاره آخر مرة (أول لمسة، عشان الجوال يسمح بالصوت) */
+  const [track, setTrack] = useState<TrackId>(() => savedTrack());
+  const musicOn = useRef(false);
+  useEffect(() => {
+    const start = () => {
+      if (musicOn.current) return;
+      musicOn.current = true;
+      if (track !== 'off') playMusic(track);
+    };
+    window.addEventListener('pointerdown', start, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', start);
+      stopMusic();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const pickTrack = (id: TrackId) => {
+    unlockAudio();
+    musicOn.current = true;
+    setTrack(id);
+    playMusic(id);
+  };
 
   /* الشرح يطلع لحاله أول مرة */
   useEffect(() => {
@@ -772,10 +808,12 @@ const HandTable: React.FC<{
     setChosen(new Set(groups.map(groupKey)));
     setSheet('lay');
   };
+  /** كم لازم أنزل: ٧٥، أو أكثر من آخر نزول بهالدور */
+  const need = openNeed(st);
   const chosenGroups = groups.filter((g) => chosen.has(groupKey(g)));
   const chosenPts = chosenGroups.reduce((x, g) => x + meldPoints(asMeld(g)!), 0);
   const chosenLeaves = myHand.length - chosenGroups.reduce((x, g) => x + g.length, 0);
-  const layReady = chosenGroups.length > 0 && chosenLeaves >= 1 && (opened || chosenPts >= OPEN_MIN);
+  const layReady = chosenGroups.length > 0 && chosenLeaves >= 1 && (opened || chosenPts >= need);
   const confirmLay = () => {
     if (!layReady) return;
     setSheet(null);
@@ -811,25 +849,46 @@ const HandTable: React.FC<{
     if (sel.length === 1) discard(sel[0]);
     else say('اختر ورقة وحدة وارمها هنا');
   };
-  const tapMeld = (m: Meld) => {
-    if (!myTurn || !drew || !sel.length) return;
-    const r = apply(stRef.current, me, { t: 'add', meld: m.id, cards: sel });
+  /** تحشية: ورقة (أو المختارة) على بير بالطاولة، ولو ما ركبت والبير فيه جوكر يحاول يسحبه */
+  const tapMeld = (m: Meld, given?: Card[]) => {
+    unlockAudio();
+    const cards = given ?? sel;
+    if (!cards.length) return say('اختر ورقة من يدك، أو اسحبها على البير');
+    if (!myTurn) return say('مو دورك');
+    if (!drew) return say('اسحب أول، من الكومة أو النار');
+    if (!opened) return say('انزل أول عشان تحشّي', true);
+    const r = apply(stRef.current, me, { t: 'add', meld: m.id, cards });
     if (typeof r !== 'string') {
-      act(me, { t: 'add', meld: m.id, cards: sel });
+      act(me, { t: 'add', meld: m.id, cards });
       setSelected(new Set());
       return;
     }
-    if (m.cards.some(isJoker)) {
-      const r2 = apply(stRef.current, me, { t: 'swap', meld: m.id, cards: sel });
+    if (m.cards.some(isJoker) && !cards.some(isJoker)) {
+      const r2 = apply(stRef.current, me, { t: 'swap', meld: m.id, cards });
       if (typeof r2 !== 'string') {
-        act(me, { t: 'swap', meld: m.id, cards: sel });
+        act(me, { t: 'swap', meld: m.id, cards });
         setSelected(new Set());
         return;
       }
-      return say(m.kind === 'set' || sel.length > 1 ? r2 : r, true);
+      return say(m.owner === me || m.kind === 'set' || cards.length > 1 ? r2 : r, true);
     }
     say(r, true);
   };
+  const [dragCard, setDragCard] = useState<Card | null>(null);
+  const [sayText, setSayText] = useState('');
+  const dropOnMeld = (c: Card, id: number) => {
+    const m = stRef.current.melds.find((x) => x.id === id);
+    if (!m) return;
+    tapMeld(m, selected.has(c) ? sel : [c]);
+  };
+  /** البير يقبل الورق المختار (أو اللي أسحبه)؟ يلمع */
+  const probe = dragCard !== null ? (selected.has(dragCard) ? sel : [dragCard]) : sel;
+  const accepts = (m: Meld) =>
+    canAct &&
+    drew &&
+    opened &&
+    probe.length > 0 &&
+    (!!extendMeld(m, probe) || (m.owner !== me && m.cards.some(isJoker) && !probe.some(isJoker) && !!swapJoker(m, probe)));
   const resort = () => {
     const by = sortBy === 'suit' ? 'rank' : 'suit';
     setSortBy(by);
@@ -886,7 +945,7 @@ const HandTable: React.FC<{
 
   const lastSay = remote?.lastSay;
   const sayBubble =
-    lastSay && now - lastSay.at < 3500 && QUICK_PHRASES[lastSay.k]
+    lastSay && now - lastSay.at < 4500 && (QUICK_PHRASES[lastSay.k] || lastSay.text)
       ? { ...lastSay, name: lastSay.from === uid ? 'أنت' : remote?.view.seats.find((x) => x.uid === lastSay.from)?.name || '' }
       : null;
   useEffect(() => {
@@ -894,7 +953,30 @@ const HandTable: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastSay?.at]);
   const myMelds = (m: Meld) => teamOf(st, m.owner) === myTeam;
-  const melds = [...st.melds].sort((a, b) => Number(myMelds(b)) - Number(myMelds(a)) || a.id - b.id);
+  const acrossSeat = seatAt(st.players === 4 ? 2 : 1);
+  const meldsOf = (seat: number) => st.melds.filter((m) => m.owner === seat);
+  /** بيرات لاعب قدامه: صف (فوق وتحت) أو عمود (الجنب) */
+  const meldZone = ({ ms, w, column, label }: { ms: Meld[]; w: number; column?: boolean; label?: string }) =>
+    ms.length ? (
+      <div
+        className={`flex shrink-0 justify-center gap-0.5 overflow-auto overscroll-contain ${column ? 'max-h-[34vh] flex-col items-center' : 'max-h-[19vh] flex-wrap content-start py-0.5'}`}
+        dir="ltr"
+      >
+        {ms.map((m) => (
+          <MeldView
+            key={m.id}
+            m={m}
+            w={w}
+            mine={myMelds(m)}
+            ownerName={m.owner === me ? 'أنت' : st.seats[m.owner].name}
+            armed={accepts(m)}
+            onTap={() => tapMeld(m)}
+          />
+        ))}
+      </div>
+    ) : label ? (
+      <div className="py-2 text-center text-[11px] text-white/35">{label}</div>
+    ) : null;
 
   return (
     <div className="fixed inset-0 z-[70] flex flex-col overflow-hidden bg-[#0B2A1C] text-[#F7EBD3]" dir="rtl" onPointerDown={unlockAudio}>
@@ -946,11 +1028,16 @@ const HandTable: React.FC<{
             💬
           </button>
         )}
+        <button type="button" onClick={() => setSheet('music')} className={`rounded-full p-2 text-[16px] leading-none ${track !== 'off' ? 'bg-[#D4AF37]/30' : 'bg-black/40'}`} aria-label="الموسيقى">
+          🎵
+        </button>
         <button
           type="button"
           onClick={() => {
             settings.sound = !sound;
             setSound(!sound);
+            if (sound) stopMusic();
+            else if (track !== 'off') playMusic(track);
           }}
           className="rounded-full bg-black/40 p-2"
           aria-label={sound ? 'اسكت' : 'شغّل الصوت'}
@@ -959,61 +1046,46 @@ const HandTable: React.FC<{
         </button>
       </div>
 
-      {/* اللاعب اللي قدامي */}
-      <div className="relative z-10 flex justify-center pt-1">
-        <Opponent note={noteOf(seatAt(st.players === 4 ? 2 : 1))} {...voiceOf(seatAt(st.players === 4 ? 2 : 1))} st={st} i={seatAt(st.players === 4 ? 2 : 1)} member={memberOf(seatAt(st.players === 4 ? 2 : 1))} turnLeft={turnFrac(seatAt(st.players === 4 ? 2 : 1))} partner={st.players === 4} />
-      </div>
-
-      {/* الوسط: الجنب (للأربعة)، الكومة والنار، والبيرات */}
-      <div className="relative z-10 flex min-h-0 flex-1 gap-1 px-1.5 pt-1">
-        {st.players === 4 && (
-          <div className="flex w-[62px] shrink-0 flex-col items-center justify-start pt-6">
-            <Opponent note={noteOf(seatAt(1))} {...voiceOf(seatAt(1))} st={st} i={seatAt(1)} member={memberOf(seatAt(1))} turnLeft={turnFrac(seatAt(1))} partner={false} vertical />
-          </div>
-        )}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-center gap-5 py-1">
+      {/* الطاولة: قدامي فوق، والخصمين يمين ويسار بالنص، وبيرات كل واحد قدامه */}
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col px-1 pt-2">
+        <div className="flex justify-center">
+          <Opponent note={noteOf(acrossSeat)} {...voiceOf(acrossSeat)} st={st} i={acrossSeat} member={memberOf(acrossSeat)} turnLeft={turnFrac(acrossSeat)} partner={st.players === 4} />
+        </div>
+        {meldZone({ ms: meldsOf(acrossSeat), w: 24 })}
+        <div className="flex min-h-0 flex-1 items-center gap-1">
+          {st.players === 4 && (
+            <div className="flex w-[74px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
+              <Opponent note={noteOf(seatAt(1))} {...voiceOf(seatAt(1))} st={st} i={seatAt(1)} member={memberOf(seatAt(1))} turnLeft={turnFrac(seatAt(1))} partner={false} vertical />
+              {meldZone({ ms: meldsOf(seatAt(1)), w: 17, column: true })}
+            </div>
+          )}
+          <div className="flex min-w-0 flex-1 items-center justify-center gap-5">
             <button type="button" onClick={tapStock} className="relative" aria-label="الكومة">
-              <HandCard faceDown w={54} />
-              <HandCard faceDown w={54} className="absolute -right-0.5 -top-0.5" />
+              <HandCard faceDown w={52} />
+              <HandCard faceDown w={52} className="absolute -right-0.5 -top-0.5" />
               <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-black/70 px-2 text-[11px] font-bold">{ar(st.stock.length)}</span>
               {myTurn && !drew && <span className="hand-pulse absolute -inset-1 rounded-lg ring-2 ring-[#F3D98B]" />}
             </button>
             <button type="button" onClick={tapFire} className="relative" aria-label="النار">
-              {st.fire.length > 1 && <HandCard card={st.fire[st.fire.length - 2]} w={54} dim className="absolute left-1.5 top-1 rotate-6" />}
+              {st.fire.length > 1 && <HandCard card={st.fire[st.fire.length - 2]} w={52} dim className="absolute left-1.5 top-1 rotate-6" />}
               {fireTop !== undefined ? (
-                <HandCard key={`${fireTop}-${st.fire.length}`} card={fireTop} w={54} className="hand-pop relative" />
+                <HandCard key={`${fireTop}-${st.fire.length}`} card={fireTop} w={52} className="hand-pop relative" />
               ) : (
-                <div className="flex h-[81px] w-[54px] items-center justify-center rounded-md border border-dashed border-white/30 text-[11px] text-white/50">النار</div>
+                <div className="flex h-[78px] w-[52px] items-center justify-center rounded-md border border-dashed border-white/30 text-[11px] text-white/50">النار</div>
               )}
               <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-[#7A1E12]/90 px-2 text-[10px] font-bold">🔥 النار</span>
               {myTurn && drew && sel.length === 1 && <span className="hand-pulse absolute -inset-1 rounded-lg ring-2 ring-[#FF8A4C]" />}
             </button>
           </div>
-          <div className="mt-2 min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-2xl bg-black/15 p-1">
-            {melds.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-center text-[11px] text-white/40">محد نزّل للحين</div>
-            ) : (
-              <div className="flex flex-wrap content-start justify-center gap-x-1 gap-y-1">
-                {melds.map((m) => (
-                  <MeldView
-                    key={m.id}
-                    m={m}
-                    mine={myMelds(m)}
-                    ownerName={m.owner === me ? 'أنت' : st.seats[m.owner].name}
-                    armed={myTurn && drew && sel.length > 0 && opened}
-                    onTap={myTurn && drew && sel.length > 0 ? () => tapMeld(m) : undefined}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
+          {st.players === 4 && (
+            <div className="flex w-[74px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
+              <Opponent note={noteOf(seatAt(3))} {...voiceOf(seatAt(3))} st={st} i={seatAt(3)} member={memberOf(seatAt(3))} turnLeft={turnFrac(seatAt(3))} partner={false} vertical />
+              {meldZone({ ms: meldsOf(seatAt(3)), w: 17, column: true })}
+            </div>
+          )}
         </div>
-        {st.players === 4 && (
-          <div className="flex w-[62px] shrink-0 flex-col items-center justify-start pt-6">
-            <Opponent note={noteOf(seatAt(3))} {...voiceOf(seatAt(3))} st={st} i={seatAt(3)} member={memberOf(seatAt(3))} turnLeft={turnFrac(seatAt(3))} partner={false} vertical />
-          </div>
-        )}
+        {/* بيراتي قدامي */}
+        {meldZone({ ms: meldsOf(me), w: 26, label: st.melds.length ? undefined : 'محد نزّل للحين' })}
       </div>
 
       {/* تحت: أنا */}
@@ -1061,11 +1133,11 @@ const HandTable: React.FC<{
         {/* شريط المجموع وزر «انزل» (يصير «هند» و«أجكري» و«أمكري» لما يكمل ورقك) */}
         <div className="mb-1 flex items-center gap-1.5">
           <div
-            className={`shrink-0 rounded-2xl px-3 py-1.5 text-center leading-tight ${!opened && groupPts >= OPEN_MIN ? 'bg-[#46A758]/30' : 'bg-black/45'}`}
+            className={`shrink-0 rounded-2xl px-3 py-1.5 text-center leading-tight ${!opened && groupPts >= need ? 'bg-[#46A758]/30' : 'bg-black/45'}`}
           >
             <div className="text-[9.5px] text-white/60">المجموع</div>
-            <div className={`text-[15px] font-black ${!opened && groupPts >= OPEN_MIN ? 'text-[#B8F0C3]' : 'text-[#F3D98B]'}`}>
-              {opened ? ar(groupPts) : `${ar(groupPts)} / ${ar(OPEN_MIN)}`}
+            <div className={`text-[15px] font-black ${!opened && groupPts >= need ? 'text-[#B8F0C3]' : 'text-[#F3D98B]'}`}>
+              {opened ? ar(groupPts) : `${ar(groupPts)} / ${ar(need)}`}
             </div>
           </div>
           <button
@@ -1116,6 +1188,8 @@ const HandTable: React.FC<{
           fresh={fresh}
           onToggle={toggle}
           onReorder={setOrder}
+          onDropMeld={dropOnMeld}
+          onDragCard={setDragCard}
         />
       </div>
 
@@ -1132,7 +1206,7 @@ const HandTable: React.FC<{
         <div key={sayBubble.at} className="hand-toast pointer-events-none absolute inset-x-0 top-[30%] z-30 flex justify-center px-6">
           <div className="flex items-center gap-2 rounded-2xl border border-[#F3D98B]/50 bg-[#1A120A]/95 px-3 py-2 shadow-xl">
             <span className="text-[12px] font-bold text-[#F3D98B]">{sayBubble.name}:</span>
-            <span className="text-[14px] font-extrabold">{QUICK_PHRASES[sayBubble.k]}</span>
+            <span className="text-[14px] font-extrabold">{sayBubble.k >= 0 ? QUICK_PHRASES[sayBubble.k] : sayBubble.text}</span>
           </div>
         </div>
       )}
@@ -1189,7 +1263,7 @@ const HandTable: React.FC<{
               <p className="mt-1 text-xs leading-relaxed text-[#E8DAC6]">
                 {opened
                   ? 'لازم تنزّل أو تحشّي فيها هالدور، ولا ترجّعها وتسحب من الكومة.'
-                  : `لازم تنزل فيها هالدور (${ar(OPEN_MIN)} وأكثر، والورقة تنحسب معك)، ولا ترجّعها وتسحب من الكومة.`}
+                  : `لازم تنزل فيها هالدور (${ar(need)} وأكثر، والورقة تنحسب معك)، ولا ترجّعها وتسحب من الكومة.`}
               </p>
             </div>
           </div>
@@ -1244,10 +1318,10 @@ const HandTable: React.FC<{
               );
             })}
           </div>
-          <div className={`mt-3 text-center text-lg font-black ${opened || chosenPts >= OPEN_MIN ? 'text-[#B8F0C3]' : 'text-[#F3D98B]'}`}>
-            {opened ? `المجموع ${ar(chosenPts)}` : `المجموع ${ar(chosenPts)} / ${ar(OPEN_MIN)}`}
+          <div className={`mt-3 text-center text-lg font-black ${opened || chosenPts >= need ? 'text-[#B8F0C3]' : 'text-[#F3D98B]'}`}>
+            {opened ? `المجموع ${ar(chosenPts)}` : `المجموع ${ar(chosenPts)} / ${ar(need)}`}
           </div>
-          {!opened && chosenPts < OPEN_MIN && <div className="text-center text-xs text-[#FF9C8F]">ناقصك {ar(OPEN_MIN - chosenPts)}</div>}
+          {!opened && chosenPts < need && <div className="text-center text-xs text-[#FF9C8F]">ناقصك {ar(need - chosenPts)}</div>}
           {chosenLeaves < 1 && <div className="text-center text-xs text-[#FF9C8F]">لازم تخلي ورقة للنار</div>}
           <div className="mt-3 flex gap-2">
             <button type="button" disabled={!layReady} onClick={confirmLay} className="flex-1 rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206] disabled:opacity-40">
@@ -1297,6 +1371,28 @@ const HandTable: React.FC<{
         </Modal>
       )}
       {sheet === 'help' && <HelpSheet onClose={() => setSheet(null)} />}
+      {sheet === 'music' && (
+        <Modal onClose={() => setSheet(null)}>
+          <div className="mb-2 text-center text-base font-extrabold">موسيقى بالخلفية 🎵</div>
+          <div className="space-y-1.5">
+            {[{ id: 'off' as const, name: 'بدون موسيقى' }, ...TRACKS].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => pickTrack(t.id)}
+                className={`flex w-full items-center justify-between rounded-2xl px-4 py-3 text-[14px] font-bold ${track === t.id ? 'bg-[#D4AF37] text-[#1A1206]' : 'bg-white/5'}`}
+              >
+                <span>{t.name}</span>
+                {track === t.id && <span>✓</span>}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-center text-[11px] text-white/50">تشتغل عندك بس، وتخف لما أحد يتكلم.</p>
+          <button type="button" onClick={() => setSheet(null)} className="mt-3 w-full rounded-full bg-white/10 py-2 font-bold">
+            تمام
+          </button>
+        </Modal>
+      )}
       {sheet === 'leave' && !remote && (
         <Modal onClose={() => setSheet(null)}>
           <div className="text-center text-base font-extrabold">تطلع من الطاولة؟</div>
@@ -1365,6 +1461,28 @@ const HandTable: React.FC<{
               </button>
             ))}
           </div>
+          <form
+            className="mt-3 flex gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const t = sayText.trim();
+              if (!t) return;
+              remote.say(-1, t);
+              setSayText('');
+              setSheet(null);
+            }}
+          >
+            <input
+              value={sayText}
+              onChange={(e) => setSayText(e.target.value.slice(0, 80))}
+              placeholder="اكتب كلمة للربع…"
+              className="min-w-0 flex-1 rounded-full border border-[#D4AF37]/30 bg-black/40 px-3 py-2 text-[14px] text-[#F7EBD3] outline-none"
+              maxLength={80}
+            />
+            <button type="submit" className="rounded-full bg-[#D4AF37] px-4 font-black text-[#1A1206]">
+              أرسل
+            </button>
+          </form>
         </Modal>
       )}
     </div>
@@ -1817,7 +1935,7 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
             leaveTable(v.id);
             setAway(v.id);
           },
-          say: (k) => sayOnline(v.id, k),
+          say: (k, text) => sayOnline(v.id, k, text),
           lastSay: snap.say,
           voice,
         }}

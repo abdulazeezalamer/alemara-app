@@ -34,7 +34,7 @@ interface Snap {
   busy: { host: string; phase: string } | null;
   err: { msg: string; at: number } | null;
   /** آخر عبارة سريعة */
-  say: { from: string; k: number; at: number } | null;
+  say: { from: string; k: number; text?: string; at: number } | null;
   loaded: boolean;
 }
 
@@ -58,7 +58,7 @@ export function handOnlineStart() {
   });
   onHub('hd:invite', () => refresh());
   onHub('hd:err', (m) => set({ err: { msg: String(m.msg || 'صار خطأ'), at: Date.now() } }));
-  onHub('hd:say', (m) => set({ say: { from: String(m.from), k: Number(m.k), at: Date.now() } }));
+  onHub('hd:say', (m) => set({ say: { from: String(m.from), k: Number(m.k), text: typeof m.text === 'string' ? m.text : '', at: Date.now() } }));
   onHubStatus((s) => {
     if (s === 'open') refresh();
   });
@@ -114,7 +114,7 @@ export const sendAct = (id: string, a: Action) => hubSend({ t: 'hd:act', id, a }
 export const leaveTable = (id: string) => hubSend({ t: 'hd:leave', id });
 /** صاحب الطاولة ينهيها عند الكل (بدون نقاط) */
 export const endTable = (id: string) => hubSend({ t: 'hd:end', id });
-export const say = (id: string, k: number) => hubSend({ t: 'hd:say', id, k });
+export const say = (id: string, k: number, text?: string) => hubSend({ t: 'hd:say', id, k, text: text ? text.slice(0, 80) : undefined });
 
 /** نسخة الطاولة → شكل اللعبة اللي تفهمه الشاشة (ورق الباقين أماكن فاضية) */
 export function viewToState(v: PlayerView): GameState {

@@ -55,7 +55,7 @@ export function unlockAudio() {
   }
 }
 
-function ac(): AudioContext | null {
+export function ac(): AudioContext | null {
   if (!settings.sound) return null;
   if (!ctx) unlockAudio();
   return ctx && ctx.state !== 'closed' ? ctx : null;

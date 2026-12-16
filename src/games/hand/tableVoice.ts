@@ -5,6 +5,7 @@ import { createSafeId } from '../../utils/media';
 import { getSharedAudioContext } from '../../calls/ringtone';
 import { setVoiceActive } from '../iosAudio';
 import { setGameSoundDuck } from '../plot4/sfx';
+import { setMusicDuck } from './music';
 
 /**
  * صوت طاولة الهاند: مثل المجلس، الصوت من جوال لجوال (أو عن طريق TURN)، والـ Hub يعرّفهم على بعض
@@ -56,7 +57,7 @@ export interface TableVoice {
   /** مين داخل الصوت ومين مسكّر مايكه */
   inside: Inside[];
   speaking: Set<string>;
-  toggleMute: () => void;
+  toggleMute: () => void | Promise<void>;
   toggleDeaf: () => void;
   note: string;
 }
@@ -108,7 +109,7 @@ export function useTableVoice(tableId: string | null, uid: string, active: boole
     analysers.current.delete(who);
   };
 
-  const makePeer = async (who: string, pairId: string) => {
+  const makePeer = async (who: string, pairId: string, offerer: boolean) => {
     const pc = new RTCPeerConnection({ iceServers: await getIceServers() });
     const stream = new MediaStream();
     const audio = document.createElement('audio');
@@ -120,9 +121,12 @@ export function useTableVoice(tableId: string | null, uid: string, active: boole
     const entry: Peer = { pc, pairId, audio, stream, pending: early.current.get(pairId) || [] };
     early.current.delete(pairId);
     peers.current.set(who, entry);
-    const mine = streamRef.current;
-    if (mine) mine.getTracks().forEach((t) => pc.addTrack(t, mine));
-    else pc.addTransceiver('audio', { direction: 'recvonly' });
+    // خط صوت بالاتجاهين دايماً: لو المايك جا بعدين نحطه فيه بدون ما نعيد التوصيل
+    if (offerer) {
+      const tr = pc.addTransceiver('audio', { direction: 'sendrecv' });
+      const mic = streamRef.current?.getAudioTracks()[0];
+      if (mic) void tr.sender.replaceTrack(mic);
+    }
     pc.ontrack = (e) => {
       if (!stream.getTracks().includes(e.track)) stream.addTrack(e.track);
       audio.srcObject = stream;
@@ -138,7 +142,7 @@ export function useTableVoice(tableId: string | null, uid: string, active: boole
 
   const offerTo = async (p: Inside, pairId: string) => {
     try {
-      const { pc } = await makePeer(p.uid, pairId);
+      const { pc } = await makePeer(p.uid, pairId, true);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       await gathered(pc, 1500);
@@ -192,8 +196,19 @@ export function useTableVoice(tableId: string | null, uid: string, active: boole
     hubHold('handvoice', false);
     setVoiceActive(false);
     setGameSoundDuck(1);
+    setMusicDuck(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** يطلب المايك (الآيفون: نحوّل الصوت لوضع التسجيل أول، وإلا يرفض) */
+  const askMic = async (): Promise<MediaStream | null> => {
+    setVoiceActive(true);
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: AUDIO, video: false });
+    } catch {
+      return null;
+    }
+  };
 
   /* ندخل الصوت أول ما نقعد على الطاولة، ونطلع لما نقوم */
   useEffect(() => {
@@ -204,12 +219,10 @@ export function useTableVoice(tableId: string | null, uid: string, active: boole
         setNote('أنت بمكالمة أو بالمجلس، صوت الطاولة مسكّر');
         return;
       }
-      let stream: MediaStream | null = null;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: AUDIO, video: false });
-      } catch {
+      const stream = await askMic();
+      if (!stream) {
         setListenOnly(true);
-        setNote('ما سمحت بالمايك: تسمع الربع بس');
+        setNote('المايك ما انفتح: اضغط زر المايك تجرّب مرة ثانية');
       }
       if (cancelled) {
         stream?.getTracks().forEach((t) => t.stop());
@@ -258,8 +271,18 @@ export function useTableVoice(tableId: string | null, uid: string, active: boole
         if (!who || !pairId.endsWith(`_${sessionRef.current}`)) return;
         closePeer(who);
         try {
-          const { pc, flush } = await makePeer(who, pairId);
+          const { pc, flush } = await makePeer(who, pairId, false);
           await pc.setRemoteDescription(d.offer as RTCSessionDescriptionInit);
+          const mic = streamRef.current?.getAudioTracks()[0] || null;
+          pc.getTransceivers().forEach((t) => {
+            if (t.receiver.track.kind !== 'audio' || t.currentDirection === 'stopped') return;
+            try {
+              t.direction = 'sendrecv';
+            } catch {
+              // stopped
+            }
+            if (mic) void t.sender.replaceTrack(mic);
+          });
           flush();
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
@@ -316,15 +339,34 @@ export function useTableVoice(tableId: string | null, uid: string, active: boole
       });
       if (mutedRef.current) next.delete(uid);
       if (deafRef.current) [...next].forEach((w) => w !== uid && next.delete(w));
-      setGameSoundDuck([...next].some((w) => w !== uid) ? 0.4 : 1);
+      const talking = [...next].some((w) => w !== uid);
+      setGameSoundDuck(talking ? 0.4 : 1);
+      setMusicDuck(talking ? 0.3 : 1);
       setSpeaking((prev) => (prev.size === next.size && [...next].every((u) => prev.has(u)) ? prev : next));
     }, 160);
     return () => window.clearInterval(t);
   }, [on, uid]);
 
-  const toggleMute = () => {
+  const toggleMute = async () => {
     if (!streamRef.current) {
-      setNote('ما سمحت بالمايك، افتحه من إعدادات الجوال');
+      // يعيد المحاولة بضغطة (الآيفون يحب يكون الطلب من ضغطة)
+      const stream = await askMic();
+      if (!stream) {
+        setNote('الجوال رافض المايك: الإعدادات ← Safari (أو التطبيق) ← المايكروفون ← اسمح');
+        return;
+      }
+      streamRef.current = stream;
+      attach(uid, stream);
+      const mic = stream.getAudioTracks()[0];
+      peers.current.forEach((p) =>
+        p.pc.getTransceivers().forEach((t) => {
+          if (t.receiver.track.kind === 'audio' && t.currentDirection !== 'stopped') void t.sender.replaceTrack(mic);
+        })
+      );
+      setListenOnly(false);
+      setMuted(false);
+      hubSend({ t: 'hv:mute', muted: false });
+      setNote('المايك انفتح 🎙');
       return;
     }
     const next = !mutedRef.current;
