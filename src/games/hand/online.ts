@@ -85,8 +85,8 @@ export interface Pick {
   avatarKey: string;
 }
 
-export function openTable(me: Pick, players: 2 | 4, others: Array<Pick | null>): boolean {
-  const ok = hubSend({ t: 'hd:open', players, others, name: me.name, avatarKey: me.avatarKey });
+export function openTable(me: Pick, players: 2 | 4, others: Array<Pick | null>, level: 'easy' | 'mid' | 'hard' = 'mid'): boolean {
+  const ok = hubSend({ t: 'hd:open', players, others, level, name: me.name, avatarKey: me.avatarKey });
   if (!ok) {
     set({ err: { msg: 'الخط مقطوع، جرّب بعد شوي', at: Date.now() } });
     return false;

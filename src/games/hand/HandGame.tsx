@@ -15,7 +15,7 @@ import {
 import { HandCard, cardLabel } from './HandCard';
 import {
   apply, asMeld, bestPartition, botTurn, cardPoints, trimOne, extendMeld, isJoker, meldPoints, newGame, openNeed, partnerOf, rankOf, suitOf, swapJoker, teamOf, winners,
-  FINISH_NAMES, OPEN_MIN, ROUNDS, TURN_MS, type Action, type Card, type GameState, type Meld,
+  FINISH_NAMES, OPEN_MIN, ROUNDS, TURN_MS, type Action, type BotLevel, type Card, type GameState, type Meld,
 } from './engine';
 
 /* ------------------------------------------------------------------ */
@@ -32,6 +32,89 @@ export const ar = (n: number) => String(n).replace(/\d/g, (d) => AR_DIGITS[Numbe
 function sortCards(cards: Card[], by: 'suit' | 'rank'): Card[] {
   const key = (c: Card) => (isJoker(c) ? 10_000 + c : by === 'suit' ? suitOf(c) * 100 + rankOf(c) : rankOf(c) * 10 + suitOf(c));
   return cards.slice().sort((a, b) => key(a) - key(b));
+}
+
+/** بير باليد مرتب: السلسلة تصاعدي والجوكر بمكانه، والثلاثي بالأشكال والجوكر آخر شي */
+function canonGroup(g: Card[]): Card[] {
+  const m = asMeld(g);
+  if (!m) return g;
+  if (m.kind === 'run') return m.cards;
+  return [...g.filter((c) => !isJoker(c)).sort((a, b) => suitOf(a) - suitOf(b)), ...g.filter(isJoker)];
+}
+
+/** مستوى الكمبيوتر (محفوظ بالجوال) */
+const LEVEL_KEY = 'alemara:hand:level';
+const LEVELS: { k: BotLevel; label: string; note: string }[] = [
+  { k: 'easy', label: 'سهل', note: 'يغفل ويبطّي' },
+  { k: 'mid', label: 'وسط', note: 'مثل واحد من الربع' },
+  { k: 'hard', label: 'صعب', note: 'ما يفوته شي' },
+];
+function savedLevel(): BotLevel {
+  try {
+    const v = localStorage.getItem(LEVEL_KEY);
+    return v === 'easy' || v === 'hard' || v === 'mid' ? v : 'mid';
+  } catch {
+    return 'mid';
+  }
+}
+const LevelPicker: React.FC<{ value: BotLevel; onChange: (v: BotLevel) => void }> = ({ value, onChange }) => (
+  <div>
+    <div className="mb-1 text-xs font-bold text-[#B9A590]">مستوى الكمبيوتر</div>
+    <div className="grid grid-cols-3 gap-1.5">
+      {LEVELS.map((l) => (
+        <button
+          key={l.k}
+          type="button"
+          onClick={() => {
+            try {
+              localStorage.setItem(LEVEL_KEY, l.k);
+            } catch {
+              /* ignore */
+            }
+            onChange(l.k);
+          }}
+          className={`rounded-2xl px-1 py-1.5 leading-tight ${value === l.k ? 'bg-[#D4AF37] text-[#1A1206]' : 'bg-white/5 text-[#E8DAC6]'}`}
+        >
+          <div className="text-sm font-black">{l.label}</div>
+          <div className="text-[9.5px] font-bold opacity-75">{l.note}</div>
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
+/** تجربة المشرف: يد جاهزة للأجكري أو الأمكري (أنت تبدأ بـ١٥ ورقة) */
+function rigPractice(st0: GameState, kind: 'ajkari' | 'amkari'): GameState {
+  const st = JSON.parse(JSON.stringify(st0)) as GameState;
+  const pool = [...st.seats.flatMap((x) => x.hand), ...st.stock];
+  const take = (pred: (c: Card) => boolean) => {
+    const i = pool.findIndex(pred);
+    return i < 0 ? null : pool.splice(i, 1)[0];
+  };
+  const want: [number, number][] = [
+    [2, 0], [3, 0], [4, 0],
+    [7, 1], [8, 1], [9, 1],
+    [10, 2], [11, 2], [12, 2], [13, 2],
+    [6, 0], [6, 1], [6, 3],
+  ];
+  if (kind === 'ajkari') want.push([5, 0]);
+  const mine: Card[] = [];
+  for (const [r, su] of want) {
+    const c = take((x) => !isJoker(x) && rankOf(x) === r && suitOf(x) === su);
+    if (c !== null) mine.push(c);
+  }
+  for (let j = 0; j < (kind === 'amkari' ? 2 : 1); j += 1) {
+    const c = take(isJoker);
+    if (c !== null) mine.push(c);
+  }
+  const sizes = st.seats.map((x) => x.hand.length);
+  st.seats[st.starter].hand = mine;
+  st.seats.forEach((x, i) => {
+    if (i !== st.starter) x.hand = pool.splice(0, sizes[i]);
+  });
+  st.stock = pool;
+  st.practice = true;
+  return st;
 }
 
 function loadSaved(): GameState | null {
@@ -206,6 +289,8 @@ const Opponent: React.FC<{
 /** بير على الطاولة (ورق صغير متداخل). */
 const MeldView: React.FC<{ m: Meld; mine: boolean; ownerName: string; onTap?: () => void; armed: boolean; w?: number }> = ({ m, mine, ownerName, onTap, armed, w = 28 }) => {
   const step = Math.round(w * 0.5);
+  // الثلاثي يطلع مرتب بالأشكال (السلسلة مرتبة أصلاً من المحرك)
+  const shown = m.kind === 'set' ? canonGroup(m.cards) : m.cards;
   return (
     <button
       type="button"
@@ -216,7 +301,7 @@ const MeldView: React.FC<{ m: Meld; mine: boolean; ownerName: string; onTap?: ()
       aria-label={`بير ${ownerName}`}
     >
       <div className="relative" dir="ltr" style={{ width: w + (m.cards.length - 1) * step, height: w * 1.5 }}>
-        {m.cards.map((c, k) => (
+        {shown.map((c, k) => (
           <HandCard key={c} card={c} w={w} className="absolute top-0" style={{ left: k * step }} />
         ))}
       </div>
@@ -577,7 +662,7 @@ const HandTable: React.FC<{
 
   /* حفظ اللعبة بالجوال (تكمّلها بعدين) */
   useEffect(() => {
-    if (!remote) save(st.phase === 'over' ? null : st);
+    if (!remote && !st.practice) save(st.phase === 'over' ? null : st);
   }, [st, remote]);
 
   /* يدي: نحافظ على ترتيبي، والجديد يجي آخر شي */
@@ -730,7 +815,7 @@ const HandTable: React.FC<{
     const auto = seat !== me || autoMe;
     if (!auto) return;
     const key = `${turnNo.current}:${autoMe}`;
-    if (!plan.current || plan.current.key !== key) plan.current = { key, acts: botTurn(st, seat), i: 0 };
+    if (!plan.current || plan.current.key !== key) plan.current = { key, acts: botTurn(st, seat, seat === me ? 'mid' : st.botLevel ?? 'hard'), i: 0 };
     const p = plan.current;
     const first = p.i === 0;
     const t = window.setTimeout(
@@ -753,7 +838,13 @@ const HandTable: React.FC<{
         const c = h.find((x) => !isJoker(x)) ?? h[0];
         act(seat, { t: 'discard', card: c }, true);
       },
-      first ? (seat === me ? 300 : 900) : 650 + Math.random() * 250
+      seat === me
+        ? first
+          ? 300
+          : 650
+        : first
+          ? { easy: 1800, mid: 1300, hard: 900 }[st.botLevel ?? 'hard'] + Math.random() * 600
+          : { easy: 1000, mid: 850, hard: 650 }[st.botLevel ?? 'hard'] + Math.random() * 280
     );
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -776,6 +867,22 @@ const HandTable: React.FC<{
 
   /* البيرات اللي ركّبها بترتيبه، ومجموعها، ووش باقي برّه */
   const groups = useMemo(() => groupsFromOrder(order.filter((c) => myHand.includes(c))), [order, myHand]);
+  // البير اللي تحوّط يترتب لحاله (٥ ٦ ٧، والجوكر بمكانه)، والورق ينزلق
+  useEffect(() => {
+    const cur = order.filter((c) => myHand.includes(c));
+    const next = cur.slice();
+    let changed = false;
+    for (const g of groups) {
+      const start = next.indexOf(g[0]);
+      if (start < 0) continue;
+      canonGroup(g).forEach((x, k) => {
+        if (next[start + k] !== x) changed = true;
+        next[start + k] = x;
+      });
+    }
+    if (changed) setOrder(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups]);
   const groupPts = groups.reduce((x, g) => x + meldPoints(asMeld(g)!), 0);
   const inGroup = new Set(groups.flat());
   const leftover = myHand.filter((c) => !inGroup.has(c));
@@ -784,7 +891,7 @@ const HandTable: React.FC<{
    * لو كل الورق دخل بيرات وما بقى شي للنار: نشيل ورقة من طرف سلسلة طويلة أو من رباعي (الجوكر أول = أجكري)،
    * ولو ما ضبط نجرب تقسيمة ثانية للورق (مثل ورق عزيز ١٦ ديسمبر: ٢♠ لين ٧♠، فتروح ٧♠ للنار).
    */
-  const finishPlan = useMemo((): { melds: Card[][]; discard: Card[] } | null => {
+  const basePlan = useMemo((): { melds: Card[][]; discard: Card[] } | null => {
     if (!groups.length) return null;
     if (leftover.length === 1) return { melds: groups, discard: leftover };
     if (leftover.length === 2 && leftover.every(isJoker) && !opened) return { melds: groups, discard: leftover };
@@ -803,6 +910,23 @@ const HandTable: React.FC<{
     return null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups, leftover.join(','), opened, myHand.join(',')]);
+  /** أكبر تخليصة ممكنة بورقك (أمكري، بعدها أجكري) حتى لو ترتيبك ما بيّنها، وتلميح لو قريب */
+  const jokerPlan = useMemo((): { plan: { melds: Card[][]; discard: Card[] } | null; near: null | 'ajkari' | 'amkari' } => {
+    const jk = myHand.filter(isJoker);
+    if (opened || !jk.length || myHand.length < 4) return { plan: null, near: null };
+    const nat = myHand.filter((c) => !isJoker(c));
+    if (jk.length === 2) {
+      const p = bestPartition(nat, { keep: 0 });
+      if (p.melds.length && p.covered === nat.length) return { plan: { melds: p.melds, discard: jk }, near: null };
+    }
+    const rest = myHand.filter((c) => c !== jk[0]);
+    const p = bestPartition(rest, { keep: 0 });
+    if (p.melds.length && p.covered === rest.length) return { plan: { melds: p.melds, discard: [jk[0]] }, near: null };
+    const miss = jk.length === 2 ? nat.length - bestPartition(nat, { keep: 0 }).covered : rest.length - p.covered;
+    return { plan: null, near: miss <= 2 ? (jk.length === 2 ? 'amkari' : 'ajkari') : null };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened, myHand.join(',')]);
+  const finishPlan = jokerPlan.plan ?? basePlan;
   const finishKind: null | 'hand' | 'ajkari' | 'amkari' | 'khalsa' = !finishPlan
     ? null
     : opened
@@ -824,7 +948,7 @@ const HandTable: React.FC<{
     if (!myTurn) return say('مو دورك');
     if (autoMe || remoteAuto) return;
     if (!drew) return say('اسحب أول، من الكومة أو النار');
-    if (!groups.length) return say('رتّب ورقك: حط البير جنب بعض لين يتحوّط', true);
+    if (!groups.length && !finishKind) return say('رتّب ورقك: حط البير جنب بعض لين يتحوّط', true);
     if (finishKind) {
       const r = apply(stRef.current, me, { t: 'out', melds: finishPlan!.melds, discard: finishPlan!.discard });
       if (typeof r === 'string') return say(r, true);
@@ -1168,6 +1292,7 @@ const HandTable: React.FC<{
             <div className={`text-[15px] font-black ${!opened && groupPts >= need ? 'text-[#B8F0C3]' : 'text-[#F3D98B]'}`}>
               {opened ? ar(groupPts) : `${ar(groupPts)} / ${ar(need)}`}
             </div>
+            {!finishKind && jokerPlan.near && <div className="hand-pulse text-[9px] font-black text-[#FFB347]">قريب من {jokerPlan.near === 'amkari' ? 'الأمكري' : 'الأجكري'} 🔥</div>}
           </div>
           <button
             type="button"
@@ -1581,7 +1706,7 @@ const RoundSheet: React.FC<{
   const iWon = win.includes(me) || (st.players === 4 && win.includes(partnerOf(st, me)));
   useEffect(() => {
     if (!over) return;
-    recordOnce(recKey, uid, iWon);
+    if (!st.practice) recordOnce(recKey, uid, iWon);
     if (iWon) handSfx.win();
     else handSfx.lose();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1737,6 +1862,7 @@ const STATUS_TEXT: Record<string, string> = {
 const TableSetup: React.FC<{ me: Member | undefined; uid: string; members: Member[]; onClose: () => void }> = ({ me, uid, members, onClose }) => {
   const [players, setPlayers] = useState<2 | 4>(2);
   const [pick, setPick] = useState<string[]>(['', '', '']);
+  const [level, setLevel] = useState<BotLevel>(savedLevel);
   const pool = members.filter((m) => m.uid !== uid && m.approvalStatus === 'approved');
   // الكراسي: ٢ = قدامك. ٤ = ١ ضدك (يمينك)، ٢ معك (قدامك)، ٣ ضدك (يسارك)
   const slots = players === 2 ? [{ k: 0, label: 'ضدك' }] : [{ k: 1, label: 'معك (شريكك)' }, { k: 0, label: 'ضدك (يمينك)' }, { k: 2, label: 'ضدك (يسارك)' }];
@@ -1746,7 +1872,7 @@ const TableSetup: React.FC<{ me: Member | undefined; uid: string; members: Membe
       return m ? { uid: m.uid, name: m.displayName, avatarKey: m.avatarKey || '' } : null;
     };
     const others = players === 2 ? [toPick(pick[0])] : [toPick(pick[0]), toPick(pick[1]), toPick(pick[2])];
-    if (openTable({ uid, name: me?.displayName || 'المضيف', avatarKey: me?.avatarKey || '' }, players, others)) onClose();
+    if (openTable({ uid, name: me?.displayName || 'المضيف', avatarKey: me?.avatarKey || '' }, players, others, level)) onClose();
   };
   const someone = slots.some((s) => pick[s.k]);
   return (
@@ -1792,6 +1918,7 @@ const TableSetup: React.FC<{ me: Member | undefined; uid: string; members: Membe
           </select>
         </label>
       ))}
+      {slots.some((sl) => !pick[sl.k]) && <LevelPicker value={level} onChange={setLevel} />}
       <button type="button" disabled={!someone} onClick={send} className="w-full rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206] disabled:opacity-40">
         ارسل الدعوات
       </button>
@@ -1883,6 +2010,7 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
   openTableId = null,
 }) => {
   const [game, setGame] = useState<GameState | null>(null);
+  const [level, setLevel] = useState<BotLevel>(savedLevel);
   const [saved, setSaved] = useState<GameState | null>(() => loadSaved());
   const [setup, setSetup] = useState(false);
   /** الطاولة اللي طلعت منها للقائمة (تنحفظ عشان الطاولة الخالصة ما ترجع تفتح لحالها) */
@@ -1961,7 +2089,7 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
     );
   }
 
-  const start = (players: 2 | 4) => {
+  const start = (players: 2 | 4, practice?: 'ajkari' | 'amkari') => {
     unlockAudio();
     const seats =
       players === 2
@@ -1976,7 +2104,8 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
             { name: 'كمبيوتر ٢', uid: null, bot: true },
           ];
     const seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
-    setGame(newGame({ players, seats, seed, starter: 0 }));
+    const g = newGame({ players, seats, seed, starter: 0, level });
+    setGame(practice ? rigPractice(g, practice) : g);
   };
 
   if (game) {
@@ -1988,7 +2117,7 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
         uid={uid}
         members={members}
         onExit={(st) => {
-          setSaved(st ?? loadSaved());
+          setSaved(st && !st.practice ? st : loadSaved());
           setGame(null);
         }}
       />
@@ -2101,6 +2230,7 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
             </button>
             </div>
           )}
+          <LevelPicker value={level} onChange={setLevel} />
           <div className="grid grid-cols-2 gap-2">
             <button type="button" onClick={() => start(2)} className="rounded-3xl border border-[#D4AF37]/40 bg-[#140A06] p-4 text-right hover:border-[#D4AF37]">
               <div className="text-base font-black text-[#F3D98B]">أنت والكمبيوتر</div>
@@ -2109,6 +2239,17 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
             <button type="button" onClick={() => start(4)} className="rounded-3xl border border-[#D4AF37]/40 bg-[#140A06] p-4 text-right hover:border-[#D4AF37]">
               <div className="text-base font-black text-[#F3D98B]">أربعة ضد الكمبيوتر</div>
               <div className="text-xs text-[#E8DAC6]">أنت وكمبيوتر معك، ضد كمبيوترين</div>
+            </button>
+          </div>
+          {/* تجربة المشرف: يد جاهزة عشان تشوف المؤثر (ما تنحسب ولا تنحفظ) */}
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={() => start(2, 'ajkari')} className="rounded-2xl border border-[#E2572B]/40 bg-[#E2572B]/10 px-3 py-2 text-right">
+              <div className="text-sm font-black text-[#FFB347]">🔥 وزّع لي أجكري</div>
+              <div className="text-[10px] text-[#E8DAC6]">تجربة، ما تنحسب</div>
+            </button>
+            <button type="button" onClick={() => start(2, 'amkari')} className="rounded-2xl border border-[#E2572B]/40 bg-[#E2572B]/10 px-3 py-2 text-right">
+              <div className="text-sm font-black text-[#FFB347]">💥 وزّع لي أمكري</div>
+              <div className="text-[10px] text-[#E8DAC6]">تجربة، ما تنحسب</div>
             </button>
           </div>
         </>
