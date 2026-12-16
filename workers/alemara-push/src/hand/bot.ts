@@ -4,7 +4,7 @@
  */
 import {
   apply, asMeld, cardPoints, extendMeld, isJoker, meldPoints, openNeed, partnerOf, rankOf, suitOf, swapJoker,
-  OPEN_MIN, type Action, type Card, type GameState,
+  OPEN_MIN, type Action, type BotLevel, type Card, type GameState,
 } from './engine';
 
 /** كل البيرات الممكنة من هالورق (للبحث). */
@@ -166,28 +166,41 @@ function evaluate(hand: Card[], opened: boolean): number {
   return p.points * 2 + potential(rest) + (p.points >= OPEN_MIN ? 200 : 0);
 }
 
-function pickDiscard(st: GameState, seat: number, hand: Card[]): Card {
+/** وش يغفل عنه كل مستوى (احتمالات). صعب = ما يغفل أبداً، مثل قبل. */
+const SKILL: Record<BotLevel, { takeOpen: number; takeAdd: number; ownOnly: boolean; layNow: number; finish: number; add: number; swap: number; discardSlip: number }> = {
+  easy: { takeOpen: 0.5, takeAdd: 0.25, ownOnly: true, layNow: 0.4, finish: 0.7, add: 0.45, swap: 0.2, discardSlip: 0.4 },
+  mid: { takeOpen: 0.9, takeAdd: 0.7, ownOnly: true, layNow: 0.75, finish: 0.92, add: 0.85, swap: 0.6, discardSlip: 0.15 },
+  hard: { takeOpen: 1, takeAdd: 1, ownOnly: false, layNow: 1, finish: 1, add: 1, swap: 1, discardSlip: 0 },
+};
+
+function pickDiscard(st: GameState, seat: number, hand: Card[], slip = 0, rand: () => number = Math.random): Card {
   // ما نرمي ورقة تركب على بيرات الأرض (تساعد الخصم)، إلا لو ما فيه غيرها.
   const helpsOthers = (c: Card) => st.melds.some((m) => extendMeld(m, [c]));
   const opts = [...new Set(hand.filter((c) => !isJoker(c)))];
   if (!opts.length) return hand[0];
   const opened = st.seats[seat].opened;
-  let best = opts[0];
-  let bestScore = -Infinity;
-  for (const c of opts) {
-    const rest = hand.slice();
-    rest.splice(rest.indexOf(c), 1);
-    const score = evaluate(rest, opened) - (helpsOthers(c) ? 30 : 0) + (opened ? cardPoints(c) : 0);
-    if (score > bestScore) {
-      bestScore = score;
-      best = c;
-    }
-  }
-  return best;
+  const ranked = opts
+    .map((c) => {
+      const rest = hand.slice();
+      rest.splice(rest.indexOf(c), 1);
+      return { c, score: evaluate(rest, opened) - (helpsOthers(c) ? 30 : 0) + (opened ? cardPoints(c) : 0) };
+    })
+    .sort((a, b) => b.score - a.score);
+  // الأسهل يغلط أحياناً ويرمي وحدة من اللي بعد الأحسن
+  if (slip > 0 && ranked.length > 1 && rand() < slip) return ranked[1 + Math.floor(rand() * Math.min(3, ranked.length - 1))].c;
+  return ranked[0].c;
 }
 
 /** الكمبيوتر يقرر دوره كامل: يرجّع الحركات بالترتيب (كل وحدة صحيحة على الحالة اللي قبلها). */
-export function botTurn(state: GameState, seat: number): Action[] {
+export function botTurn(state: GameState, seat: number, level: BotLevel = state.botLevel ?? 'hard', rand: () => number = Math.random): Action[] {
+  const sk = SKILL[level] ?? SKILL.hard;
+  const chance = (p: number) => p >= 1 || rand() < p;
+  // ينتبه للورقة/البير مرة وحدة بالدور (ما يعيد الحظ كل لفة)
+  const seen = new Map<string, boolean>();
+  const notices = (k: string, p: number) => {
+    if (!seen.has(k)) seen.set(k, chance(p));
+    return seen.get(k) as boolean;
+  };
   const actions: Action[] = [];
   let st = state;
   const step = (a: Action) => {
@@ -209,11 +222,14 @@ export function botTurn(state: GameState, seat: number): Action[] {
         const p = bestPartition(withTop);
         // تفتح لي نزول ٧٥، أو تكمّل لي هند (بدون رقم)
         const usesTop = p.melds.flat().includes(top);
-        take = usesTop && (p.points >= openNeed(st) || p.covered === withTop.length - 1);
+        take = usesTop && (p.points >= openNeed(st) || p.covered === withTop.length - 1) && chance(sk.takeOpen);
       } else {
         const p0 = bestPartition(me().hand);
         const p1 = bestPartition(withTop);
-        take = (p1.covered > p0.covered + 1 && p1.melds.flat().includes(top)) || st.melds.some((m) => extendMeld(m, [top]));
+        // الصعب يحشّي على أي بير، والباقين على بيرهم (أو بير الشريك) بس
+        const mine = (o: number) => o === seat || o === partnerOf(st, seat);
+        const fits = st.melds.some((m) => (!sk.ownOnly || mine(m.owner)) && extendMeld(m, [top]));
+        take = ((p1.covered > p0.covered + 1 && p1.melds.flat().includes(top)) || fits) && chance(sk.takeAdd);
       }
     }
     if (!(take && step({ t: 'take' }))) step({ t: 'draw' });
@@ -223,24 +239,27 @@ export function botTurn(state: GameState, seat: number): Action[] {
   {
     const hand = me().hand;
     const jokers = hand.filter(isJoker);
-    if (!me().opened && !st.ts.laid && jokers.length === 2) {
+    const seesFinish = chance(sk.finish);
+    if (seesFinish && !me().opened && !st.ts.laid && jokers.length === 2) {
       const nat = hand.filter((c) => !isJoker(c));
       const p = bestPartition(nat, { keep: 0 });
       if (p.covered === nat.length && step({ t: 'out', melds: p.melds, discard: [jokers[0], jokers[1]] })) return actions;
     }
     const p = bestPartition(hand, { keep: 1 });
-    if (p.melds.length && p.covered === hand.length - 1) {
+    if (seesFinish && p.melds.length && p.covered === hand.length - 1) {
       const used = new Set(p.melds.flat());
       const rest = hand.filter((c) => !used.has(c));
       if (step({ t: 'out', melds: p.melds, discard: rest })) return actions;
     }
   }
+  // النزول: الأسهل أحياناً يتأخر (بس لو ورقة النار بيده لازم ينزل فيها)
+  const mustLay = st.ts.took !== null;
   if (!me().opened) {
     const p = bestPartition(me().hand);
-    if (p.points >= openNeed(st)) step({ t: 'lay', melds: p.melds });
+    if (p.points >= openNeed(st) && (mustLay || chance(sk.layNow))) step({ t: 'lay', melds: p.melds });
   } else {
     const p = bestPartition(me().hand);
-    if (p.melds.length) step({ t: 'lay', melds: p.melds });
+    if (p.melds.length && (mustLay || chance(sk.layNow))) step({ t: 'lay', melds: p.melds });
   }
 
   // ٣) التحشية وسحب الجوكر (للنازل)
@@ -251,7 +270,7 @@ export function botTurn(state: GameState, seat: number): Action[] {
       again = false;
       // سحب جوكر من بير بورقة وحدة (السلاسل) أو بالأشكال الناقصة (الثلاثي)
       for (const m of st.melds) {
-        if (!m.cards.some(isJoker) || me().hand.length < 2 || m.owner === seat) continue;
+        if (!m.cards.some(isJoker) || me().hand.length < 2 || m.owner === seat || !notices(`s${m.id}`, sk.swap)) continue;
         const hand = me().hand.filter((c) => !isJoker(c));
         const tries: Card[][] = hand.map((c) => [c]);
         if (m.kind === 'set') {
@@ -272,6 +291,7 @@ export function botTurn(state: GameState, seat: number): Action[] {
       for (const c of me().hand.slice()) {
         if (me().hand.length <= 1) break;
         if (isJoker(c) && me().hand.length <= 2) continue;
+        if (c !== st.ts.took && !notices(`a${c}`, sk.add)) continue;
         const target = [...st.melds].sort((a, b) => Number(b.owner === seat || b.owner === partnerOf(st, seat)) - Number(a.owner === seat || a.owner === partnerOf(st, seat))).find((m) => extendMeld(m, [c]));
         if (target && step({ t: 'add', meld: target.id, cards: [c] })) {
           again = true;
@@ -296,7 +316,7 @@ export function botTurn(state: GameState, seat: number): Action[] {
 
   // ٥) الرمي: الجوكر يترمى بس لو هو آخر ورقة (أجكري لو هند)
   const hand = me().hand;
-  const card = hand.length === 1 ? hand[0] : pickDiscard(st, seat, hand);
+  const card = hand.length === 1 ? hand[0] : pickDiscard(st, seat, hand, sk.discardSlip, rand);
   step({ t: 'discard', card });
   return actions;
 }

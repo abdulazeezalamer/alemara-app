@@ -820,7 +820,8 @@ export class Hub extends DurableObject {
       });
       const id = `h${now.toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
       const avatarKey = clipS(m.avatarKey, 200);
-      const tb = hand.openTable({ id, host: { uid: me.uid, name: clipS(m.name, 40) || me.name || 'المضيف', avatarKey }, players, others, now });
+      const level = m.level === 'easy' || m.level === 'hard' ? m.level : 'mid';
+      const tb = hand.openTable({ id, host: { uid: me.uid, name: clipS(m.name, 40) || me.name || 'المضيف', avatarKey }, players, level, others, now });
       if (t && t.id !== id) this.toUids(hand.audience(t).filter((u) => !hand.audience(tb).includes(u)), { t: 'hd:closed', id: t.id });
       const saved = await this.handSave(tb, now);
       this.toUids(

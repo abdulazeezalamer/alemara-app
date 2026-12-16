@@ -264,8 +264,15 @@ export interface TurnState {
   added: boolean;
 }
 
+/** مستوى الكمبيوتر: سهل يغفل ويبطّي، وسط مثل لاعب عادي، صعب ما يفوته شي */
+export type BotLevel = 'easy' | 'mid' | 'hard';
+
 export interface GameState {
   v: 1;
+  /** مستوى الكمبيوتر (بدونه = صعب، مثل قبل) */
+  botLevel?: BotLevel;
+  /** لعبة تجربة (ما تنحسب نقاطها) */
+  practice?: boolean;
   seed: number;
   players: 2 | 4;
   seats: Seat[];
@@ -320,9 +327,10 @@ export const nextSeat = (state: Pick<GameState, 'players'>, seat: number) => (se
 
 const freshTurn = (opened: boolean): TurnState => ({ drew: false, took: null, openedAtStart: opened, laid: false, added: false });
 
-export function newGame(opts: { players: 2 | 4; seats: { name: string; uid: string | null; bot: boolean }[]; seed: number; starter?: number }): GameState {
+export function newGame(opts: { players: 2 | 4; seats: { name: string; uid: string | null; bot: boolean }[]; seed: number; starter?: number; level?: BotLevel }): GameState {
   const st: GameState = {
     v: 1,
+    ...(opts.level ? { botLevel: opts.level } : {}),
     seed: opts.seed >>> 0,
     players: opts.players,
     seats: opts.seats.slice(0, opts.players).map((s) => ({ ...s, hand: [], opened: false })),

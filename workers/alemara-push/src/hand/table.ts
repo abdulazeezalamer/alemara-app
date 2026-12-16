@@ -5,7 +5,7 @@
  * هالملف منطق بس (بدون سوكتات): ياخذ الطاولة والوقت ويرجّع الطاولة الجديدة.
  * الـ Hub يحفظها ويرسل لكل واحد نسخته (`viewOf`) ويضبط المنبّه (`nextAt`).
  */
-import { apply, newGame, viewFor, winners, TURN_MS, type Action, type GameState, type PlayerView } from './engine';
+import { apply, newGame, viewFor, winners, TURN_MS, type Action, type BotLevel, type GameState, type PlayerView } from './engine';
 import { botTurn } from './bot';
 
 export type SeatStatus = 'host' | 'invited' | 'in' | 'declined' | 'bot' | 'left';
@@ -21,6 +21,8 @@ export interface HandTable {
   id: string;
   host: string;
   players: 2 | 4;
+  /** مستوى الكمبيوتر اللي يسد الكراسي (بدونه = وسط) */
+  level?: BotLevel;
   seats: TableSeat[];
   phase: 'lobby' | 'play' | 'done';
   game: GameState | null;
@@ -45,8 +47,9 @@ export const INVITE_MS = 60_000;
 export const AWAY_GRACE_MS = 10_000;
 /** نهاية الدور: الدور الجاي يبدأ لحاله بعد هالوقت لو ما ضغطوا كلهم «جاهز» */
 export const NEXT_ROUND_MS = 25_000;
-const BOT_FIRST_MS = 1100;
-const BOT_STEP_MS = 750;
+/** سرعة الكمبيوتر: أول حركة بالدور (يفكّر) وبعدها. الأسهل أبطأ. */
+const BOT_MS: Record<BotLevel, [number, number]> = { easy: [2000, 1100], mid: [1500, 950], hard: [1100, 750] };
+const levelOf = (t: HandTable): BotLevel => t.level ?? 'mid';
 /** طاولة ميتة (محد سوى شي) تنشال */
 export const TABLE_IDLE_MS = 2 * 3600_000;
 
@@ -62,6 +65,7 @@ export function openTable(opts: {
   id: string;
   host: { uid: string; name: string; avatarKey: string };
   players: 2 | 4;
+  level?: BotLevel;
   /** الكراسي ١.. (null = كمبيوتر) */
   others: Array<{ uid: string; name: string; avatarKey: string } | null>;
   now: number;
@@ -80,6 +84,7 @@ export function openTable(opts: {
     id: opts.id,
     host: opts.host.uid,
     players: opts.players,
+    level: opts.level ?? 'mid',
     seats,
     phase: 'lobby',
     game: null,
@@ -119,6 +124,7 @@ export function start(t: HandTable, by: string, now: number, seed: number): Hand
     players: t.players,
     seed,
     starter: 0,
+    level: levelOf(t),
     seats: seats.map((s) => ({ name: s.name, uid: s.status === 'bot' ? null : s.uid, bot: s.status === 'bot' })),
   });
   return schedule({ ...t, seats, phase: 'play', game, turnAt: now, plan: null, auto: [], ready: [], endAt: 0, at: now }, now, () => true);
@@ -139,7 +145,8 @@ export function schedule(t: HandTable, now: number, connected: (uid: string) => 
   const seat = g.turn;
   if (botSeat(t, seat)) {
     const first = !t.plan || t.plan.i === 0;
-    return { ...t, nextAt: now + (first ? BOT_FIRST_MS : BOT_STEP_MS) };
+    const [a, b] = BOT_MS[levelOf(t)] ?? BOT_MS.mid;
+    return { ...t, nextAt: now + Math.round(first ? a + Math.random() * 500 : b + Math.random() * 250) };
   }
   const uid = t.seats[seat].uid as string;
   const due = connected(uid) ? t.turnAt + TURN_MS : Math.min(t.turnAt + TURN_MS, Math.max(now, t.turnAt) + AWAY_GRACE_MS);
@@ -214,7 +221,9 @@ export function tick(t: HandTable, now: number): HandTable {
     n = { ...t, auto: [...t.auto, uid], plan: null };
   }
   const key = `${g.round}:${seat}:${n.turnAt}`;
-  let plan = n.plan && n.plan.key === key ? n.plan : { key, acts: botTurn(g, seat), i: 0 };
+  // اللي خلص وقته: الكمبيوتر يلعب عنه بمستوى وسط (ما يظلمه ولا يخرّب على الباقين)
+  const lv: BotLevel = t.seats[seat].uid && t.seats[seat].status !== 'left' && t.seats[seat].status !== 'bot' ? 'mid' : levelOf(t);
+  let plan = n.plan && n.plan.key === key ? n.plan : { key, acts: botTurn(g, seat, lv), i: 0 };
   let r: GameState | string = 'x';
   while (plan.i < plan.acts.length) {
     r = apply(g, seat, plan.acts[plan.i]);
@@ -239,6 +248,7 @@ export interface TableView {
   id: string;
   host: string;
   players: 2 | 4;
+  level: BotLevel;
   seats: TableSeat[];
   phase: HandTable['phase'];
   me: number;
@@ -260,6 +270,7 @@ export function viewOf(t: HandTable, uid: string, now: number): TableView {
     id: t.id,
     host: t.host,
     players: t.players,
+    level: levelOf(t),
     seats: t.seats,
     phase: t.phase,
     me,
