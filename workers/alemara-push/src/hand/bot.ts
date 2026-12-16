@@ -86,11 +86,49 @@ export function bestPartition(hand: Card[], opts: { keep?: number } = {}): { mel
   const res = solve(full);
   let melds = res.pick.map((i) => cands[i].m);
   // لازم تخلي ورقة (أو أكثر) للنار: لو غطّى كل شي، نشيل أرخص بير/ورقة
+  // كل الورق دخل بيرات ولازم ورقة للنار: نجرب نخلي كل ورقة برّه (الجوكر أول، بعدين الأغلى) ونشوف الباقي يدخل كله
+  if (keep === 1 && n - melds.flat().length < 1) {
+    const order = hand
+      .map((c, i) => ({ c, i }))
+      .sort((x, y) => Number(isJoker(y.c)) - Number(isJoker(x.c)) || cardPoints(y.c) - cardPoints(x.c));
+    for (const { i } of order) {
+      const r = solve(full & ~(1 << i));
+      const ms = r.pick.map((k) => cands[k].m);
+      if (ms.flat().length === n - 1) {
+        return { melds: ms, points: ms.reduce((x, m) => x + meldPoints(asMeld(m)!), 0), covered: n - 1 };
+      }
+    }
+  }
+  // وإلا: نشيل ورقة من طرف سلسلة طويلة أو من رباعي، وإلا أرخص بير
   while (n - melds.flat().length < keep && melds.length) {
+    const t = trimOne(melds);
+    if (t) {
+      melds = t;
+      continue;
+    }
     melds = melds.slice().sort((a, b) => meldPoints(asMeld(a)!) - meldPoints(asMeld(b)!)).slice(1);
   }
   const covered = melds.flat().length;
   return { melds, points: melds.reduce((s, m) => s + meldPoints(asMeld(m)!), 0), covered };
+}
+
+/** يشيل ورقة وحدة من بير (طرف سلسلة ٤+ أو من رباعي) والبير يظل صحيح. الجوكر أول (أجكري). */
+export function trimOne(melds: Card[][]): Card[][] | null {
+  let best: { melds: Card[][]; score: number } | null = null;
+  melds.forEach((g, gi) => {
+    if (g.length < 4) return;
+    const m = asMeld(g);
+    if (!m) return;
+    const ordered = m.cards;
+    const tries = m.kind === 'run' ? [0, ordered.length - 1] : ordered.map((_, i) => i);
+    for (const i of tries) {
+      const rest = ordered.filter((_, k) => k !== i);
+      if (!asMeld(rest)) continue;
+      const score = (isJoker(ordered[i]) ? 1000 : 0) + cardPoints(ordered[i]);
+      if (!best || score > best.score) best = { melds: melds.map((x, k) => (k === gi ? rest : x)), score };
+    }
+  });
+  return best ? (best as { melds: Card[][] }).melds : null;
 }
 
 /** وش يقدر يصير من الورق اللي برّه البيرات (أزواج وجيران)، بقيمتها. */

@@ -6,6 +6,7 @@ import {
   asMeld, asRun, asSet, apply, cardPoints, dealRound, extendMeld, meldPoints, newGame, swapJoker,
   JOKER_BW, JOKER_COLOR, type Card, type GameState, type Meld,
 } from '../src/hand/engine';
+import { botTurn } from '../src/hand/bot';
 
 let passed = 0;
 const t = (name: string, fn: () => void) => {
@@ -355,6 +356,14 @@ t('النزول يزيد على آخر نزول بالدور', () => {
   st = must(apply(st, 0, { t: 'discard', card: c(2, 1) }));
   st.ts.drew = true;
   assert.match(String(apply(st, 1, { t: 'lay', melds: m75.map((m) => m.map((x) => x + 52)) })), /أكثر من 75/);
+});
+
+t('ورق عزيز (١٦ ديسمبر): ١٥ ورقة كلها بيرات = هند (يشيل ٧♠ من آخر السلسلة)', () => {
+  const hand = [c(2, 0), c(3, 0), c(4, 0), c(5, 0), c(6, 0), c(7, 0), c(3, 2), c(4, 2), c(5, 2), c(13, 0), c(13, 1), c(13, 2), c(1, 3), c(2, 3), c(3, 3)];
+  let st = setup([hand, [c(9, 1), c(10, 1)]]);
+  st.ts.drew = true;
+  for (const a of botTurn(st, 0)) st = must(apply(st, 0, a));
+  assert.equal(st.history[st.history.length - 1]?.kind, 'hand');
 });
 
 console.log(`✓ ${passed} اختبار للهاند`);
