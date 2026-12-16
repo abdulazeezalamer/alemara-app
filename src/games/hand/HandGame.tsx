@@ -7,6 +7,7 @@ import type { Member } from '../../types/diwaniya';
 import { recordGameResult } from '../gameStats';
 import { settings, unlockAudio } from '../plot4/sfx';
 import { handSfx } from './sfx';
+import { FX_DUR, HandFx, preloadFx } from './HandFx';
 import {
   QUICK_PHRASES, answer, endTable, handOnlineStart, leaveTable, openTable, pushInvites, refresh as refreshOnline, say as sayOnline,
   sendAct, startTable, useHandOnline, viewToState, type TableView,
@@ -513,7 +514,9 @@ const HandTable: React.FC<{
   const [sortBy, setSortBy] = useState<'suit' | 'rank'>('suit');
   const [selected, setSelected] = useState<Set<Card>>(new Set());
   const [toast, setToast] = useState<{ text: string; bad: boolean; id: number } | null>(null);
-  const [banner, setBanner] = useState<{ text: string; kind: string; id: number } | null>(null);
+  const [banner, setBanner] = useState<{ text: string; kind: 'khalsa' | 'hand' | 'ajkari' | 'amkari'; id: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => preloadFx(), []);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [fresh, setFresh] = useState<Card | null>(null);
   const [sound, setSound] = useState(settings.sound);
@@ -678,18 +681,16 @@ const HandTable: React.FC<{
     }
     if (st.history.length > prevHist.current) {
       const h = st.history[st.history.length - 1];
-      handSfx.finish(h.kind);
       const who = h.finisher === me ? 'أنت' : st.seats[h.finisher].name;
-      const verb = { khalsa: 'خلّص', hand: 'هنّد!', ajkari: 'أجكري!', amkari: 'أمكري!' }[h.kind];
-      const mine = { khalsa: 'خلّصت!', hand: 'هنّدت!', ajkari: 'أجكري!', amkari: 'أمكري!' }[h.kind];
-      setBanner({ text: h.finisher === me ? mine : `${who} ${verb}`, kind: h.kind, id: Date.now() });
+      setBanner({ text: who, kind: h.kind, id: Date.now() });
     }
     prevHist.current = st.history.length;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [st.seq, st.round, st.history.length]);
   useEffect(() => {
     if (!banner) return;
-    const t = window.setTimeout(() => setBanner(null), banner.kind === 'khalsa' ? 1800 : 3200);
+    // احتياط لو المؤثر ما خلص لحاله
+    const t = window.setTimeout(() => setBanner(null), (FX_DUR[banner.kind] + 1.5) * 1000);
     return () => window.clearTimeout(t);
   }, [banner]);
 
@@ -1004,7 +1005,7 @@ const HandTable: React.FC<{
     ) : null;
 
   return (
-    <div className="fixed inset-0 z-[70] flex flex-col overflow-hidden bg-[#0B2A1C] text-[#F7EBD3]" dir="rtl" onPointerDown={unlockAudio}>
+    <div ref={rootRef} className="fixed inset-0 z-[70] flex flex-col overflow-hidden bg-[#0B2A1C] text-[#F7EBD3]" dir="rtl" onPointerDown={unlockAudio}>
       <style>{`
         @keyframes hand-pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
         .hand-pulse { animation: hand-pulse 1.2s ease-in-out infinite }
@@ -1012,6 +1013,9 @@ const HandTable: React.FC<{
         .hand-pop { animation: hand-pop .28s cubic-bezier(.2,1.4,.5,1) }
         @keyframes hand-banner { 0% { transform: scale(.4) rotate(-6deg); opacity: 0 } 15% { transform: scale(1.12) rotate(2deg); opacity: 1 } 25% { transform: scale(1) rotate(0) } 85% { opacity: 1 } 100% { opacity: 0; transform: scale(1.05) } }
         .hand-banner { animation: hand-banner var(--d, 3.2s) ease forwards }
+        @keyframes hand-quake { 0% { transform: none } 25% { transform: translateY(-9px) rotate(-3deg) } 55% { transform: translateY(3px) rotate(2deg) } 100% { transform: none } }
+        .hand-quake [data-meld] { animation: hand-quake .38s cubic-bezier(.3,1.6,.5,1) }
+        .hand-quake [data-meld]:nth-child(2n) { animation-duration: .44s; animation-direction: reverse }
         @keyframes hand-toast { from { transform: translateY(8px); opacity: 0 } to { transform: none; opacity: 1 } }
         .hand-toast { animation: hand-toast .2s ease }
         @keyframes hand-meld-new { 0% { transform: scale(1.08); opacity: 0 } 30% { transform: scale(1); opacity: 1 } }
@@ -1243,19 +1247,8 @@ const HandTable: React.FC<{
         </div>
       )}
 
-      {/* فلان هنّد! */}
-      {banner && (
-        <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center">
-          <div
-            key={banner.id}
-            className="hand-banner rounded-3xl border-2 border-[#F3D98B] bg-gradient-to-b from-[#3A2208] to-[#1A0F04] px-8 py-5 text-center shadow-2xl"
-            style={{ ['--d' as string]: banner.kind === 'khalsa' ? '1.8s' : '3.2s' }}
-          >
-            <div className="text-[13px] font-bold text-[#E8DAC6]">{FINISH_NAMES[banner.kind as keyof typeof FINISH_NAMES]}</div>
-            <div className={`font-black text-[#F3D98B] ${banner.kind === 'khalsa' ? 'text-2xl' : 'text-4xl'}`}>{banner.text}</div>
-          </div>
-        </div>
-      )}
+      {/* فلان هنّد! (نار، انفجارات، ذهب، قصاصات) */}
+      {banner && <HandFx key={banner.id} kind={banner.kind} name={banner.text} root={rootRef.current} onDone={() => setBanner(null)} />}
 
       {/* نهاية الدور */}
       {(st.phase === 'roundEnd' || st.phase === 'over') && lastH && !banner && (
