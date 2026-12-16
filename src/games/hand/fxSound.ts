@@ -91,7 +91,7 @@ function arp(b: Bus, notes: number[], at: number, gap: number, vol: number, len 
   notes.forEach((f, i) => osc(b, type, f, f, at + i * gap, len, vol, 0.01));
 }
 
-export type FxKind = 'khalsa' | 'hand' | 'ajkari' | 'amkari';
+export type FxKind = 'khalsa' | 'hand' | 'ajkari' | 'amkari' | 'three' | 'tarda';
 
 /** وقت كل انفجار بالأمكري (المؤثر يستخدم نفس الأرقام) */
 export const AMKARI_BOOMS: [number, number][] = [
@@ -103,6 +103,40 @@ export const AMKARI_BOOMS: [number, number][] = [
   [1.9, 0.8],
   [2.3, 1.8],
 ];
+
+/** ثلاث جواكر: انفجارات أكثر وأقوى، والكبير بالنص */
+export const THREE_BOOMS: [number, number][] = [
+  [0.5, 0.8],
+  [0.7, 0.75],
+  [0.9, 0.9],
+  [1.08, 0.8],
+  [1.26, 0.9],
+  [1.45, 0.85],
+  [1.64, 0.95],
+  [1.85, 0.9],
+  [2.05, 1],
+  [2.5, 2.1],
+];
+/** الطردة: الصواعق (الوقت، القوة) */
+export const TARDA_STRIKES: [number, number][] = [
+  [0.3, 1],
+  [0.7, 0.8],
+  [1.15, 1.4],
+  [1.75, 0.9],
+  [2.4, 1.1],
+];
+
+/** رعد: طقة حادة، وبعدها هدير طويل يتدحرج */
+function thunder(b: Bus, at: number, size: number) {
+  sweep(b, 'highpass', 4000, 1800, at, 0.09, 0.7 * Math.min(1.3, size), 0.001, 0.7);
+  sweep(b, 'bandpass', 3200, 400, at + 0.01, 0.35, 0.45, 0.003, 1.2);
+  sweep(b, 'lowpass', 600, 50, at + 0.04, 1.8 * size, 0.85, 0.05, 0.6);
+  osc(b, 'sine', 70, 28, at + 0.05, 1.2 * size, 0.55, 0.04);
+  // تدحرج الرعد
+  for (let i = 0; i < 3; i += 1) sweep(b, 'lowpass', 300, 60, at + 0.4 + i * 0.35 + Math.random() * 0.2, 0.7, 0.35 / (i + 1), 0.08, 0.6);
+  // طقطقة كهربا
+  crackle(b, at, at + 0.4, 60);
+}
 
 /** يشغّل صوت المؤثر ويرجّع دالة تسكّره */
 export function playFxSound(kind: FxKind): () => void {
@@ -145,6 +179,23 @@ export function playFxSound(kind: FxKind): () => void {
     osc(b, 'sine', 140, 45, 0.48, 0.55, 0.8, 0.004);
     sweep(b, 'lowpass', 900, 80, 0.48, 0.6, 0.5, 0.004);
     arp(b, [392, 523, 622, 784, 1047], 0.62, 0.1, 0.11, 0.45);
+  } else if (kind === 'tarda') {
+    osc(b, 'sine', 45, 60, 0, 0.3, 0.25, 0.25);
+    TARDA_STRIKES.forEach(([t, s]) => thunder(b, t, s));
+    // الكلمة: طنين كهربا ونوبة
+    osc(b, 'sawtooth', 120, 118, 1.2, 1.6, 0.04, 0.05);
+    arp(b, [523, 659, 784, 1047, 1319, 1568, 2093], 1.3, 0.08, 0.11, 0.5);
+    crackle(b, 1.2, 4.6, 14);
+  } else if (kind === 'three') {
+    osc(b, 'sine', 38, 75, 0, 0.5, 0.4, 0.4);
+    sweep(b, 'lowpass', 120, 320, 0, 0.5, 0.3, 0.45);
+    THREE_BOOMS.forEach(([t, s]) => boom(b, t, s));
+    osc(b, 'sine', 3400, 3300, 2.65, 1.6, 0.025, 0.08);
+    // بعدها النار تشب
+    sweep(b, 'bandpass', 250, 2600, 2.7, 0.55, 0.45, 0.12, 1.1);
+    sweep(b, 'lowpass', 420, 160, 2.8, 3.2, 0.4, 0.5, 0.6);
+    crackle(b, 2.8, 6.0, 30);
+    arp(b, [392, 523, 659, 784, 1047, 1319, 1568, 2093], 2.95, 0.09, 0.12, 0.5);
   } else {
     // ثواني سكوت وهدير يكبر
     osc(b, 'sine', 38, 70, 0, 0.55, 0.35, 0.4);

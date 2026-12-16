@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { buzz, settings } from '../plot4/sfx';
-import { AMKARI_BOOMS, playFxSound, type FxKind } from './fxSound';
+import { AMKARI_BOOMS, THREE_BOOMS, TARDA_STRIKES, playFxSound, type FxKind } from './fxSound';
+import type { Tone } from './engine';
 
 /**
  * مؤثر نهاية الدور فوق الطاولة (canvas):
@@ -12,9 +13,13 @@ import { AMKARI_BOOMS, playFxSound, type FxKind } from './fxSound';
  */
 
 export type { FxKind };
-export const FX_DUR: Record<FxKind, number> = { khalsa: 2.6, hand: 3.8, ajkari: 4.6, amkari: 5.6 };
+export const FX_DUR: Record<FxKind, number> = { khalsa: 2.6, hand: 3.8, ajkari: 4.6, amkari: 5.6, three: 6.4, tarda: 5.6 };
 
-const SRC: Record<FxKind | 'coin', string> = {
+const SRC: Record<FxKind | 'coin' | 'ajkari_red' | 'ajkari_black', string> = {
+  three: '/hand/fx/three.webp',
+  tarda: '/hand/fx/tarda.webp',
+  ajkari_red: '/hand/fx/ajkari_red.webp',
+  ajkari_black: '/hand/fx/ajkari_black.webp',
   khalsa: '/hand/fx/khalsa.webp',
   hand: '/hand/fx/hand.webp',
   ajkari: '/hand/fx/ajkari.webp',
@@ -39,7 +44,7 @@ const ready = (k: keyof typeof SRC) => {
 
 /* رسومات صغيرة جاهزة (ضو دائري) نرسمها آلاف المرات بدل ما نحسب التدرج كل مرة */
 type Spr = HTMLCanvasElement;
-let SPR: Record<'hot' | 'red' | 'smoke' | 'spark' | 'flash' | 'gold' | 'green', Spr> | null = null;
+let SPR: Record<'hot' | 'red' | 'smoke' | 'spark' | 'flash' | 'gold' | 'green' | 'rhot' | 'rred' | 'vhot' | 'vred' | 'blue', Spr> | null = null;
 function glow(stops: [number, string][], size = 64): Spr {
   const c = document.createElement('canvas');
   c.width = c.height = size;
@@ -60,12 +65,18 @@ function sprites() {
       flash: glow([[0, 'rgba(255,255,255,1)'], [0.3, 'rgba(255,244,210,.75)'], [1, 'rgba(255,200,120,0)']], 128),
       gold: glow([[0, 'rgba(255,240,190,.95)'], [0.45, 'rgba(255,200,80,.35)'], [1, 'rgba(255,180,40,0)']], 128),
       green: glow([[0, 'rgba(210,255,225,.8)'], [0.45, 'rgba(60,200,130,.28)'], [1, 'rgba(20,140,80,0)']], 128),
+      // نار اللون: أحمر قاني، وبنفسجي للأسود
+      rhot: glow([[0, 'rgba(255,235,225,1)'], [0.22, 'rgba(255,90,80,.95)'], [0.55, 'rgba(210,10,30,.45)'], [1, 'rgba(140,0,10,0)']]),
+      rred: glow([[0, 'rgba(255,80,70,.85)'], [0.45, 'rgba(170,0,20,.42)'], [1, 'rgba(90,0,10,0)']]),
+      vhot: glow([[0, 'rgba(250,235,255,1)'], [0.22, 'rgba(200,120,255,.95)'], [0.55, 'rgba(130,40,230,.45)'], [1, 'rgba(70,0,150,0)']]),
+      vred: glow([[0, 'rgba(190,110,255,.85)'], [0.45, 'rgba(100,20,190,.42)'], [1, 'rgba(50,0,110,0)']]),
+      blue: glow([[0, 'rgba(240,250,255,1)'], [0.3, 'rgba(150,210,255,.8)'], [1, 'rgba(60,130,255,0)']], 128),
     };
   return SPR;
 }
 
 /** أنواع القطع: لهب، دخان، شرارة، شظية، قصاصة، عملة، نجمة، موجة، وميض */
-const K = { Flame: 0, Smoke: 1, Spark: 2, Shard: 3, Confetti: 4, Coin: 5, Star: 6, Ring: 7, Flash: 8 } as const;
+const K = { Flame: 0, Smoke: 1, Spark: 2, Shard: 3, Confetti: 4, Coin: 5, Star: 6, Ring: 7, Flash: 8, Bolt: 9 } as const;
 type K = (typeof K)[keyof typeof K];
 type P = {
   k: K;
@@ -85,6 +96,8 @@ type P = {
   col: string;
   ph: number;
   big?: number;
+  /** نقاط الصاعقة */
+  pts?: number[];
 };
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
@@ -100,11 +113,14 @@ const SHARD = ['#E9C46A', '#C9A13B', '#F3D98B', '#8A6A1F'];
 
 export function HandFx({
   kind,
+  tone = null,
   name,
   root,
   onDone,
 }: {
   kind: FxKind;
+  /** لو خلّص باللون الواحد: النار والكلمة بلونه */
+  tone?: Tone | null;
   /** اسم اللي خلّص («أنت» لو أنا) */
   name: string;
   /** الطاولة نفسها: تنهز بالأمكري، ونلقى فيها كومة النار */
@@ -157,8 +173,10 @@ export function HandFx({
     if (kind === 'ajkari') {
       later(0, () => buzz([70, 40, 70]));
       later(480, () => buzz([160, 60, 260, 60, 120]));
-    } else if (kind === 'amkari') {
-      AMKARI_BOOMS.forEach(([t, s]) => later(t * 1000, () => buzz(s > 1 ? [260, 50, 420] : 90)));
+    } else if (kind === 'amkari' || kind === 'three') {
+      (kind === 'three' ? THREE_BOOMS : AMKARI_BOOMS).forEach(([t, s]) => later(t * 1000, () => buzz(s > 1 ? [260, 50, 420] : 90)));
+    } else if (kind === 'tarda') {
+      TARDA_STRIKES.forEach(([t, s]) => later(t * 1000, () => buzz(s > 1 ? [200, 40, 300] : [60, 30, 90])));
     } else if (kind === 'hand') {
       later(100, () => buzz([50, 40, 50, 40, 120]));
     } else {
@@ -167,9 +185,46 @@ export function HandFx({
 
     const ps: P[] = [];
     const MAX = 900;
+    // لون النار: أحمر قاني أو بنفسجي باللون، وبثلاث جواكر النص الأيمن أحمر والأيسر بنفسجي
+    const palFor = (x: number) => (kind === 'three' ? (x > W / 2 ? 'r' : 'v') : tone === 'red' ? 'r' : tone === 'black' ? 'v' : 'o');
     const add = (p: Partial<P> & { k: K; x: number; y: number }) => {
       if (ps.length >= MAX) return;
-      ps.push({ px: p.x, py: p.y, vx: 0, vy: 0, age: 0, life: 1, r: 10, rot: 0, vr: 0, g: 0, drag: 0, col: '#fff', ph: 0, ...p });
+      ps.push({ px: p.x, py: p.y, vx: 0, vy: 0, age: 0, life: 1, r: 10, rot: 0, vr: 0, g: 0, drag: 0, col: p.k === K.Flame ? palFor(p.x) : '#fff', ph: 0, ...p });
+    };
+    /** صاعقة من فوق لين (x,y): خط متعرّج ومتفرّع */
+    const strike = (x: number, y: number, s: number) => {
+      const pts: number[] = [];
+      let px = x + rnd(-W * 0.25, W * 0.25);
+      let py = -10;
+      pts.push(px, py);
+      const n = 12;
+      for (let i = 1; i <= n; i += 1) {
+        const f = i / n;
+        px = px + (x - px) * (1 / (n - i + 1)) + rnd(-26, 26) * (1 - f * 0.6);
+        py = -10 + (y + 10) * f;
+        pts.push(px, py);
+      }
+      add({ k: K.Bolt, x, y, life: 0.45, r: 3 * s, pts });
+      // فرع صغير
+      const bi = 2 * (3 + Math.floor(Math.random() * 6));
+      const bpts = [pts[bi], pts[bi + 1]];
+      let bx = pts[bi];
+      let by = pts[bi + 1];
+      for (let i = 0; i < 5; i += 1) {
+        bx += rnd(-30, 30) + (Math.random() < 0.5 ? -14 : 14);
+        by += rnd(18, 34);
+        bpts.push(bx, by);
+      }
+      add({ k: K.Bolt, x: bx, y: by, life: 0.35, r: 1.6 * s, pts: bpts });
+      add({ k: K.Flash, x, y, life: 0.3, r: 170 * s });
+      flashA = Math.min(0.85, flashA + 0.45 * s);
+      shake += 9 * s;
+      for (let i = 0; i < 26 * s; i += 1) {
+        const a = Math.random() * Math.PI * 2;
+        const v = rnd(150, 520);
+        add({ k: K.Spark, x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 80, life: rnd(0.3, 0.7), r: rnd(1.2, 2.2), g: 400, drag: 1.6, col: 'b' });
+      }
+      scorch.push({ x, y, r: 46 * s });
     };
 
     let shake = 0;
@@ -222,8 +277,14 @@ export function HandFx({
       [0.2, 0.7],
       [0.8, 0.66],
       [0.62, 0.36],
+      [0.38, 0.5],
+      [0.7, 0.5],
+      [0.3, 0.42],
     ].map(([x, y]) => [x + rnd(-0.05, 0.05), y + rnd(-0.04, 0.04)]);
     let boomI = 0;
+    const BOOMS = kind === 'three' ? THREE_BOOMS : AMKARI_BOOMS;
+    const strikeSpots = [[0.3, 0.6], [0.72, 0.5], [0.5, 0.33], [0.2, 0.42], [0.82, 0.7]].map(([x, y]) => [x + rnd(-0.06, 0.06), y + rnd(-0.05, 0.05)]);
+    let strikeI = 0;
 
     // قصاصات الخالصة
     if (kind === 'khalsa') {
@@ -253,15 +314,15 @@ export function HandFx({
     };
 
     const drawWord = (t: number, fade: number) => {
-      const img = ready(kind);
+      const img = ready(kind === 'ajkari' && tone ? (tone === 'red' ? 'ajkari_red' : 'ajkari_black') : kind);
       // متى تطلع الكلمة
-      const at = { khalsa: 0.12, hand: 0.2, ajkari: 0.42, amkari: 2.3 }[kind];
+      const at = { khalsa: 0.12, hand: 0.2, ajkari: 0.42, amkari: 2.3, three: 2.55, tarda: 1.2 }[kind];
       if (t < at) return;
       const p = t - at;
       let sc = 1;
       let rot = 0;
       let a = 1;
-      if (kind === 'amkari') {
+      if (kind === 'amkari' || kind === 'three' || kind === 'tarda') {
         const q = clamp01(p / 0.2);
         sc = 3 - 2 * q * q;
         a = clamp01(p / 0.08);
@@ -276,7 +337,7 @@ export function HandFx({
         a = clamp01(p / 0.12);
       }
       a *= fade;
-      const maxW = kind === 'amkari' ? Math.min(W * 0.98, 620) : Math.min(W * 0.86, 520);
+      const maxW = kind === 'amkari' || kind === 'three' ? Math.min(W * 0.98, 620) : Math.min(W * 0.86, 520);
       const iw = img ? img.naturalWidth : 1000;
       const ih = img ? img.naturalHeight : 500;
       const ww = maxW;
@@ -288,7 +349,7 @@ export function HandFx({
       // ضو خلف الكلمة
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      const halo = kind === 'khalsa' ? S.green : kind === 'hand' ? S.gold : S.hot;
+      const halo = kind === 'khalsa' ? S.green : kind === 'hand' ? S.gold : kind === 'tarda' ? S.blue : tone === 'red' ? S.rhot : tone === 'black' ? S.vhot : S.hot;
       const hs = ww * (kind === 'hand' ? 1.25 : 1.05) * (0.92 + 0.08 * Math.sin(t * 5));
       ctx.globalAlpha = a * (kind === 'khalsa' ? 0.35 : kind === 'hand' ? 0.42 : 0.3);
       ctx.drawImage(halo, cx - hs / 2, cy - hs * 0.32, hs, hs * 0.64);
@@ -313,9 +374,17 @@ export function HandFx({
           ctx.drawImage(img, -ww / 2, -wh / 2, ww, wh);
         }
         // لمعان الحرارة أو نبض الشقوق
-        if (kind === 'ajkari' || kind === 'amkari') {
+        if (kind !== 'hand' && kind !== 'khalsa') {
           ctx.globalCompositeOperation = 'lighter';
-          ctx.globalAlpha = a * (kind === 'amkari' ? 0.18 + 0.22 * (0.5 + 0.5 * Math.sin(t * 10)) : 0.1 + 0.18 * Math.random());
+          ctx.globalAlpha =
+            a *
+            (kind === 'amkari' || kind === 'three'
+              ? 0.18 + 0.22 * (0.5 + 0.5 * Math.sin(t * 10))
+              : kind === 'tarda'
+                ? Math.random() < 0.15
+                  ? 0.55
+                  : 0.08
+                : 0.1 + 0.18 * Math.random());
           ctx.drawImage(img, -ww / 2, -wh / 2, ww, wh);
         }
       } else {
@@ -325,7 +394,7 @@ export function HandFx({
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.direction = 'rtl';
-        ctx.fillText({ khalsa: 'خالصة', hand: 'هند', ajkari: 'أجكري', amkari: 'أمكري' }[kind], 0, 0);
+        ctx.fillText({ khalsa: 'خالصة', hand: 'هند', ajkari: 'أجكري', amkari: 'أمكري', three: 'ثلاث جواكر', tarda: 'طردة' }[kind], 0, 0);
       }
       ctx.restore();
 
@@ -374,8 +443,17 @@ export function HandFx({
         ctx.strokeStyle = 'rgba(0,0,0,.75)';
         ctx.lineJoin = 'round';
         ctx.strokeText(name, cx, ny);
-        ctx.fillStyle = kind === 'khalsa' ? '#E8F7EC' : '#FFF1C9';
+        ctx.fillStyle = kind === 'khalsa' ? '#E8F7EC' : kind === 'tarda' ? '#E6F4FF' : '#FFF1C9';
         ctx.fillText(name, cx, ny);
+        // سطر ثاني: باللون، أو الطردة تنهي اللعبة
+        const sub = kind === 'tarda' ? 'انتهت اللعبة!' : tone && kind !== 'hand' && kind !== 'khalsa' ? (tone === 'red' ? 'باللون الأحمر' : 'باللون الأسود') : '';
+        if (sub) {
+          const f2 = Math.round(fs * 0.72);
+          ctx.font = `800 ${f2}px system-ui, Tahoma, sans-serif`;
+          ctx.strokeText(sub, cx, ny + fs + 4);
+          ctx.fillStyle = kind === 'tarda' ? '#9FD4FF' : tone === 'red' ? '#FF8A8A' : '#C9A6FF';
+          ctx.fillText(sub, cx, ny + fs + 4);
+        }
         ctx.restore();
       }
     };
@@ -393,7 +471,10 @@ export function HandFx({
       const spawning = t < dur - 0.95;
 
       /* ── يولد ── */
-      if (kind === 'ajkari' && spawning) {
+      // ثلاث جواكر: بعد الانفجارات تشب النار من تحت
+      const ft = kind === 'three' ? t - 2.7 : t;
+      if ((kind === 'ajkari' || (kind === 'three' && ft > 0)) && spawning) {
+        const t = ft;
         fireFront = clamp01((t - 0.12) / 0.75);
         // الكومة تشب
         const pileRate = t < 0.4 ? 140 : 34;
@@ -418,11 +499,21 @@ export function HandFx({
           add({ k: K.Spark, x: rnd(0, W), y: H - rnd(0, 60), vx: rnd(-40, 40), vy: rnd(-260, -90), life: rnd(1, 2.2), r: rnd(1.2, 2.6), g: -20, drag: 0.2, ph: Math.random() * 6 });
         // دخان
         if (t > 0.6) for (let i = 0; i < 5 * dt; i += 1) add({ k: K.Smoke, x: rnd(0, W), y: H * rnd(0.62, 0.78), vx: rnd(-15, 15), vy: rnd(-70, -35), life: rnd(1.8, 3), r: rnd(40, 80), g: -10, big: 0.45 });
-      } else if (kind === 'amkari') {
-        while (boomI < AMKARI_BOOMS.length && t >= AMKARI_BOOMS[boomI][0]) {
-          const [, s] = AMKARI_BOOMS[boomI];
-          if (boomI < spots.length) explode(spots[boomI][0] * W, spots[boomI][1] * H, s);
-          else explode(W / 2, H * 0.33, s);
+      }
+      if (kind === 'tarda') {
+        while (strikeI < TARDA_STRIKES.length && t >= TARDA_STRIKES[strikeI][0]) {
+          const [, s] = TARDA_STRIKES[strikeI];
+          const sp = strikeSpots[strikeI % strikeSpots.length];
+          strike(sp[0] * W, sp[1] * H, s);
+          strikeI += 1;
+        }
+        // شرار كهربا حول الكلمة
+        if (t > 1.2 && spawning) for (let i = 0; i < 14 * dt; i += 1) add({ k: K.Spark, x: W / 2 + rnd(-W * 0.4, W * 0.4), y: H * 0.31 + rnd(-60, 60), vx: rnd(-120, 120), vy: rnd(-120, 60), life: rnd(0.2, 0.45), r: rnd(1, 1.8), g: 200, drag: 2, col: 'b' });
+      } else if (kind === 'amkari' || kind === 'three') {
+        while (boomI < BOOMS.length && t >= BOOMS[boomI][0]) {
+          const [, s] = BOOMS[boomI];
+          if (s > 1.5) explode(W / 2, H * 0.33, s);
+          else explode(spots[boomI % spots.length][0] * W, spots[boomI % spots.length][1] * H, s);
           boomI += 1;
         }
         // جمر يطيح بعد الكبير
@@ -479,17 +570,21 @@ export function HandFx({
       ctx.clearRect(0, 0, W, H);
 
       // الجو
-      if (kind === 'ajkari') {
-        ctx.fillStyle = `rgba(60,6,0,${(0.42 * inEnv).toFixed(3)})`;
+      if (kind === 'tarda') {
+        // ليل وبرق: الطاولة تغمق وتزرق
+        ctx.fillStyle = `rgba(4,10,28,${((t < 0.3 ? clamp01(t / 0.3) : 1) * 0.66 * fadeOut).toFixed(3)})`;
+        ctx.fillRect(0, 0, W, H);
+      } else if (kind === 'ajkari') {
+        ctx.fillStyle = tone === 'black' ? `rgba(26,4,50,${(0.45 * inEnv).toFixed(3)})` : `rgba(60,6,0,${(0.42 * inEnv).toFixed(3)})`;
         ctx.fillRect(0, 0, W, H);
         const g = ctx.createRadialGradient(W / 2, H * 0.45, Math.min(W, H) * 0.2, W / 2, H * 0.6, Math.max(W, H) * 0.75);
         g.addColorStop(0, 'rgba(255,80,0,0)');
-        g.addColorStop(1, `rgba(255,70,0,${(0.42 * inEnv * (0.85 + 0.15 * Math.random())).toFixed(3)})`);
+        g.addColorStop(1, `${tone === 'black' ? 'rgba(150,50,255,' : tone === 'red' ? 'rgba(230,20,40,' : 'rgba(255,70,0,'}${(0.42 * inEnv * (0.85 + 0.15 * Math.random())).toFixed(3)})`);
         ctx.globalCompositeOperation = 'lighter';
         ctx.fillStyle = g;
         ctx.fillRect(0, 0, W, H);
         ctx.globalCompositeOperation = 'source-over';
-      } else if (kind === 'amkari') {
+      } else if (kind === 'amkari' || kind === 'three') {
         const dark = t < 0.55 ? clamp01(t / 0.35) * 0.62 : 0.5;
         ctx.fillStyle = `rgba(8,4,2,${(dark * fadeOut).toFixed(3)})`;
         ctx.fillRect(0, 0, W, H);
@@ -519,12 +614,14 @@ export function HandFx({
           ctx.globalAlpha = fadeOut * Math.pow(1 - p.age, 1.1) * 0.85;
           // اللهب مطوّل لفوق (مو دوائر)
           const st = p.vy < -60 ? 1.75 : 1.15;
-          ctx.drawImage(p.age < 0.38 ? S.hot : S.red, p.x - r * 0.8, p.y - r * st * 1.15, r * 1.6, r * 2 * st);
+          const hot = p.col === 'r' ? S.rhot : p.col === 'v' ? S.vhot : S.hot;
+          const cool = p.col === 'r' ? S.rred : p.col === 'v' ? S.vred : S.red;
+          ctx.drawImage(p.age < 0.38 ? hot : cool, p.x - r * 0.8, p.y - r * st * 1.15, r * 1.6, r * 2 * st);
         } else if (p.k === K.Spark) {
           ctx.globalAlpha = fadeOut * (1 - p.age) * (p.ph ? 0.6 + 0.4 * Math.sin(p.age * 30 + p.ph) : 1);
           const sp = Math.hypot(p.vx, p.vy);
           if (sp > 160) {
-            ctx.strokeStyle = 'rgba(255,214,130,1)';
+            ctx.strokeStyle = p.col === 'b' ? 'rgba(170,220,255,1)' : 'rgba(255,214,130,1)';
             ctx.lineWidth = p.r;
             ctx.lineCap = 'round';
             ctx.beginPath();
@@ -533,7 +630,25 @@ export function HandFx({
             ctx.stroke();
           }
           const r = p.r * 3;
-          ctx.drawImage(S.spark, p.x - r, p.y - r, r * 2, r * 2);
+          ctx.drawImage(p.col === 'b' ? S.blue : S.spark, p.x - r, p.y - r, r * 2, r * 2);
+        } else if (p.k === K.Bolt && p.pts) {
+          // الصاعقة: وهج أزرق عريض وفوقه خط أبيض، وتومض
+          const flick = p.age < 0.5 ? 1 : Math.random() < 0.5 ? 1 : 0.3;
+          ctx.globalAlpha = fadeOut * (1 - p.age) * flick;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          for (const [lw, col] of [
+            [p.r * 6, 'rgba(90,150,255,.35)'],
+            [p.r * 2.5, 'rgba(170,215,255,.85)'],
+            [p.r, 'rgba(255,255,255,1)'],
+          ] as [number, string][]) {
+            ctx.strokeStyle = col;
+            ctx.lineWidth = lw;
+            ctx.beginPath();
+            ctx.moveTo(p.pts[0], p.pts[1]);
+            for (let i = 2; i < p.pts.length; i += 2) ctx.lineTo(p.pts[i], p.pts[i + 1]);
+            ctx.stroke();
+          }
         } else if (p.k === K.Flash) {
           const r = p.r * (0.3 + 0.7 * outCubic(Math.min(1, p.age * 2.5)));
           ctx.globalAlpha = fadeOut * (1 - p.age);

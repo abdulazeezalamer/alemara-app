@@ -14,8 +14,8 @@ import {
 } from './online';
 import { HandCard, cardLabel } from './HandCard';
 import {
-  apply, asMeld, bestPartition, botTurn, cardPoints, trimOne, extendMeld, isJoker, meldPoints, newGame, openNeed, partnerOf, rankOf, suitOf, swapJoker, teamOf, winners,
-  FINISH_NAMES, OPEN_MIN, ROUNDS, TURN_MS, type Action, type BotLevel, type Card, type GameState, type Meld,
+  apply, asMeld, bestPartition, botTurn, cardPoints, classifyOut, trimOne, extendMeld, isJoker, isRed, meldPoints, newGame, openNeed, partnerOf, rankOf, suitOf, swapJoker, teamOf, winners,
+  FINISH_NAMES, FINISH_RANK, OPEN_MIN, ROUNDS, TURN_MS, type Action, type BotLevel, type Card, type FinishKind, type GameState, type Meld, type Tone,
 } from './engine';
 
 /* ------------------------------------------------------------------ */
@@ -84,26 +84,31 @@ const LevelPicker: React.FC<{ value: BotLevel; onChange: (v: BotLevel) => void }
 );
 
 /** تجربة المشرف: يد جاهزة للأجكري أو الأمكري (أنت تبدأ بـ١٥ ورقة) */
-function rigPractice(st0: GameState, kind: 'ajkari' | 'amkari'): GameState {
+type Practice = 'ajkari' | 'amkari' | 'color' | 'three' | 'tarda';
+function rigPractice(st0: GameState, kind: Practice): GameState {
   const st = JSON.parse(JSON.stringify(st0)) as GameState;
   const pool = [...st.seats.flatMap((x) => x.hand), ...st.stock];
   const take = (pred: (c: Card) => boolean) => {
     const i = pool.findIndex(pred);
     return i < 0 ? null : pool.splice(i, 1)[0];
   };
-  const want: [number, number][] = [
-    [2, 0], [3, 0], [4, 0],
-    [7, 1], [8, 1], [9, 1],
-    [10, 2], [11, 2], [12, 2], [13, 2],
-    [6, 0], [6, 1], [6, 3],
-  ];
-  if (kind === 'ajkari') want.push([5, 0]);
+  const run = (su: number, a: number, b: number) => Array.from({ length: b - a + 1 }, (_, k) => [a + k, su] as [number, number]);
+  // الأشكال: 0 سبيت، 1 كوبة، 2 دينار، 3 سينك
+  const RED: [number, number][] = [...run(1, 1, 4), ...run(2, 6, 8), ...run(1, 9, 11), ...run(2, 11, 13)];
+  const want: [number, number][] =
+    kind === 'color'
+      ? [...RED, [5, 1], [2, 2]] // ١٤ سلاسل حمرا + ٢ دينار للنار
+      : kind === 'three'
+        ? RED // ١٣ + الجوكرين
+        : kind === 'tarda'
+          ? [...run(1, 1, 8), ...run(1, 9, 11), ...run(1, 5, 7), [12, 1]] // كله كوبة (الثانية من الدست الثاني)
+          : [[2, 0], [3, 0], [4, 0], [7, 1], [8, 1], [9, 1], [10, 2], [11, 2], [12, 2], [13, 2], [6, 0], [6, 1], [6, 3], ...(kind === 'ajkari' ? ([[5, 0]] as [number, number][]) : [])];
   const mine: Card[] = [];
   for (const [r, su] of want) {
     const c = take((x) => !isJoker(x) && rankOf(x) === r && suitOf(x) === su);
     if (c !== null) mine.push(c);
   }
-  for (let j = 0; j < (kind === 'amkari' ? 2 : 1); j += 1) {
+  for (let j = 0; j < (kind === 'amkari' || kind === 'three' ? 2 : kind === 'ajkari' ? 1 : 0); j += 1) {
     const c = take(isJoker);
     if (c !== null) mine.push(c);
   }
@@ -710,7 +715,7 @@ const HandTable: React.FC<{
   const [sortBy, setSortBy] = useState<'suit' | 'rank'>('suit');
   const [selected, setSelected] = useState<Set<Card>>(new Set());
   const [toast, setToast] = useState<{ text: string; bad: boolean; id: number } | null>(null);
-  const [banner, setBanner] = useState<{ text: string; kind: 'khalsa' | 'hand' | 'ajkari' | 'amkari'; id: number } | null>(null);
+  const [banner, setBanner] = useState<{ text: string; kind: FinishKind; tone: Tone | null; id: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => preloadFx(), []);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -886,7 +891,7 @@ const HandTable: React.FC<{
     if (st.history.length > prevHist.current) {
       const h = st.history[st.history.length - 1];
       const who = h.finisher === me ? 'أنت' : st.seats[h.finisher].name;
-      setBanner({ text: who, kind: h.kind, id: Date.now() });
+      setBanner({ text: who, kind: h.kind, tone: h.tone ?? null, id: Date.now() });
     }
     prevHist.current = st.history.length;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1044,34 +1049,74 @@ const HandTable: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups, leftover.join(','), opened, myHand.join(',')]);
   /** أكبر تخليصة ممكنة بورقك (أمكري، بعدها أجكري) حتى لو ترتيبك ما بيّنها، وتلميح لو قريب */
-  const jokerPlan = useMemo((): { plan: { melds: Card[][]; discard: Card[] } | null; near: null | 'ajkari' | 'amkari' } => {
+  /**
+   * أكبر تخليصة ممكنة بورقك حتى لو ترتيبك ما بيّنها: طردة، ثلاث جواكر، أمكري، أجكري (بالجوكر أو باللون).
+   * ونلمّح لو قريب من وحدة منها.
+   */
+  type Plan = { melds: Card[][]; discard: Card[] };
+  const jokerPlan = useMemo((): { plan: Plan | null; near: null | 'ajkari' | 'amkari' | 'color' | 'tarda' } => {
+    if (opened || myHand.length < 4) return { plan: null, near: null };
     const jk = myHand.filter(isJoker);
-    if (opened || !jk.length || myHand.length < 4) return { plan: null, near: null };
     const nat = myHand.filter((c) => !isJoker(c));
+    const kindOf = (pl: Plan) => classifyOut(pl.melds.map((m) => asMeld(m)!), pl.discard, true).kind;
+    let best: Plan | null = null;
+    const consider = (pl: Plan) => {
+      if (!best || FINISH_RANK[kindOf(pl)] > FINISH_RANK[kindOf(best)]) best = pl;
+    };
+    // باللون أو النقشة: كل الورق العادي من لون واحد، وكله سلاسل
+    const oneColor = nat.length > 0 && nat.every((c) => isRed(c) === isRed(nat[0]));
+    const oneSuit = oneColor && nat.every((c) => suitOf(c) === suitOf(nat[0]));
+    if (oneColor) {
+      const tries: Card[][] = [...(jk.length === 2 ? [jk] : []), ...jk.map((j) => [j]), ...nat.map((c) => [c])];
+      for (const d of tries) {
+        const rest = myHand.filter((c) => !d.includes(c));
+        const p = bestPartition(rest, { keep: 0, runsOnly: true });
+        if (p.melds.length && p.covered === rest.length) consider({ melds: p.melds, discard: d });
+      }
+    }
+    // بالجوكر (أي بيرات)
     if (jk.length === 2) {
       const p = bestPartition(nat, { keep: 0 });
-      if (p.melds.length && p.covered === nat.length) return { plan: { melds: p.melds, discard: jk }, near: null };
+      if (p.melds.length && p.covered === nat.length) consider({ melds: p.melds, discard: jk });
     }
-    const rest = myHand.filter((c) => c !== jk[0]);
-    const p = bestPartition(rest, { keep: 0 });
-    if (p.melds.length && p.covered === rest.length) return { plan: { melds: p.melds, discard: [jk[0]] }, near: null };
-    const miss = jk.length === 2 ? nat.length - bestPartition(nat, { keep: 0 }).covered : rest.length - p.covered;
-    return { plan: null, near: miss <= 2 ? (jk.length === 2 ? 'amkari' : 'ajkari') : null };
+    if (jk.length) {
+      const rest = myHand.filter((c) => c !== jk[0]);
+      const p = bestPartition(rest, { keep: 0 });
+      if (p.melds.length && p.covered === rest.length) consider({ melds: p.melds, discard: [jk[0]] });
+    }
+    // الهند العادية نخليها لترتيبك (basePlan)، هنا بس اللي فوقها
+    const found = best as Plan | null;
+    if (found && FINISH_RANK[kindOf(found)] >= FINISH_RANK.ajkari) return { plan: found, near: null };
+    // قريب؟
+    if (oneColor) {
+      const miss = nat.length - bestPartition(nat, { keep: 0, runsOnly: true }).covered;
+      if (miss <= 2) return { plan: null, near: oneSuit ? 'tarda' : 'color' };
+    }
+    if (jk.length) {
+      const rest = jk.length === 2 ? nat : myHand.filter((c) => c !== jk[0]);
+      const miss = rest.length - bestPartition(rest, { keep: 0 }).covered;
+      if (miss <= 2) return { plan: null, near: jk.length === 2 ? 'amkari' : 'ajkari' };
+    }
+    return { plan: null, near: null };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, myHand.join(',')]);
   const finishPlan = jokerPlan.plan ?? basePlan;
-  const finishKind: null | 'hand' | 'ajkari' | 'amkari' | 'khalsa' = !finishPlan
+  const finishInfo = !finishPlan
     ? null
     : opened
       ? finishPlan.discard.length === 1
-        ? 'khalsa'
+        ? { kind: 'khalsa' as FinishKind, tone: null }
         : null
-      : finishPlan.discard.length === 2
-        ? 'amkari'
-        : isJoker(finishPlan.discard[0])
-          ? 'ajkari'
-          : 'hand';
-  const FINISH_BTN = { hand: 'هند 🔥', ajkari: 'أجكري 🔥🔥', amkari: 'أمكري 🔥🔥🔥', khalsa: 'خلّص ✓' } as const;
+      : classifyOut(finishPlan.melds.map((m) => asMeld(m)!), finishPlan.discard, true);
+  const finishKind: FinishKind | null = finishInfo?.kind ?? null;
+  const FINISH_BTN: Record<FinishKind, string> = {
+    hand: 'هند 🔥',
+    ajkari: 'أجكري 🔥🔥',
+    amkari: 'أمكري 🔥🔥🔥',
+    three: 'ثلاث جواكر 🃏🃏🃏',
+    tarda: 'طردة ⚡',
+    khalsa: 'خلّص ✓',
+  };
   const canAct = myTurn && !autoMe && !remoteAuto;
   const [chosen, setChosen] = useState<Set<string>>(new Set());
 
@@ -1434,7 +1479,11 @@ const HandTable: React.FC<{
             <div className={`text-[15px] font-black ${!opened && groupPts >= need ? 'text-[#B8F0C3]' : 'text-[#F3D98B]'}`}>
               {opened ? ar(groupPts) : `${ar(groupPts)} / ${ar(need)}`}
             </div>
-            {!finishKind && jokerPlan.near && <div className="hand-pulse text-[9px] font-black text-[#FFB347]">قريب من {jokerPlan.near === 'amkari' ? 'الأمكري' : 'الأجكري'} 🔥</div>}
+            {!finishKind && jokerPlan.near && (
+              <div className="hand-pulse text-[9px] font-black text-[#FFB347]">
+                {{ amkari: 'قريب من الأمكري 🔥', ajkari: 'قريب من الأجكري 🔥', color: 'قريب من أجكري اللون 🔥', tarda: 'قريب من الطردة ⚡' }[jokerPlan.near]}
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -1527,7 +1576,7 @@ const HandTable: React.FC<{
       )}
 
       {/* فلان هنّد! (نار، انفجارات، ذهب، قصاصات) */}
-      {banner && <HandFx key={banner.id} kind={banner.kind} name={banner.text} root={rootRef.current} onDone={() => setBanner(null)} />}
+      {banner && <HandFx key={banner.id} kind={banner.kind} tone={banner.tone} name={banner.text} root={rootRef.current} onDone={() => setBanner(null)} />}
 
       {/* نهاية الدور */}
       {(st.phase === 'roundEnd' || st.phase === 'over') && lastH && !banner && (
@@ -1634,7 +1683,8 @@ const HandTable: React.FC<{
       {sheet === 'finish' && finishKind && (
         <Modal onClose={() => setSheet(null)}>
           <div className="text-center text-xl font-black text-[#FFB347]">
-            {{ hand: 'تهنّد؟', ajkari: 'أجكري؟', amkari: 'أمكري؟', khalsa: 'تخلّص؟' }[finishKind]}
+            {{ hand: 'تهنّد؟', ajkari: 'أجكري؟', amkari: 'أمكري؟', three: 'ثلاث جواكر؟', tarda: 'طردة؟', khalsa: 'تخلّص؟' }[finishKind]}
+            {finishInfo?.tone && finishKind !== 'tarda' && <span className="ms-1 text-sm">{finishInfo.tone === 'red' ? '(باللون الأحمر)' : '(باللون الأسود)'}</span>}
           </div>
           <p className="mt-1 text-center text-xs text-[#E8DAC6]">
             {finishKind === 'khalsa'
@@ -1874,7 +1924,9 @@ const RoundSheet: React.FC<{
         <div className="mb-2 text-center">
           <div className="text-4xl">{iWon ? '🏆' : '🃏'}</div>
           <div className="text-xl font-black text-[#F3D98B]">{iWon ? (st.players === 4 ? 'فزتوا!' : 'فزت!') : 'خسرت هالمرة'}</div>
-          <div className="text-xs text-[#E8DAC6]">خلصت الأدوار السبعة، والأقل نقاط فاز</div>
+          <div className="text-xs text-[#E8DAC6]">
+            {st.tarda !== undefined && st.tarda !== null ? (st.tarda === me ? 'انتهت بطردتك ⚡' : `انتهت بطردة ⚡ من ${name(st.tarda)}`) : 'خلصت الأدوار السبعة، والأقل نقاط فاز'}
+          </div>
         </div>
       ) : (
         <div className="mb-2 flex items-center justify-between">
@@ -2440,7 +2492,7 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
     );
   }
 
-  const start = (players: 2 | 4, practice?: 'ajkari' | 'amkari') => {
+  const start = (players: 2 | 4, practice?: Practice) => {
     unlockAudio();
     const seats =
       players === 2
@@ -2593,15 +2645,21 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
             </button>
           </div>
           {/* تجربة المشرف: يد جاهزة عشان تشوف المؤثر (ما تنحسب ولا تنحفظ) */}
-          <div className="grid grid-cols-2 gap-2">
-            <button type="button" onClick={() => start(2, 'ajkari')} className="rounded-2xl border border-[#E2572B]/40 bg-[#E2572B]/10 px-3 py-2 text-right">
-              <div className="text-sm font-black text-[#FFB347]">🔥 وزّع لي أجكري</div>
-              <div className="text-[10px] text-[#E8DAC6]">تجربة، ما تنحسب</div>
-            </button>
-            <button type="button" onClick={() => start(2, 'amkari')} className="rounded-2xl border border-[#E2572B]/40 bg-[#E2572B]/10 px-3 py-2 text-right">
-              <div className="text-sm font-black text-[#FFB347]">💥 وزّع لي أمكري</div>
-              <div className="text-[10px] text-[#E8DAC6]">تجربة، ما تنحسب</div>
-            </button>
+          <div className="text-[11px] font-bold text-[#B9A590]">تجربة (ما تنحسب):</div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                ['ajkari', '🔥 أجكري'],
+                ['color', '❤️ أجكري لون'],
+                ['amkari', '💥 أمكري'],
+                ['three', '🃏 ثلاث جواكر'],
+                ['tarda', '⚡ طردة'],
+              ] as [Practice, string][]
+            ).map(([k, label]) => (
+              <button key={k} type="button" onClick={() => start(2, k)} className="rounded-2xl border border-[#E2572B]/40 bg-[#E2572B]/10 px-1 py-2 text-[12px] font-black text-[#FFB347]">
+                {label}
+              </button>
+            ))}
           </div>
         </>
       )}
