@@ -7,49 +7,35 @@ const FACE_IMG: Record<number, string> = { 11: '/hand/jack.webp', 12: '/hand/que
 
 export const cardLabel = (c: Card) => (isJoker(c) ? 'جوكر' : `${RANK_LABEL[rankOf(c)]}${SUIT_SYMBOLS[suitOf(c)]}`);
 
-/** أماكن الرموز على ورق الأرقام (٪ من العرض والطول)، مثل الورق الحقيقي. */
-const PIPS: Record<number, Array<[number, number]>> = {
-  1: [[50, 50]],
-  2: [[50, 24], [50, 76]],
-  3: [[50, 24], [50, 50], [50, 76]],
-  4: [[33, 24], [67, 24], [33, 76], [67, 76]],
-  5: [[33, 24], [67, 24], [50, 50], [33, 76], [67, 76]],
-  6: [[33, 24], [67, 24], [33, 50], [67, 50], [33, 76], [67, 76]],
-  7: [[33, 24], [67, 24], [50, 37], [33, 50], [67, 50], [33, 76], [67, 76]],
-  8: [[33, 24], [67, 24], [50, 37], [33, 50], [67, 50], [50, 63], [33, 76], [67, 76]],
-  9: [[33, 22], [67, 22], [33, 41], [67, 41], [50, 50], [33, 59], [67, 59], [33, 78], [67, 78]],
-  10: [[33, 22], [67, 22], [50, 32], [33, 41], [67, 41], [33, 59], [67, 59], [50, 68], [33, 78], [67, 78]],
-};
-
 const RED = '#C0262D';
 const BLACK = '#16120F';
 
-/** شارة الزاوية (الرقم والشكل)، فوق يسار وتحت يمين مقلوبة. */
-const Corner: React.FC<{ c: Card; w: number; flip?: boolean; boxed?: boolean }> = ({ c, w, flip, boxed }) => {
+/** عرض الزاوية (الرقم والشكل) من عرض الورقة: كبيرة عشان تنقرا من بعيد (١٧ ديسمبر، طلب الشباب) */
+export const CORNER_W = 0.42;
+const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+
+/** شارة الزاوية: الرقم عريض وتحته الشكل، فوق يسار. */
+const Corner: React.FC<{ c: Card; w: number; boxed?: boolean }> = ({ c, w, boxed }) => {
   const color = isRed(c) ? RED : BLACK;
   const label = RANK_LABEL[rankOf(c)];
-  const fs = w * (label.length > 1 ? 0.25 : 0.29);
   return (
     <div
       className="absolute flex flex-col items-center leading-none"
       style={{
-        top: flip ? undefined : w * 0.04,
-        left: flip ? undefined : w * 0.04,
-        bottom: flip ? w * 0.04 : undefined,
-        right: flip ? w * 0.04 : undefined,
-        transform: flip ? 'rotate(180deg)' : undefined,
+        top: w * 0.04,
+        left: w * 0.03,
         color,
-        width: w * 0.27,
-        padding: boxed ? `${w * 0.02}px 0 ${w * 0.03}px` : 0,
-        background: boxed ? '#FBF6EA' : undefined,
-        borderRadius: w * 0.05,
+        width: w * CORNER_W,
+        padding: boxed ? `${w * 0.03}px 0 ${w * 0.04}px` : 0,
+        background: boxed ? 'rgba(255,255,255,.94)' : undefined,
+        borderRadius: w * 0.06,
         boxShadow: boxed ? '0 0 0 1px rgba(0,0,0,.12)' : undefined,
-        fontFamily: '"DejaVu Serif", Georgia, "Times New Roman", serif',
+        fontFamily: FONT,
         fontWeight: 800,
       }}
     >
-      <span style={{ fontSize: fs, letterSpacing: label.length > 1 ? -w * 0.02 : 0 }}>{label}</span>
-      <span style={{ fontSize: w * 0.24, marginTop: w * 0.005 }}>{SUIT_SYMBOLS[suitOf(c)]}</span>
+      <span style={{ fontSize: w * (label.length > 1 ? 0.36 : 0.42), letterSpacing: label.length > 1 ? -w * 0.035 : 0 }}>{label}</span>
+      <span style={{ fontSize: w * 0.34, marginTop: -w * 0.01 }}>{SUIT_SYMBOLS[suitOf(c)]}</span>
     </div>
   );
 };
@@ -74,6 +60,8 @@ export const HandCard: React.FC<{
   const base: React.CSSProperties = {
     width: w,
     height: h,
+    // صور الورق ما تنضغط على عرض أبوها (القاعدة العامة max-width: 100%)
+    maxWidth: 'none',
     borderRadius: radius,
     boxShadow: selected
       ? `0 0 0 ${Math.max(2, w * 0.04)}px #F3D98B, 0 ${w * 0.08}px ${w * 0.2}px rgba(0,0,0,.55)`
@@ -92,7 +80,7 @@ export const HandCard: React.FC<{
         src="/hand/joker.webp"
         alt={card === JOKER_BW ? 'جوكر أسود وأبيض' : 'جوكر ملوّن'}
         draggable={false}
-        className={`block select-none bg-[#FBF6EA] ${className}`}
+        className={`block select-none bg-white ${className}`}
         style={{ ...base, objectFit: 'cover', filter: `${card === JOKER_BW ? 'grayscale(1) contrast(1.15)' : ''} ${dim ? 'brightness(.55)' : ''}`.trim() || undefined }}
         onClick={onClick}
       />
@@ -105,32 +93,22 @@ export const HandCard: React.FC<{
     <div
       role="img"
       aria-label={cardLabel(card)}
-      className={`${/\babsolute\b/.test(className) ? '' : 'relative '}select-none overflow-hidden bg-[#FBF6EA] ${className}`}
+      className={`${/\babsolute\b/.test(className) ? '' : 'relative '}select-none overflow-hidden bg-white ${className}`}
       style={{ ...base, border: `1px solid rgba(0,0,0,.18)` }}
       onClick={onClick}
     >
       {FACE_IMG[r] ? (
         <img src={FACE_IMG[r]} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
       ) : (
-        <div className="absolute" style={{ left: w * 0.18, right: w * 0.18, top: h * 0.1, bottom: h * 0.1, color }}>
-          {(PIPS[r] || []).map(([x, y], i) => (
-            <span
-              key={i}
-              className="absolute leading-none"
-              style={{
-                left: `${x}%`,
-                top: `${y}%`,
-                fontSize: r === 1 ? w * 0.62 : w * 0.2,
-                transform: `translate(-50%,-50%) ${y > 55 && r !== 1 ? 'rotate(180deg)' : ''}`,
-              }}
-            >
-              {sym}
-            </span>
-          ))}
-        </div>
+        // شكل واحد كبير تحت يمين (مقصوص شوي بحافة الورقة)، بدل الرموز الكثيرة
+        <span
+          className="pointer-events-none absolute leading-none"
+          style={{ right: -w * 0.08, bottom: -w * 0.12, fontSize: w * 0.95, color, opacity: 0.95 }}
+        >
+          {sym}
+        </span>
       )}
-      <Corner c={card} w={w * cornerScale} boxed={!!FACE_IMG[r] || cornerScale > 1} />
-      <Corner c={card} w={w} flip boxed={!!FACE_IMG[r]} />
+      <Corner c={card} w={w * cornerScale} boxed={!!FACE_IMG[r]} />
     </div>
   );
 };

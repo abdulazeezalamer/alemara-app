@@ -12,7 +12,7 @@ import {
   QUICK_PHRASES, answer, endTable, handOnlineStart, leaveTable, openTable, pushInvites, refresh as refreshOnline, say as sayOnline,
   sendAct, startTable, useHandOnline, viewToState, moveSeat, requestSwap, answerSwap, shuffleSeats, type TableView,
 } from './online';
-import { HandCard, cardLabel } from './HandCard';
+import { CORNER_W, HandCard, cardLabel } from './HandCard';
 import {
   apply, asMeld, bestPartition, botTurn, cardPoints, classifyOut, trimOne, extendMeld, isJoker, isRed, meldPoints, newGame, openNeed, partnerOf, rankOf, suitOf, swapJoker, teamOf, winners,
   FINISH_NAMES, FINISH_RANK, OPEN_MIN, ROUNDS, TURN_MS, type Action, type BotLevel, type Card, type FinishKind, type GameState, type Meld, type Tone,
@@ -268,25 +268,38 @@ const Opponent: React.FC<{
 }> = ({ st, i, member, turnLeft, partner, vertical, note, talking, micOff }) => {
   const s = st.seats[i];
   const n = s.hand.length;
+  // ورقه المقلوب مفرود مثل المروحة ورا صورته، والعدد عليه
+  const fan = Math.min(n, 9);
+  const size = vertical ? 44 : 48;
   return (
-    <div className={`flex items-center gap-1.5 ${vertical ? 'flex-col' : ''}`}>
-      <SeatFace seat={s} member={member} size={vertical ? 38 : 40} turnLeft={turnLeft} talking={talking} micOff={micOff} />
-      <div className={`min-w-0 ${vertical ? 'text-center' : ''}`}>
-        <div className="flex items-center gap-1 text-[12px] font-extrabold text-[#F7EBD3] drop-shadow">
-          <span className="max-w-[86px] truncate">{s.name}</span>
-          {partner && <span className="rounded-full bg-[#F3D98B]/20 px-1.5 text-[9px] text-[#F3D98B]">معك</span>}
+    <div className="flex flex-col items-center">
+      <div className="relative" style={{ width: size + 46, height: size + 6 }}>
+        {/* المروحة تطلع من ورا الصورة لفوق اليمين */}
+        <div className="pointer-events-none absolute" style={{ left: size * 0.62, top: -size * 0.3 }}>
+          {Array.from({ length: fan }, (_, k) => {
+            const a = fan > 1 ? -26 + (k * 70) / (fan - 1) : 10;
+            return (
+              <HandCard
+                key={k}
+                faceDown
+                w={26}
+                className="absolute"
+                style={{ left: 0, top: 0, transformOrigin: '50% 115%', transform: `rotate(${a}deg)` }}
+              />
+            );
+          })}
+          <span className="absolute left-[20px] top-[24px] z-10 rounded-full bg-black/85 px-1.5 text-[10px] font-black leading-[16px] text-white">{ar(n)}</span>
         </div>
-        <div className={`mt-0.5 flex items-center gap-1 ${vertical ? 'justify-center' : ''}`}>
-          <div className="relative h-[22px]" style={{ width: 14 + Math.min(n, 8) * 3 }} dir="ltr">
-            {Array.from({ length: Math.min(n, 8) }, (_, k) => (
-              <HandCard key={k} faceDown w={14} className="absolute top-0" style={{ left: k * 3 }} />
-            ))}
-          </div>
-          <span className="text-[11px] font-bold text-[#E8DAC6]">{ar(n)}</span>
-          {s.opened && <span className="rounded-full bg-[#46A758]/25 px-1.5 text-[9px] font-extrabold text-[#9BE3A9]">نازل</span>}
+        <div className="absolute left-0 top-[3px]">
+          <SeatFace seat={s} member={member} size={size} turnLeft={turnLeft} talking={talking} micOff={micOff} />
         </div>
-        {note && <div className="mt-0.5 text-[9.5px] font-bold text-[#BFE0FA]">{note}</div>}
       </div>
+      <div className="-mt-1 flex max-w-[112px] items-center gap-1 rounded-full border border-white/40 bg-black/70 px-2 py-[1px] text-[11px] font-extrabold text-[#F7EBD3]">
+        <span className="truncate">{s.name}</span>
+        {partner && <span className="shrink-0 text-[9px] text-[#F3D98B]">معك</span>}
+        {s.opened && <span className="shrink-0 text-[9px] text-[#9BE3A9]">نازل</span>}
+      </div>
+      {note && <div className="mt-0.5 text-center text-[9.5px] font-bold text-[#BFE0FA]">{note}</div>}
     </div>
   );
 };
@@ -307,14 +320,15 @@ const MeldView: React.FC<{
   // الثلاثي يطلع مرتب بالأشكال (السلسلة مرتبة أصلاً من المحرك)
   const shown = m.kind === 'set' ? canonGroup(m.cards) : m.cards;
   const n = shown.length;
-  const cs = w < 40 ? 1.3 : 1.1;
-  const minStep = w * 0.27 * cs + w * 0.07;
+  // الزاوية كبيرة أصلاً (CORNER_W)، فيكفي يبين منها هي
+  const cs = 1;
+  const minStep = w * (CORNER_W + 0.05);
   const room = (maxW ?? Infinity) - 8;
   // كم ورقة تكفي بالصف لو تراكبت لين تبين الزاوية بس
   const fit = Math.max(3, Math.floor((room - w) / minStep) + 1);
   const lines = n > fit ? 2 : 1;
   const perLine = Math.ceil(n / lines);
-  const step = perLine > 1 ? Math.min(w * 0.5, Math.max(minStep, (room - w) / (perLine - 1))) : 0;
+  const step = perLine > 1 ? Math.min(w * 0.56, Math.max(minStep, (room - w) / (perLine - 1))) : 0;
   const lineH = w * 1.5;
   const lineGap = w * 0.55;
   const press = useRef<{ t: number; fired: boolean } | null>(null);
@@ -447,7 +461,7 @@ const MyHand: React.FC<{
   onDragCard?: (c: Card | null) => void;
 }> = ({ rows, groups, selected, glow, onToggle, onMove, onTouch, onDropMeld, onDragCard }) => {
   const [box, W] = useBoxWidth<HTMLDivElement>();
-  const w = Math.max(46, Math.min(80, W / 5.4));
+  const w = Math.max(48, Math.min(84, W / 5.2));
   const h = w * 1.5;
   const GAP = Math.max(5, w * 0.1);
   const rowY = [0, h * 0.56];
@@ -1335,11 +1349,11 @@ const HandTable: React.FC<{
         .hand-shine::after { content: ''; position: absolute; top: 0; bottom: 0; width: 40%; background: linear-gradient(100deg, transparent, rgba(255,255,255,.35), transparent); transform: translateX(-120%) }
         .hand-meld-new .hand-shine::after { animation: hand-shine 1.1s ease-out }
       `}</style>
-      <img src="/hand/table.webp" alt="" className="pointer-events-none absolute inset-0 h-full w-full object-cover" draggable={false} />
-      {/* كل شي داخل القماش الأخضر (الإطار الخشبي برّه) */}
+      {/* أرضية غامقة، والطاولة الخضرا بالنص (تصميم عزيز، ١٧ ديسمبر) */}
+      <div className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(ellipse at 50% 42%, #2f2f2f 0%, #1c1c1c 55%, #101010 100%)' }} />
       <div
         className="absolute flex flex-col"
-        style={{ top: 'max(4.4%, env(safe-area-inset-top))', bottom: 'max(3.6%, env(safe-area-inset-bottom))', left: '7.6%', right: '7.6%' }}
+        style={{ top: 'max(8px, env(safe-area-inset-top))', bottom: 'max(6px, env(safe-area-inset-bottom))', left: 6, right: 6 }}
       >
 
       {/* فوق: رجوع، النقاط، الأدوار، الصوت */}
@@ -1387,11 +1401,23 @@ const HandTable: React.FC<{
       </div>
 
       {/* الطاولة: قدامي فوق، والخصمين يمين ويسار بالنص، وبيرات كل واحد قدامه */}
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col px-1 pt-2">
-        <div className="flex justify-center">
+      <div className="relative z-10 mx-1 mb-2 mt-9 flex min-h-0 flex-1 flex-col px-2 pb-2">
+        {/* الطاولة: صورة عزيز مقصوصة ٩ قطع (الزوايا ثابتة والباقي يتمدد) عشان تركب على أي جوال */}
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            borderStyle: 'solid',
+            borderWidth: 58,
+            borderColor: 'transparent',
+            borderImage: 'url(/hand/felt.webp) 100 fill / 58px stretch',
+            filter: 'drop-shadow(0 10px 18px rgba(0,0,0,.6))',
+          }}
+        />
+        <div className="relative -mt-9 flex justify-center">
           <Opponent note={noteOf(acrossSeat)} {...voiceOf(acrossSeat)} st={st} i={acrossSeat} member={memberOf(acrossSeat)} turnLeft={turnFrac(acrossSeat)} partner={st.players === 4} />
         </div>
-        {meldZone({ ms: meldsOf(acrossSeat), w: 42, maxW: tableW - 16 })}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+        {meldZone({ ms: meldsOf(acrossSeat), w: 42, maxW: tableW - 30 })}
         <div className="flex min-h-0 flex-1 items-center gap-1">
           {st.players === 4 && (
             <div className="flex w-[104px] shrink-0 flex-col items-center gap-1 self-stretch justify-center">
@@ -1425,7 +1451,8 @@ const HandTable: React.FC<{
           )}
         </div>
         {/* بيراتي قدامي */}
-        {meldZone({ ms: meldsOf(me), w: 42, maxW: tableW - 16, label: st.melds.length ? undefined : 'محد نزّل للحين' })}
+        {meldZone({ ms: meldsOf(me), w: 42, maxW: tableW - 30, label: st.melds.length ? undefined : 'محد نزّل للحين' })}
+        </div>
       </div>
 
       {/* تحت: أنا */}
