@@ -11,7 +11,7 @@ const RED = '#C0262D';
 const BLACK = '#16120F';
 
 /** عرض الزاوية (الرقم والشكل) من عرض الورقة: كبيرة عشان تنقرا من بعيد (١٧ ديسمبر، طلب الشباب) */
-export const CORNER_W = 0.42;
+export const CORNER_W = 0.37;
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
 
 /** شارة الزاوية: الرقم عريض وتحته الشكل، فوق يسار. */
@@ -26,16 +26,14 @@ const Corner: React.FC<{ c: Card; w: number; boxed?: boolean }> = ({ c, w, boxed
         left: w * 0.03,
         color,
         width: w * CORNER_W,
-        padding: boxed ? `${w * 0.03}px 0 ${w * 0.04}px` : 0,
-        background: boxed ? 'rgba(255,255,255,.94)' : undefined,
-        borderRadius: w * 0.06,
-        boxShadow: boxed ? '0 0 0 1px rgba(0,0,0,.12)' : undefined,
+        // على الصور: بدون مربع، حافة بيضا رفيعة وظل خفيف عشان تنقرا والوجه يبين (١٧ ديسمبر)
+        textShadow: boxed ? '0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff, 0 1px 3px rgba(0,0,0,.35)' : undefined,
         fontFamily: FONT,
         fontWeight: 800,
       }}
     >
-      <span style={{ fontSize: w * (label.length > 1 ? 0.36 : 0.42), letterSpacing: label.length > 1 ? -w * 0.035 : 0 }}>{label}</span>
-      <span style={{ fontSize: w * 0.34, marginTop: -w * 0.01 }}>{SUIT_SYMBOLS[suitOf(c)]}</span>
+      <span style={{ fontSize: w * (label.length > 1 ? 0.32 : 0.37), letterSpacing: label.length > 1 ? -w * 0.03 : 0 }}>{label}</span>
+      <span style={{ fontSize: w * 0.29, marginTop: -w * 0.01 }}>{SUIT_SYMBOLS[suitOf(c)]}</span>
     </div>
   );
 };
@@ -98,12 +96,13 @@ export const HandCard: React.FC<{
       onClick={onClick}
     >
       {FACE_IMG[r] ? (
-        <img src={FACE_IMG[r]} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
+        // الوجه ينزاح لليسار عشان يبين والورقة متراكبة
+        <img src={FACE_IMG[r]} alt="" draggable={false} className="absolute top-0 h-full object-cover" style={{ left: -w * 0.16, width: w * 1.16, maxWidth: 'none' }} />
       ) : (
         // شكل واحد كبير تحت يمين (مقصوص شوي بحافة الورقة)، بدل الرموز الكثيرة
         <span
           className="pointer-events-none absolute leading-none"
-          style={{ right: -w * 0.08, bottom: -w * 0.12, fontSize: w * 0.95, color, opacity: 0.95 }}
+          style={{ right: -w * 0.07, bottom: -w * 0.1, fontSize: w * 0.85, color, opacity: 0.95 }}
         >
           {sym}
         </span>
