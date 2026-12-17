@@ -5,8 +5,9 @@ import { TRACKS, playMusic, savedTrack, stopMusic, type TrackId } from './music'
 import { FaceCircle } from '../../components/FaceCircle';
 import type { Member } from '../../types/diwaniya';
 import { recordGameResult } from '../gameStats';
-import { settings, unlockAudio } from '../plot4/sfx';
+import { buzz, settings, unlockAudio } from '../plot4/sfx';
 import { handSfx } from './sfx';
+import { PHRASE_VOICE, playVoice, preloadVoices } from './voiceLines';
 import { FX_DUR, HandFx, preloadFx } from './HandFx';
 import {
   QUICK_PHRASES, answer, endTable, handOnlineStart, leaveTable, openTable, pushInvites, refresh as refreshOnline, say as sayOnline,
@@ -854,11 +855,21 @@ const HandTable: React.FC<{
     const t = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(t);
   }, []);
+  /** آخر دور شفناه: «دورك يالحبيب» بس لو الدور جاني من غيري بنفس الجولة (مو أول اللعبة) */
+  const prevTurn = useRef<{ turn: number; round: number } | null>(null);
+  useEffect(() => preloadVoices(), []);
   useEffect(() => {
     turnStart.current = Date.now();
     turnNo.current += 1;
     setAutoMe(false);
-    if (st.phase === 'play' && st.turn === me) handSfx.myTurn();
+    const prev = prevTurn.current;
+    prevTurn.current = { turn: st.turn, round: st.round };
+    if (st.phase === 'play' && st.turn === me) {
+      if (prev && prev.round === st.round && prev.turn !== me) {
+        playVoice('turn', 0.15);
+        buzz(40);
+      } else handSfx.myTurn();
+    }
   }, [st.turn, st.round, st.phase, me]);
   const left =
     st.phase !== 'play'
@@ -908,6 +919,8 @@ const HandTable: React.FC<{
         break;
       case 'lay':
         handSfx.lay();
+        // الخصم نزل أول مرة: «اردححح» (يسمعها اللي ضده بس)
+        if (e.opened && teamOf(st, e.seat) !== teamOf(st, me)) playVoice('radh', 0.4);
         if (e.opened) say(e.seat === me ? `نزلت بـ${ar(e.points)}` : `${nm(e.seat)} نزل بـ${ar(e.points)}`);
         break;
       case 'add':
@@ -1363,7 +1376,11 @@ const HandTable: React.FC<{
       ? { ...lastSay, name: lastSay.from === uid ? 'أنت' : remote?.view.seats.find((x) => x.uid === lastSay.from)?.name || '' }
       : null;
   useEffect(() => {
-    if (lastSay && lastSay.from !== uid && Date.now() - lastSay.at < 1500) handSfx.select();
+    if (!lastSay || Date.now() - lastSay.at >= 1500) return;
+    // العبارة اللي لها صوت يسمعها الكل (حتى اللي قالها)، والباقي «تك» للي ما قالها
+    const v = lastSay.k >= 0 ? PHRASE_VOICE[lastSay.k] : undefined;
+    if (v) playVoice(v);
+    else if (lastSay.from !== uid) handSfx.select();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastSay?.at]);
   const myMelds = (m: Meld) => teamOf(st, m.owner) === myTeam;
@@ -1933,8 +1950,9 @@ const HandTable: React.FC<{
                   remote.say(k);
                   setSheet(null);
                 }}
-                className="rounded-2xl bg-white/10 px-2 py-2.5 text-[13px] font-bold hover:bg-white/20"
+                className={`rounded-2xl px-2 py-2.5 text-[13px] font-bold ${PHRASE_VOICE[k] ? 'bg-[#D4AF37]/15 text-[#F3D98B] ring-1 ring-[#D4AF37]/40' : 'bg-white/10 hover:bg-white/20'}`}
               >
+                {PHRASE_VOICE[k] && <span aria-hidden>🔊 </span>}
                 {p}
               </button>
             ))}

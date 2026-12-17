@@ -77,6 +77,7 @@ let duck = 1;
 export function setGameSoundDuck(v: number) {
   duck = Math.max(0.1, Math.min(1, v));
 }
+export const gameSoundDuck = () => duck;
 
 export function tone(type: OscillatorType, f0: number, f1: number, dur: number, vol: number, delay = 0) {
   const c = ac();
