@@ -2720,7 +2720,7 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
           {confirmEnd && <div className="mt-1.5 text-center text-[11px] text-[#FF9C8F]">تنتهي عند الكل، وما تنحسب نقاط لأحد</div>}
         </div>
       )}
-      {!liveMine && !myOwn && isAdmin && !setup && (
+      {!liveMine && !myOwn && !setup && (
         <button
           type="button"
           disabled={!!snap.busy}
@@ -2733,7 +2733,7 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
       )}
       {!liveMine && !myOwn && setup && <TableSetup me={meMember} uid={uid} members={members} onClose={() => setSetup(false)} />}
 
-      {isAdmin && (
+      {(
         <>
           {saved && saved.phase !== 'over' && (
             <div className="relative">
@@ -2775,7 +2775,8 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
             </button>
           </div>
           {/* تجربة المشرف: يد جاهزة عشان تشوف المؤثر (ما تنحسب ولا تنحفظ) */}
-          <div className="text-[11px] font-bold text-[#B9A590]">تجربة (ما تنحسب):</div>
+          {isAdmin && <>
+          <div className="text-[11px] font-bold text-[#B9A590]">تجربة المشرف (ما تنحسب):</div>
           <div className="grid grid-cols-3 gap-1.5">
             {(
               [
@@ -2791,12 +2792,8 @@ export const HandGame: React.FC<{ uid: string; members: Member[]; onBack: () => 
               </button>
             ))}
           </div>
+          </>}
         </>
-      )}
-      {!isAdmin && !liveMine && (
-        <div className="rounded-3xl border border-dashed border-[#D4AF37]/25 p-4 text-center text-xs font-bold text-[#8E7963]">
-          الطاولة خلصت أو انسكّرت. الهاند للحين تحت التجربة، وتنفتح للكل قريب.
-        </div>
       )}
     </div>
   );
