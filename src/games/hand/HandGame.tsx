@@ -757,6 +757,8 @@ const HandTable: React.FC<{
   const [selected, setSelected] = useState<Set<Card>>(new Set());
   const [toast, setToast] = useState<{ text: string; bad: boolean; id: number } | null>(null);
   const [banner, setBanner] = useState<{ text: string; kind: FinishKind; tone: Tone | null; id: number } | null>(null);
+  /** «ادعس» تتكلم والمؤثر لسا ما بدأ (عشان ورقة النتيجة ما تطلع بينهم) */
+  const [fxWait, setFxWait] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => preloadFx(), []);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -911,6 +913,8 @@ const HandTable: React.FC<{
         break;
       case 'draw':
         handSfx.draw();
+        // سحب من النار: «أوخذ يا ماخوذ» عند الكل (غير اللي سحب)
+        if (e.from === 'fire' && e.seat !== me) playVoice('okhith', 0.15);
         if (e.from === 'fire' && e.seat !== me && e.card !== undefined) say(`${nm(e.seat)} سحب من النار ${cardLabel(e.card)}`);
         break;
       case 'untake':
@@ -944,7 +948,14 @@ const HandTable: React.FC<{
     if (st.history.length > prevHist.current) {
       const h = st.history[st.history.length - 1];
       const who = h.finisher === me ? 'أنت' : st.seats[h.finisher].name;
-      setBanner({ text: who, kind: h.kind, tone: h.tone ?? null, id: Date.now() });
+      // «ادعس!» أول، وبعدها بثانية المؤثر وأصواته
+      playVoice('daes');
+      setFxWait(true);
+      const item = { text: who, kind: h.kind, tone: h.tone ?? null, id: Date.now() };
+      window.setTimeout(() => {
+        setBanner(item);
+        setFxWait(false);
+      }, 950);
     }
     prevHist.current = st.history.length;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1726,7 +1737,7 @@ const HandTable: React.FC<{
       {banner && <HandFx key={banner.id} kind={banner.kind} tone={banner.tone} name={banner.text} root={rootRef.current} onDone={() => setBanner(null)} />}
 
       {/* نهاية الدور */}
-      {(st.phase === 'roundEnd' || st.phase === 'over') && lastH && !banner && (
+      {(st.phase === 'roundEnd' || st.phase === 'over') && lastH && !banner && !fxWait && (
         <RoundSheet
           st={st}
           me={me}

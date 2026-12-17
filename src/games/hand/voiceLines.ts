@@ -4,8 +4,8 @@ import { ac, gameSoundDuck } from '../plot4/sfx';
  * أصوات الهاند المسجلة (عزيز بـ ElevenLabs، صوت «Najdi Diwaniya Cousin»): `public/hand/voice/*.m4a`.
  * تنسكّر مع زر صوت اللعبة (`ac()`)، وتخف وقت كلام الربع بالمايك (`gameSoundDuck`).
  */
-export type VoiceLine = 'turn' | 'radh' | 'salam' | 'hurry' | 'okhith' | 'hand';
-const LINES: VoiceLine[] = ['turn', 'radh', 'salam', 'hurry', 'okhith', 'hand'];
+export type VoiceLine = 'turn' | 'radh' | 'salam' | 'hurry' | 'okhith' | 'hand' | 'daes';
+const LINES: VoiceLine[] = ['turn', 'radh', 'salam', 'hurry', 'okhith', 'hand', 'daes'];
 
 /** رقم العبارة الجاهزة (`QUICK_PHRASES`) ← صوتها */
 export const PHRASE_VOICE: Record<number, VoiceLine> = { 0: 'salam', 3: 'hand', 12: 'hurry', 13: 'okhith' };
