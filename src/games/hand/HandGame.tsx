@@ -459,7 +459,12 @@ const MyHand: React.FC<{
   /** سحب ورقة وحطها على بير بالطاولة = تحشية */
   onDropMeld?: (c: Card, meldId: number) => void;
   onDragCard?: (c: Card | null) => void;
-}> = ({ rows, groups, selected, glow, onToggle, onMove, onTouch, onDropMeld, onDragCard }) => {
+  /** ضغطتين سريعات على الورقة = للنار */
+  onDouble?: (c: Card) => void;
+  /** سحبها ونزّلها فوق النار */
+  onDropFire?: (c: Card) => void;
+  onOverFire?: (on: boolean) => void;
+}> = ({ rows, groups, selected, glow, onToggle, onMove, onTouch, onDropMeld, onDragCard, onDouble, onDropFire, onOverFire }) => {
   const [box, W] = useBoxWidth<HTMLDivElement>();
   const w = Math.max(48, Math.min(84, W / 5.2));
   const h = w * 1.5;
@@ -519,6 +524,8 @@ const MyHand: React.FC<{
   }, [keys.join('|')]);
 
   const drag = useRef<{ card: Card; x0: number; y0: number; moved: boolean; id: number } | null>(null);
+  const lastTap = useRef<{ card: Card; at: number } | null>(null);
+  const overFireRef = useRef(false);
   const [dragP, setDragP] = useState<{ card: Card; x: number; y: number } | null>(null);
   /** وين بتنزل: الصف، وقبل أي ورقة، ومكان الخط الذهبي، والورقة اللي جنبها */
   type Target = { row: 0 | 1; idx: number; x: number; anchor: Card | null; full: boolean };
@@ -568,6 +575,11 @@ const MyHand: React.FC<{
     setDragP({ card: d.card, x, y });
     // طالع فوق اليد (رايح للطاولة): ما فيه مكان باليد
     setTarget(y < -20 ? null : findTarget(x, y, d.card));
+    const fire = y < -20 && document.elementsFromPoint(e.clientX, e.clientY).some((n) => (n as HTMLElement).getAttribute?.('aria-label') === 'النار');
+    if (fire !== overFireRef.current) {
+      overFireRef.current = fire;
+      onOverFire?.(fire);
+    }
   };
   const up = (e: React.PointerEvent) => {
     const d = drag.current;
@@ -578,7 +590,21 @@ const MyHand: React.FC<{
     setTarget(null);
     if (d.moved) onDragCard?.(null);
     if (!d.moved) {
+      // ضغطتين سريعات على نفس الورقة: للنار
+      const now = Date.now();
+      if (lastTap.current && lastTap.current.card === d.card && now - lastTap.current.at < 330 && onDouble) {
+        lastTap.current = null;
+        onDouble(d.card);
+        return;
+      }
+      lastTap.current = { card: d.card, at: now };
       onToggle(d.card);
+      return;
+    }
+    if (overFireRef.current) {
+      overFireRef.current = false;
+      onOverFire?.(false);
+      onDropFire?.(d.card);
       return;
     }
     // انحط على بير بالطاولة؟
@@ -992,12 +1018,8 @@ const HandTable: React.FC<{
   const toggle = (c: Card) => {
     unlockAudio();
     handSfx.select();
-    setSelected((prev) => {
-      const n = new Set(prev);
-      if (n.has(c)) n.delete(c);
-      else n.add(c);
-      return n;
-    });
+    // ورقة وحدة بس: الثانية تبدّل الأولى، ونفس الورقة تنزلها
+    setSelected((prev) => (prev.has(c) ? new Set() : new Set([c])));
   };
   const sel = [...selected].filter((c) => myHand.includes(c));
   const opened = st.seats[me].opened;
@@ -1212,10 +1234,35 @@ const HandTable: React.FC<{
         setSelected(new Set());
         return;
       }
+      if (cards.length === 1) {
+        const pr = pairFor(m, cards[0]);
+        if (pr) return setPair({ meld: m.id, ...pr });
+      }
       return say(m.owner === me || m.kind === 'set' || cards.length > 1 ? r2 : r, true);
+    }
+    // ورقة وحدة ما ركبت لحالها: لو بيدك ورقة ثانية تكمّلها (سلسلة)، نسألك
+    if (cards.length === 1) {
+      const pr = pairFor(m, cards[0]);
+      if (pr) return setPair({ meld: m.id, ...pr });
     }
     say(r, true);
   };
+  /**
+   * ورقة وحدة على بير ما تركب لحالها: ندوّر بيدك على ورقة ثانية تكمّلها.
+   * بالثلاثي اللي فيه جوكر: الشكلين الناقصين مع بعض (قانون عزيز). وبالسلسلة: الورقة اللي بالنص.
+   */
+  const pairFor = (m: Meld, c: Card): { cards: Card[]; t: 'add' | 'swap' } | null => {
+    const cur = stRef.current;
+    for (const o of cur.seats[me].hand) {
+      if (o === c) continue;
+      const two = [c, o];
+      if (typeof apply(cur, me, { t: 'add', meld: m.id, cards: two }) !== 'string') return { cards: two, t: 'add' };
+      if (m.owner !== me && m.cards.some(isJoker) && !isJoker(o) && typeof apply(cur, me, { t: 'swap', meld: m.id, cards: two }) !== 'string')
+        return { cards: two, t: 'swap' };
+    }
+    return null;
+  };
+  const [pair, setPair] = useState<{ meld: number; cards: Card[]; t: 'add' | 'swap' } | null>(null);
   const [dragCard, setDragCard] = useState<Card | null>(null);
   /** مسكة على بير بالطاولة: يطلع كبير لين تشيل إصبعك */
   const [zoomMeld, setZoomMeld] = useState<Meld | null>(null);
@@ -1226,6 +1273,26 @@ const HandTable: React.FC<{
     if (!m) return;
     tapMeld(m, selected.has(c) ? sel : [c]);
   };
+  // أول مرة يجي دورك ويسحب: نعلّمه الطرق الجديدة للرمي (مرة وحدة بس)
+  useEffect(() => {
+    if (!myTurn || !drew) return;
+    try {
+      if (localStorage.getItem('alemara:hand:tip:throw')) return;
+      localStorage.setItem('alemara:hand:tip:throw', '1');
+    } catch {
+      return;
+    }
+    say('ضغطتين على الورقة، أو اسحبها للنار = ترميها 🔥');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myTurn, drew]);
+  /** رمي للنار: ضغطتين سريعات على الورقة، أو سحبها فوق النار */
+  const [overFire, setOverFire] = useState(false);
+  const throwCard = (c: Card) => {
+    unlockAudio();
+    if (!myTurn) return say('مو دورك');
+    if (!drew) return say('اسحب أول، من الكومة أو النار');
+    discard(c);
+  };
   /** البير يقبل الورق المختار (أو اللي أسحبه)؟ يلمع */
   const probe = dragCard !== null ? (selected.has(dragCard) ? sel : [dragCard]) : sel;
   const accepts = (m: Meld) =>
@@ -1233,7 +1300,9 @@ const HandTable: React.FC<{
     drew &&
     opened &&
     probe.length > 0 &&
-    (!!extendMeld(m, probe) || (m.owner !== me && m.cards.some(isJoker) && !probe.some(isJoker) && !!swapJoker(m, probe)));
+    (!!extendMeld(m, probe) ||
+      (m.owner !== me && m.cards.some(isJoker) && !probe.some(isJoker) && !!swapJoker(m, probe)) ||
+      (dragCard !== null && probe.length === 1 && !!pairFor(m, probe[0])));
   const resort = () => {
     const by = sortBy === 'suit' ? 'rank' : 'suit';
     setSortBy(by);
@@ -1275,7 +1344,6 @@ const HandTable: React.FC<{
   const fireTop = st.fire[st.fire.length - 1];
   const lastH = st.history[st.history.length - 1];
   const canUntake = myTurn && st.ts.took !== null && !st.ts.laid && !st.ts.added;
-  const twoJokers = sel.length === 2 && sel.every(isJoker);
 
   const hint = !myTurn
     ? st.phase === 'play'
@@ -1440,7 +1508,9 @@ const HandTable: React.FC<{
                 <div className="flex h-[78px] w-[52px] items-center justify-center rounded-md border border-dashed border-white/30 text-[11px] text-white/50">النار</div>
               )}
               <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-[#7A1E12]/90 px-2 text-[10px] font-bold">🔥 النار</span>
-              {myTurn && drew && sel.length === 1 && <span className="hand-pulse absolute -inset-1 rounded-lg ring-2 ring-[#FF8A4C]" />}
+              {myTurn && drew && (sel.length === 1 || dragCard !== null) && (
+                <span className={`absolute -inset-1 rounded-lg ring-2 ring-[#FF8A4C] ${overFire ? 'scale-110 bg-[#FF8A4C]/25 shadow-[0_0_24px_#FF8A4C]' : 'hand-pulse'} transition`} />
+              )}
             </button>
           </div>
           {st.players === 4 && (
@@ -1535,11 +1605,6 @@ const HandTable: React.FC<{
                 ارمِ {cardLabel(sel[0])} 🔥
               </button>
             )}
-            {twoJokers && (
-              <button type="button" onClick={discard2} className="rounded-full bg-[#8E4EC6] px-3.5 py-1.5 text-[13px] font-extrabold shadow">
-                ارمِ الجوكرين (أمكري)
-              </button>
-            )}
             {canUntake && (
               <button type="button" onClick={() => act(me, { t: 'untake' })} className="rounded-full bg-black/55 px-3 py-1.5 text-[12px] font-bold">
                 رجّع ورقة النار
@@ -1562,7 +1627,13 @@ const HandTable: React.FC<{
           onMove={moveCard}
           onTouch={() => setFresh(null)}
           onDropMeld={dropOnMeld}
-          onDragCard={setDragCard}
+          onDragCard={(c) => {
+            setDragCard(c);
+            if (c === null) setOverFire(false);
+          }}
+          onDouble={throwCard}
+          onDropFire={throwCard}
+          onOverFire={setOverFire}
         />
       </div>
 
@@ -1588,6 +1659,38 @@ const HandTable: React.FC<{
       {toast && (
         <div key={toast.id} className="hand-toast pointer-events-none absolute inset-x-0 top-[42%] z-30 flex justify-center px-6">
           <div className={`rounded-2xl px-4 py-2 text-center text-[13px] font-bold shadow-xl ${toast.bad ? 'bg-[#7A1E12]/95' : 'bg-black/80'}`}>{toast.text}</div>
+        </div>
+      )}
+
+      {/* ورقة وحدة ما تركب لحالها: نقترح الثانية من يدك */}
+      {pair && (
+        <div className="fixed inset-0 z-[75] flex items-end justify-center bg-black/50" onClick={() => setPair(null)}>
+          <div className="hand-pop mb-6 w-[92%] max-w-[380px] rounded-3xl border border-[#F3D98B]/40 bg-[#1A140E] p-4 text-center" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 text-[15px] font-black text-[#F3D98B]">
+              {pair.t === 'swap' ? 'تحطهم وتاخذ الجوكر؟' : 'تحطهم مع بعض؟'}
+            </div>
+            <div className="mb-4 flex justify-center gap-2" dir="ltr">
+              {pair.cards.map((c) => (
+                <HandCard key={c} card={c} w={58} />
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const pr = pair;
+                  setPair(null);
+                  if (act(me, { t: pr.t, meld: pr.meld, cards: pr.cards })) setSelected(new Set());
+                }}
+                className="flex-1 rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206]"
+              >
+                إيه
+              </button>
+              <button type="button" onClick={() => setPair(null)} className="flex-1 rounded-full bg-white/10 py-2.5 font-bold">
+                لا
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
