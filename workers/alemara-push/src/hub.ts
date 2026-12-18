@@ -14,6 +14,7 @@
  *   - «عدّاد Firebase»: each phone's own Firestore reads/writes by hour and section (use), the admin's charts (use:get)
  *   - «مراقبة الأخطاء»: errors from the phones (err), the admin's list (err:get), the bot's alerts (/err/tick)
  *   - طاولة الهاند: الـ Hub يوزّع ويحكّم ويلعب عن الكمبيوتر (hd:*، والمنبّه alarm())
+ *   - طاولة التركس: نفس الشي (tx:*)، والمنبّه واحد للطاولتين (rearm)
  *
  * Free-plan friendly: SQLite-backed class, the WebSocket Hibernation API (an idle hub isn't billed),
  * and "ping"→"pong" answered by Cloudflare itself without waking the hub.
@@ -22,6 +23,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as hand from './hand/table';
 import type { Action as HandAction } from './hand/engine';
+import * as trix from './trix/table';
+import type { Action as TrixAction } from './trix/engine';
 
 interface Majlis {
   session: string;
@@ -323,6 +326,11 @@ export class Hub extends DurableObject {
     /* ---- طاولة الهاند ---- */
     if (t.startsWith('hd:')) {
       await this.handMsg(ws, me, m);
+      return;
+    }
+    /* ---- طاولة التركس ---- */
+    if (t.startsWith('tx:')) {
+      await this.trixMsg(ws, me, m);
       return;
     }
     /* ---- صوت طاولة الهاند: مين داخل، والمايك (التوصيل نفسه hv:offer/answer/cand تحت) ---- */
@@ -748,10 +756,18 @@ export class Hub extends DurableObject {
   private async handSave(tb: hand.HandTable, now = Date.now()) {
     const t = hand.schedule(tb, now, (u) => this.connected(u));
     await this.ctx.storage.put('hd:table', t);
-    if (t.nextAt) await this.ctx.storage.setAlarm(Math.max(now + 50, t.nextAt));
-    else await this.ctx.storage.deleteAlarm();
+    await this.rearm(now);
     this.handPush(t, now);
     return t;
+  }
+
+  /** منبّه واحد للطاولتين: أقرب وقت لازم أحد يتحرك فيه */
+  private async rearm(now = Date.now()) {
+    const h = await this.handLoad();
+    const x = await this.trixLoad();
+    const due = [h && h.phase === 'play' ? h.nextAt : 0, x && x.phase === 'play' ? x.nextAt : 0].filter((v) => v > 0);
+    if (due.length) await this.ctx.storage.setAlarm(Math.max(now + 50, Math.min(...due)));
+    else await this.ctx.storage.deleteAlarm();
   }
 
   private handPush(t: hand.HandTable, now = Date.now()) {
@@ -780,14 +796,12 @@ export class Hub extends DurableObject {
   }
 
   async alarm() {
-    const t = await this.handLoad();
-    if (!t || t.phase !== 'play') return;
     const now = Date.now();
-    if (t.nextAt && now + 30 < t.nextAt) {
-      await this.ctx.storage.setAlarm(t.nextAt);
-      return;
-    }
-    await this.handSave(hand.tick(t, now), now);
+    const t = await this.handLoad();
+    if (t && t.phase === 'play' && t.nextAt && now + 30 >= t.nextAt) await this.handSave(hand.tick(t, now), now);
+    const x = await this.trixLoad();
+    if (x && x.phase === 'play' && x.nextAt && now + 30 >= x.nextAt) await this.trixSave(trix.tick(x, now), now);
+    await this.rearm(now);
   }
 
   private async handMsg(ws: WebSocket, me: Att, m: Msg) {
@@ -878,7 +892,7 @@ export class Hub extends DurableObject {
       if (!r) {
         this.toUids(hand.audience(t), { t: 'hd:closed', id: t.id });
         await this.ctx.storage.delete('hd:table');
-        await this.ctx.storage.deleteAlarm();
+        await this.rearm(now);
         return;
       }
       await this.handSave(r, now);
@@ -890,7 +904,7 @@ export class Hub extends DurableObject {
       this.toUids(hand.audience(t), { t: 'hd:closed', id: t.id, ended: true });
       this.reply(ws, { t: 'hd:closed', id: t.id, ended: true });
       await this.ctx.storage.delete('hd:table');
-      await this.ctx.storage.deleteAlarm();
+      await this.rearm(now);
       return;
     }
     if (m.t === 'hd:say') {
@@ -900,6 +914,141 @@ export class Hub extends DurableObject {
       const text = typeof m.text === 'string' ? m.text.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
       if ((k < 0 && !text) || !mine) return;
       this.toUids(hand.audience(t), { t: 'hd:say', id: t.id, from: me.uid, k, text: k < 0 ? text : '', at: now });
+    }
+  }
+
+  /* ---------------- طاولة التركس (نفس الهاند بـ tx:*) ---------------- */
+
+  private async trixLoad(): Promise<trix.TrixTable | null> {
+    return (await this.ctx.storage.get<trix.TrixTable>('tx:table')) || null;
+  }
+
+  private async trixSave(tb: trix.TrixTable, now = Date.now()) {
+    const t = trix.schedule(tb, now, (u) => this.connected(u));
+    await this.ctx.storage.put('tx:table', t);
+    await this.rearm(now);
+    for (const uid of trix.audience(t)) {
+      const text = JSON.stringify({ t: 'tx:state', v: trix.viewOf(t, uid, now) });
+      for (const s of this.ctx.getWebSockets(uid)) {
+        try {
+          s.send(text);
+        } catch {
+          // closed under us
+        }
+      }
+    }
+    return t;
+  }
+
+  private async trixMsg(ws: WebSocket, me: Att, m: Msg) {
+    const now = Date.now();
+    const err = (msg: string) => this.reply(ws, { t: 'tx:err', msg });
+    let t = await this.trixLoad();
+    if (t && !trix.isLive(t, now) && t.phase !== 'done') t = null;
+    const mine = t && t.seats.some((s) => s.uid === me.uid && s.status !== 'declined');
+
+    if (m.t === 'tx:get') {
+      if (t && mine && (trix.isLive(t, now) || now - t.at < 30 * 60_000)) {
+        if (t.phase === 'play') await this.trixSave(t, now);
+        else this.reply(ws, { t: 'tx:state', v: trix.viewOf(t, me.uid, now) });
+      } else this.reply(ws, { t: 'tx:none', busy: !!t && trix.isLive(t, now) ? { host: t.host, phase: t.phase } : null });
+      return;
+    }
+
+    if (m.t === 'tx:open') {
+      if (!Array.isArray(m.others) || JSON.stringify(m.others).length > 2000) return err('طلب غلط');
+      if (t && trix.isLive(t, now) && !(t.host === me.uid && t.phase === 'lobby')) {
+        return err(t.host === me.uid ? 'عندك طاولة شغالة، أنهها أول' : 'فيه طاولة تركس شغالة الحين، انتظرها تخلص');
+      }
+      const others = (m.others as unknown[]).slice(0, 3).map((o) => {
+        const x = o as Record<string, unknown> | null;
+        if (!x || !isUid(x.uid)) return null;
+        return { uid: x.uid, name: clipS(x.name, 40) || 'واحد من الربع', avatarKey: clipS(x.avatarKey, 200) };
+      });
+      const id = `x${now.toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+      const level = m.level === 'easy' || m.level === 'hard' ? m.level : 'mid';
+      const tb = trix.openTable({
+        id,
+        host: { uid: me.uid, name: clipS(m.name, 40) || me.name || 'المضيف', avatarKey: clipS(m.avatarKey, 200) },
+        teams: m.teams === true,
+        level,
+        others,
+        now,
+      });
+      if (t && t.id !== id) this.toUids(trix.audience(t).filter((u) => !trix.audience(tb).includes(u)), { t: 'tx:closed', id: t.id });
+      const saved = await this.trixSave(tb, now);
+      this.toUids(
+        saved.seats.filter((s) => s.status === 'invited').map((s) => s.uid as string),
+        { t: 'tx:invite', id, from: me.uid, fromName: saved.seats[0].name, at: now }
+      );
+      return;
+    }
+
+    if (!t || typeof m.id !== 'string' || m.id !== t.id) return this.reply(ws, { t: 'tx:closed', id: typeof m.id === 'string' ? m.id : '' });
+
+    if (m.t === 'tx:answer') {
+      if (t.phase === 'lobby' && now - t.createdAt > trix.INVITE_MS + 15_000 && m.yes === true) return err('الدعوة انتهت');
+      const r = trix.answer(t, me.uid, m.yes === true, now);
+      if (typeof r === 'string') return err(r);
+      await this.trixSave(r, now);
+      if (m.yes !== true) this.reply(ws, { t: 'tx:closed', id: t.id });
+      return;
+    }
+    if (m.t === 'tx:seat' || m.t === 'tx:swap' || m.t === 'tx:swapAns' || m.t === 'tx:shuffle') {
+      const to = typeof m.to === 'number' ? m.to : -1;
+      const r =
+        m.t === 'tx:seat'
+          ? trix.moveSeat(t, me.uid, to, now, isUid(m.who) ? m.who : me.uid)
+          : m.t === 'tx:swap'
+            ? trix.requestSwap(t, me.uid, to, now)
+            : m.t === 'tx:swapAns'
+              ? isUid(m.from)
+                ? trix.answerSwap(t, me.uid, m.from, m.yes === true, now)
+                : 'طلب غلط'
+              : trix.shuffleSeats(t, me.uid, now);
+      if (typeof r === 'string') return err(r);
+      if (r !== t) await this.trixSave(r, now);
+      return;
+    }
+    if (m.t === 'tx:start') {
+      const r = trix.start(t, me.uid, now, (Math.random() * 2 ** 32) >>> 0);
+      if (typeof r === 'string') return err(r);
+      await this.trixSave(r, now);
+      return;
+    }
+    if (m.t === 'tx:act') {
+      const a = m.a as TrixAction | null;
+      if (!a || typeof a !== 'object' || typeof (a as { t?: unknown }).t !== 'string' || JSON.stringify(a).length > 500) return;
+      const r = trix.act(t, me.uid, a, now);
+      if (typeof r === 'string') return err(r);
+      await this.trixSave(r, now);
+      return;
+    }
+    if (m.t === 'tx:leave') {
+      const r = trix.leave(t, me.uid, now);
+      this.reply(ws, { t: 'tx:closed', id: t.id });
+      if (!r) {
+        this.toUids(trix.audience(t), { t: 'tx:closed', id: t.id });
+        await this.ctx.storage.delete('tx:table');
+        await this.rearm(now);
+        return;
+      }
+      await this.trixSave(r, now);
+      return;
+    }
+    if (m.t === 'tx:end') {
+      if (me.uid !== t.host && !me.admin) return err('صاحب الطاولة بس ينهيها');
+      this.toUids(trix.audience(t), { t: 'tx:closed', id: t.id, ended: true });
+      this.reply(ws, { t: 'tx:closed', id: t.id, ended: true });
+      await this.ctx.storage.delete('tx:table');
+      await this.rearm(now);
+      return;
+    }
+    if (m.t === 'tx:say') {
+      const k = typeof m.k === 'number' && Number.isInteger(m.k) && m.k >= 0 && m.k < 40 ? m.k : -1;
+      const text = typeof m.text === 'string' ? m.text.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      if ((k < 0 && !text) || !mine) return;
+      this.toUids(trix.audience(t), { t: 'tx:say', id: t.id, from: me.uid, k, text: k < 0 ? text : '', at: now });
     }
   }
 
@@ -916,10 +1065,20 @@ export class Hub extends DurableObject {
     return [...byUid.values()];
   }
 
+  /** الطاولة اللي لها هالرقم (هاند ولا تركس): مين يسمع خبرها، ومين جالس عليها */
+  private async tableById(id: unknown): Promise<{ audience: string[]; seated: (uid: string) => boolean; done: boolean } | null> {
+    if (typeof id !== 'string') return null;
+    const h = await this.handLoad();
+    if (h && h.id === id) return { audience: hand.audience(h), seated: (u) => hand.seatOf(h, u) >= 0, done: h.phase === 'done' };
+    const x = await this.trixLoad();
+    if (x && x.id === id) return { audience: trix.audience(x), seated: (u) => trix.seatOf(x, u) >= 0, done: x.phase === 'done' };
+    return null;
+  }
+
   private async voiceState(id: string, except?: WebSocket) {
-    const t = await this.handLoad();
-    if (!t || t.id !== id) return;
-    this.toUids(hand.audience(t), { t: 'hv:state', id, list: this.voiceList(id, except) });
+    const t = await this.tableById(id);
+    if (!t) return;
+    this.toUids(t.audience, { t: 'hv:state', id, list: this.voiceList(id, except) });
   }
 
   private async voiceMsg(ws: WebSocket, me: Att, m: Msg) {
@@ -938,9 +1097,9 @@ export class Hub extends DurableObject {
       return;
     }
     // hv:join: لازم يكون جالس على الطاولة الشغالة
-    const t = await this.handLoad();
+    const t = await this.tableById(m.id);
     const session = typeof m.session === 'string' ? m.session.slice(0, 80) : '';
-    if (!t || t.id !== m.id || !session || t.phase === 'done' || hand.seatOf(t, me.uid) < 0) {
+    if (!t || !session || t.done || !t.seated(me.uid)) {
       this.reply(ws, { t: 'hv:no', id: m.id });
       return;
     }
@@ -952,9 +1111,9 @@ export class Hub extends DurableObject {
         s.serializeAttachment(a);
       }
     }
-    me.hv = { id: t.id, session, muted: m.muted === true, joinedAt: Date.now() };
+    me.hv = { id: m.id as string, session, muted: m.muted === true, joinedAt: Date.now() };
     ws.serializeAttachment(me);
-    await this.voiceState(t.id);
+    await this.voiceState(m.id as string);
   }
 
 }
