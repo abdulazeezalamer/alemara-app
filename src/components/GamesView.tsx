@@ -5,6 +5,7 @@ import { Colorize } from '../games/colorize/ColorizeGame';
 import { ArcaneDecks } from '../games/arcane/ArcaneGame';
 import { Se2d } from '../games/se2d/Se2dGame';
 import { HandGame } from '../games/hand/HandGame';
+import { TrixGame } from '../games/trix/TrixGame';
 import type { Member } from '../types/diwaniya';
 
 import { RetroLauncherLazy as RetroLauncher } from '../lazyParts';
@@ -12,7 +13,7 @@ import { UpdateBar } from './UpdateBar';
 import { ChunkBoundary } from '../utils/lazyChunk';
 import { GameController } from '@phosphor-icons/react';
 
-type ActiveGame = 'hub' | 'retro' | 'plot4' | 'colorize' | 'arcane' | 'se2d' | 'hand';
+type ActiveGame = 'hub' | 'retro' | 'plot4' | 'colorize' | 'arcane' | 'se2d' | 'hand' | 'trix';
 
 /** One group on the games tab (الورق / التحديات / الألعاب الفردية). */
 const GamesSection: React.FC<{ emoji: string; title: string; hint?: string; children?: React.ReactNode }> = ({
@@ -43,7 +44,7 @@ export const GamesView: React.FC<{
   canPlay?: boolean;
   members?: Member[];
   /** A match to open (from a notification or the challenge banner), with a nonce so the same one reopens. */
-  openGame?: { game: 'plot4' | 'arcane' | 'se2d' | 'colorize' | 'hand'; id: string; nonce: number } | null;
+  openGame?: { game: 'plot4' | 'arcane' | 'se2d' | 'colorize' | 'hand' | 'trix'; id: string; nonce: number } | null;
 }> = ({ currentUid, isAdmin = false, canPlay = false, members = [], openGame = null }) => {
   const [activeGame, setActiveGame] = useState<ActiveGame>(openGame ? openGame.game : 'hub');
   useEffect(() => {
@@ -126,6 +127,21 @@ export const GamesView: React.FC<{
     );
   }
 
+  // التركس: مفتوحة للكل (١٨ ديسمبر)، واللي انعزم يدخل من الدعوة
+  if (activeGame === 'trix' && currentUid && (isAdmin || canPlay || openGame?.game === 'trix')) {
+    return (
+      <div className="pb-6 max-w-2xl mx-auto">
+        <TrixGame
+          key={openGame?.game === 'trix' ? openGame.nonce : 0}
+          uid={currentUid}
+          members={members}
+          openTableId={openGame?.game === 'trix' ? openGame.id : null}
+          onBack={() => setActiveGame('hub')}
+        />
+      </div>
+    );
+  }
+
   if (activeGame === 'retro') {
     return (
       <>
@@ -191,15 +207,30 @@ export const GamesView: React.FC<{
             </div>
           </div>
         )}
-        {/* التركس: جار العمل (١٨ ديسمبر) — المحرك والكمبيوتر خلصوا، الطاولة جاية */}
-        <div className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg" aria-label="تركس">
-          <img src="/trix/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
-          <div className="flex items-center justify-between gap-2 p-4">
-            <h2 className="sr-only">تركس</h2>
-            <p className="text-xs leading-relaxed text-[#E8DAC6]">التركس: أربع ممالك وخمس أكلات، فردي أو اثنين ضد اثنين، مع الدبل.</p>
-            <span className="shrink-0 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1 text-xs font-extrabold text-[#D4AF37]">قريباً… جار العمل</span>
+        {/* التركس: مفتوحة للكل (١٨ ديسمبر) */}
+        {(isAdmin || canPlay) && currentUid ? (
+          <button
+            type="button"
+            onClick={() => setActiveGame('trix')}
+            className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg hover:border-[#D4AF37] transition-colors"
+          >
+            <img src="/trix/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
+            <div className="flex items-center justify-between gap-2 p-4">
+              <h2 className="sr-only">تركس</h2>
+              <p className="text-xs leading-relaxed text-[#E8DAC6]">التركس: أربع ممالك وخمس أكلات، فردي أو اثنين ضد اثنين، مع الدبل. ضد الربع أو الكمبيوتر.</p>
+              <span className="shrink-0 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1 text-xs font-extrabold text-[#D4AF37]">العب</span>
+            </div>
+          </button>
+        ) : (
+          <div className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg" aria-label="تركس">
+            <img src="/trix/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
+            <div className="flex items-center justify-between gap-2 p-4">
+              <h2 className="sr-only">تركس</h2>
+              <p className="text-xs leading-relaxed text-[#E8DAC6]">التركس: أربع ممالك وخمس أكلات، فردي أو اثنين ضد اثنين، مع الدبل.</p>
+              <span className="shrink-0 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1 text-xs font-extrabold text-[#D4AF37]">للأعضاء</span>
+            </div>
           </div>
-        </div>
+        )}
       </GamesSection>
 
       <GamesSection emoji="⚔️" title="التحديات">

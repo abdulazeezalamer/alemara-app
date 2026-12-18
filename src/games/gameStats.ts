@@ -23,6 +23,7 @@ export const CHAMPION_GAMES: Array<{ id: string; title: string; emoji: string }>
   { id: 'arcane', title: 'Arcane Decks', emoji: '🃏' },
   { id: 'se2d', title: 'SE2D', emoji: '🪙' },
   { id: 'hand', title: 'هاند ٧٥', emoji: '🂡' },
+  { id: 'trix', title: 'تركس', emoji: '👑' },
 ];
 
 /** The most points one round may add (the rules check the same number). */

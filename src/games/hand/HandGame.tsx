@@ -50,7 +50,7 @@ const LEVELS: { k: BotLevel; label: string; note: string }[] = [
   { k: 'mid', label: 'وسط', note: 'مثل واحد من الربع' },
   { k: 'hard', label: 'صعب', note: 'ما يفوته شي' },
 ];
-function savedLevel(): BotLevel {
+export function savedLevel(): BotLevel {
   try {
     const v = localStorage.getItem(LEVEL_KEY);
     return v === 'easy' || v === 'hard' || v === 'mid' ? v : 'mid';
@@ -58,7 +58,7 @@ function savedLevel(): BotLevel {
     return 'mid';
   }
 }
-const LevelPicker: React.FC<{ value: BotLevel; onChange: (v: BotLevel) => void }> = ({ value, onChange }) => (
+export const LevelPicker: React.FC<{ value: BotLevel; onChange: (v: BotLevel) => void }> = ({ value, onChange }) => (
   <div>
     <div className="mb-1 text-xs font-bold text-[#B9A590]">مستوى الكمبيوتر</div>
     <div className="grid grid-cols-3 gap-1.5">
@@ -153,7 +153,7 @@ function recordOnce(key: string, uid: string, win: boolean) {
   void recordGameResult(uid, 'hand', { win, points: win ? 10 : 1 });
 }
 
-function useBoxWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
+export function useBoxWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
   const ref = useRef<T | null>(null);
   const [w, setW] = useState(360);
   useLayoutEffect(() => {
@@ -205,7 +205,7 @@ export const RoundRing: React.FC<{ round: number; size?: number; done: number }>
 };
 
 /** صورة اللاعب: وجه العضو، أو الكمبيوتر. حولها دائرة الوقت لما يكون دوره. */
-const SeatFace: React.FC<{ seat: GameState['seats'][number]; member?: Member; size: number; turnLeft: number | null; talking?: boolean; micOff?: boolean }> = ({
+export const SeatFace: React.FC<{ seat: { bot: boolean }; member?: Member; size: number; turnLeft: number | null; talking?: boolean; micOff?: boolean }> = ({
   seat,
   member,
   size,
@@ -2000,7 +2000,7 @@ const HandTable: React.FC<{
 /* الأوراق (نتيجة الدور، النقاط)                                         */
 /* ------------------------------------------------------------------ */
 
-const Modal: React.FC<{ onClose?: () => void; children: React.ReactNode }> = ({ onClose, children }) => (
+export const Modal: React.FC<{ onClose?: () => void; children: React.ReactNode }> = ({ onClose, children }) => (
   <div className="absolute inset-0 z-50 flex items-end justify-center bg-black/60 p-3 sm:items-center" onClick={onClose}>
     <div
       className="hand-pop max-h-[86vh] w-full max-w-md overflow-y-auto rounded-3xl border border-[#D4AF37]/40 bg-[#1A120A] p-4 text-[#F7EBD3] shadow-2xl"
@@ -2223,7 +2223,7 @@ const ScoresSheet: React.FC<{ st: GameState; me: number; onClose: () => void }> 
 /* أونلاين: تجهيز الطاولة وغرفة الانتظار                                  */
 /* ------------------------------------------------------------------ */
 
-const STATUS_TEXT: Record<string, string> = {
+export const STATUS_TEXT: Record<string, string> = {
   host: 'المضيف',
   invited: 'ننتظر رده…',
   in: 'جاهز ✓',
@@ -2303,7 +2303,7 @@ const TableSetup: React.FC<{ me: Member | undefined; uid: string; members: Membe
 
 /** غرفة الانتظار: مين قبل ومين ننتظره. المضيف يبدأ متى ما بغى، واللي ما رد يقعد مكانه كمبيوتر. */
 /** ألوان الفريقين: فريقي ذهبي، والخصم أخضر */
-const TEAM_RING = ['#D4AF37', '#46C98A'];
+export const TEAM_RING = ['#D4AF37', '#46C98A'];
 
 /**
  * الانتظار بالأربعة: طاولة صغيرة بأربع كراسي، وأنت دايماً تحت وشريكك قدامك (فوق).

@@ -1,5 +1,6 @@
 import { hubOnline, hubStatus, onHubOnline, onHubStatus } from './realtime/hub';
 import { HandInviteBanner } from './games/hand/HandInviteBanner';
+import { TrixInviteBanner } from './games/trix/TrixInviteBanner';
 import { GameInviteBanner } from './games/GameInviteBanner';
 import { toGroupMessage } from './utils/systemMessages';
 import { SharedStickerHost } from './stickers/SharedStickerHost';
@@ -104,7 +105,7 @@ function DiwaniyaAppShell() {
   const [user, setUser] = useState<User | null>(null);
   const [isAdminDoc, setIsAdminDoc] = useState(false);
   const [currentMember, setCurrentMember] = useState<Member | null>(null);
-  const [gameLink, setGameLink] = useState<{ game: 'plot4' | 'arcane' | 'se2d' | 'colorize' | 'hand'; id: string; nonce: number } | null>(null);
+  const [gameLink, setGameLink] = useState<{ game: 'plot4' | 'arcane' | 'se2d' | 'colorize' | 'hand' | 'trix'; id: string; nonce: number } | null>(null);
   const [currentGuest, setCurrentGuest] = useState<GuestSession | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   // Reading members/{uid} failed (not "no doc"): show the error, never the sign-up screen.
@@ -564,7 +565,7 @@ function DiwaniyaAppShell() {
     } else if (tab === 'events' || tab === 'jamia' || tab === 'map') {
       setActiveTab(tab);
     } else if (tab === 'games') {
-      for (const game of ['plot4', 'arcane', 'se2d', 'colorize', 'hand'] as const) {
+      for (const game of ['plot4', 'arcane', 'se2d', 'colorize', 'hand', 'trix'] as const) {
         const id = params.get(game);
         if (id && /^[A-Za-z0-9_-]{1,80}$/.test(id)) setGameLink({ game, id, nonce: Date.now() });
       }
@@ -924,6 +925,17 @@ function DiwaniyaAppShell() {
           members={members}
           onOpen={(id) => {
             setGameLink({ game: 'hand', id, nonce: Date.now() });
+            setActiveTab('games');
+          }}
+        />
+      )}
+
+      {isApproved && user && (
+        <TrixInviteBanner
+          uid={user.uid}
+          members={members}
+          onOpen={(id) => {
+            setGameLink({ game: 'trix', id, nonce: Date.now() });
             setActiveTab('games');
           }}
         />
