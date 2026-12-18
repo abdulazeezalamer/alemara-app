@@ -129,7 +129,8 @@ const TrixTable: React.FC<{
 
   // ساعة للوقت والفقاعات
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 300);
+    if (!remote) return;
+    const t = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(t);
   }, []);
   useEffect(() => preloadVoices(), []);
@@ -192,8 +193,20 @@ const TrixTable: React.FC<{
 
   /* ---------- الأصوات والرسايل حسب اللي صار ---------- */
   const lastSeq = useRef(st.seq);
+  const lastPlayed = useRef<Card | null>(null);
+  const lastFrom = useRef(0);
+  if (st.last?.t === 'play') {
+    lastPlayed.current = st.last.card;
+    lastFrom.current = (st.last.seat - me + 4) % 4;
+  }
   const prevActor = useRef<{ actor: number; deal: number } | null>(null);
-  const [trickShow, setTrickShow] = useState<{ plays: { seat: number; card: Card }[]; winner: number; at: number } | null>(null);
+  /** الأكلة الخالصة: تبان شوي، وبعدين تطير للي أكلها (gone = خلص عرضها) */
+  const [collect, setCollect] = useState<{ seq: number; gone: boolean } | null>(null);
+  // آخر أكلة بالأكلة (الملك مثلاً يخلص أول ما ينأكل) تبان بعد قبل ورقة النتيجة
+  const lastTrickSeq =
+    (st.last?.t === 'trick' || ((st.last?.t === 'dealEnd' || st.last?.t === 'over') && st.contract !== 'trix')) && !st.trick.length && st.lastTrick ? st.seq : -1;
+  const trickShow = lastTrickSeq >= 0 && !(collect && collect.seq === lastTrickSeq && collect.gone) ? st.lastTrick : null;
+  const collecting = !!trickShow && !!collect && collect.seq === lastTrickSeq;
   useEffect(() => {
     if (st.seq === lastSeq.current) return;
     lastSeq.current = st.seq;
@@ -219,9 +232,18 @@ const TrixTable: React.FC<{
       case 'play':
         if (e.seat !== me) handSfx.add();
         break;
+      case 'dealEnd':
+      case 'over':
+        if (st.contract !== 'trix' && st.lastTrick) {
+          // آخر أكلة: نفس أصوات أي أكلة
+          const cards = st.lastTrick.plays.map((p) => p.card);
+          const bad = cards.some((c) => c === KING_HEARTS || (st.contract === 'queens' && isQueen(c)));
+          if ((st.contract === 'king' || st.contract === 'queens') && bad && st.lastTrick.winner !== me) playVoice('okhith', 0.3);
+        }
+        handSfx.lay();
+        break;
       case 'trick': {
         handSfx.lay();
-        if (st.lastTrick) setTrickShow({ ...st.lastTrick, at: Date.now() });
         const bad = e.cards.some((c) => c === KING_HEARTS || (st.contract === 'queens' && isQueen(c)));
         if ((st.contract === 'king' || st.contract === 'queens') && bad) {
           if (e.winner !== me) playVoice('okhith', 0.3);
@@ -239,9 +261,6 @@ const TrixTable: React.FC<{
           handSfx.finish('hand');
         } else handSfx.meld();
         setToast(`${nameOf(e.seat)} خلّص ${['', 'الأول 🥇', 'الثاني 🥈', 'الثالث 🥉'][e.place] ?? ''}`);
-        break;
-      case 'dealEnd':
-        handSfx.lay();
         break;
       default:
         break;
@@ -264,10 +283,15 @@ const TrixTable: React.FC<{
     return () => window.clearTimeout(t);
   }, [toast]);
   useEffect(() => {
-    if (!trickShow) return;
-    const t = window.setTimeout(() => setTrickShow(null), 1100);
-    return () => window.clearTimeout(t);
-  }, [trickShow]);
+    if (lastTrickSeq < 0) return;
+    const seq = lastTrickSeq;
+    const a = window.setTimeout(() => setCollect({ seq, gone: false }), 650);
+    const b = window.setTimeout(() => setCollect({ seq, gone: true }), 1050);
+    return () => {
+      window.clearTimeout(a);
+      window.clearTimeout(b);
+    };
+  }, [lastTrickSeq]);
 
   // العبارات الجاهزة (أونلاين)
   const lastSay = remote?.lastSay ?? null;
@@ -366,6 +390,14 @@ const TrixTable: React.FC<{
   const trickView = () => {
     const plays = st.trick.length ? st.trick : trickShow ? trickShow.plays : [];
     const winner = !st.trick.length && trickShow ? trickShow.winner : null;
+    // من وين تجي ورقة كل واحد (من جهته)، ووين تروح لما تنجمع الأكلة
+    const FROM = [
+      [0, 190],
+      [170, 0],
+      [0, -170],
+      [-170, 0],
+    ];
+    const wk = winner !== null ? (winner - me + 4) % 4 : 0;
     const POS: Record<number, React.CSSProperties> = {
       0: { left: '50%', top: '62%', transform: 'translate(-50%,-50%)' },
       1: { left: '72%', top: '46%', transform: 'translate(-50%,-50%) rotate(-8deg)' },
@@ -378,8 +410,21 @@ const TrixTable: React.FC<{
           const k = (p.seat - me + 4) % 4;
           const win = winner === p.seat;
           return (
-            <div key={`${p.seat}-${p.card}`} className="hand-pop absolute" style={{ ...POS[k], zIndex: 5 + plays.indexOf(p) }}>
-              <HandCard card={p.card} w={center * 1.25} style={win ? { boxShadow: '0 0 0 3px #F3D98B, 0 0 18px #F3D98B' } : undefined} />
+            <div key={`${p.seat}-${p.card}`} className="absolute" style={{ ...POS[k], zIndex: 5 + plays.indexOf(p) }}>
+              <div
+                className="tx-fly"
+                style={
+                  {
+                    '--fx': `${FROM[k][0]}px`,
+                    '--fy': `${FROM[k][1]}px`,
+                    transform: collecting ? `translate(${FROM[wk][0] * 0.9}px, ${FROM[wk][1] * 0.9}px) scale(.55)` : undefined,
+                    opacity: collecting ? 0 : 1,
+                    transition: 'transform .38s cubic-bezier(.4,0,.6,1), opacity .38s ease-in',
+                  } as React.CSSProperties
+                }
+              >
+                <HandCard card={p.card} w={center * 1.25} style={win ? { boxShadow: '0 0 0 3px #F3D98B, 0 0 18px #F3D98B' } : undefined} />
+              </div>
             </div>
           );
         })}
@@ -407,7 +452,20 @@ const TrixTable: React.FC<{
           return (
             <div key={s} className="relative" style={{ width: cw, height: Math.max(ch, ch + stp * Math.max(0, cards.length - 1)) }}>
               {cards.length ? (
-                cards.map((c, k) => <HandCard key={c} card={c} w={cw} className="absolute" style={{ top: k * stp, left: 0, zIndex: k }} />)
+                cards.map((c, k) => {
+                  const fresh = st.last?.t === 'play' && st.last.card === c ? (st.last.seat - me + 4) % 4 : st.last?.t === 'out' && lastPlayed.current === c ? lastFrom.current : -1;
+                  const F = [
+                    [0, 200],
+                    [170, 0],
+                    [0, -170],
+                    [-170, 0],
+                  ][Math.max(0, fresh)];
+                  return (
+                    <div key={c} className={`absolute ${fresh >= 0 ? 'tx-fly' : ''}`} style={{ top: k * stp, left: 0, zIndex: k, ...({ '--fx': `${F[0]}px`, '--fy': `${F[1]}px` } as React.CSSProperties) }}>
+                      <HandCard card={c} w={cw} />
+                    </div>
+                  );
+                })
               ) : (
                 <div
                   className="flex items-center justify-center rounded-md border-2 border-dashed border-white/30 text-[20px] font-black"
@@ -549,6 +607,8 @@ const TrixTable: React.FC<{
         @keyframes hand-pop { from { transform: scale(.6); opacity: 0 } to { transform: scale(1); opacity: 1 } }
         .hand-pop { animation: hand-pop .28s cubic-bezier(.2,1.4,.5,1) }
         @keyframes hand-toast { from { transform: translateY(8px); opacity: 0 } to { transform: none; opacity: 1 } }
+        @keyframes tx-fly { from { translate: var(--fx) var(--fy); scale: .72; opacity: .4 } 70% { opacity: 1 } to { translate: 0 0; scale: 1; opacity: 1 } }
+        .tx-fly { animation: tx-fly .34s cubic-bezier(.2,.8,.3,1) both; will-change: translate, scale }
         .hand-toast { animation: hand-toast .2s ease }
       `}</style>
       <div className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(ellipse at 50% 42%, #2f2f2f 0%, #1c1c1c 55%, #101010 100%)' }} />
@@ -704,7 +764,7 @@ const TrixTable: React.FC<{
                   onPointerDown={(e) => onDown(e, c)}
                   onPointerUp={(e) => onUp(e, c)}
                   className="absolute touch-none"
-                  style={{ left: k * step, top: up ? 0 : 14, transition: 'top .12s', zIndex: k }}
+                  style={{ left: k * step, top: up ? 0 : 14, transition: 'top .12s, left .28s cubic-bezier(.3,.9,.4,1)', zIndex: k }}
                 >
                   <HandCard card={c} w={cardW} selected={up} dim={st.phase === 'play' && st.turn === me && !can} />
                 </div>
