@@ -191,6 +191,15 @@ export const GamesView: React.FC<{
             </div>
           </div>
         )}
+        {/* التركس: جار العمل (١٨ ديسمبر) — المحرك والكمبيوتر خلصوا، الطاولة جاية */}
+        <div className="overflow-hidden rounded-3xl border border-[#D4AF37]/30 bg-[#140A06] text-right shadow-lg" aria-label="تركس">
+          <img src="/trix/card.webp" alt="" className="block aspect-[16/9] w-full object-cover" loading="lazy" decoding="async" />
+          <div className="flex items-center justify-between gap-2 p-4">
+            <h2 className="sr-only">تركس</h2>
+            <p className="text-xs leading-relaxed text-[#E8DAC6]">التركس: أربع ممالك وخمس أكلات، فردي أو اثنين ضد اثنين، مع الدبل.</p>
+            <span className="shrink-0 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1 text-xs font-extrabold text-[#D4AF37]">قريباً… جار العمل</span>
+          </div>
+        </div>
       </GamesSection>
 
       <GamesSection emoji="⚔️" title="التحديات">
