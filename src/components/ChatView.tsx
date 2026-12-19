@@ -10,6 +10,7 @@ import {
   deleteField,
   doc,
   getDocs,
+  getDocsFromCache,
   limit,
   onSnapshot,
   orderBy,
@@ -37,6 +38,7 @@ import {
   ShareFat,
   Sparkle,
   ImagesSquare,
+  MagnifyingGlass,
   Star,
   Trash,
   UsersThree,
@@ -75,6 +77,7 @@ import {
 } from '../types/diwaniya';
 import { formatRelativeArabic, formatTimeArabic } from '../utils/arabicTime';
 import { useLockBodyScroll, useViewport } from '../utils/viewport';
+import { ChatSearch } from './ChatSearch';
 import { holdUpdate } from '../utils/appUpdate';
 import { keepCutVoice, keepScreenOn, keptCutVoice, soundSeconds, type CutVoice } from '../utils/voiceGuard';
 import { cycleVoiceRate, pauseVoice, playVoice, registerVoice, seekVoice, stopVoice, useVoiceRate, useVoiceView } from '../utils/mediaPlayback';
@@ -2067,14 +2070,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Older messages fetched only for «الوسائط والروابط والملفات» (keyed by chat).
   const [olderForSheet, setOlderForSheet] = useState<{ thread: string; list: ChatMessage[] }>({ thread: '', list: [] });
 
-  const loadOlderForSheet = async (): Promise<number> => {
+  const [showSearch, setShowSearch] = useState(false);
+  useEffect(() => setShowSearch(false), [activeThreadId]);
+
+  const loadOlderForSheet = async (size = 60): Promise<number> => {
     const thread = activeThreadId || 'group';
     const path = mode === 'group' ? 'groupMessages' : `privateThreads/${activeThreadId}/messages`;
     const have = olderForSheet.thread === thread ? olderForSheet.list : [];
     const oldest = have[0] ?? displayedMessages[0];
     if (!oldest?.createdAt) return 0;
     const snap = await getDocs(
-      query(collection(db, path), orderBy('createdAt', 'desc'), startAfter(oldest.createdAt), limit(60))
+      query(collection(db, path), orderBy('createdAt', 'desc'), startAfter(oldest.createdAt), limit(size))
     );
     const page = snap.docs
       .map((d) =>
@@ -2083,6 +2089,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
       .reverse();
     setOlderForSheet({ thread, list: [...page, ...have] });
     return page.length;
+  };
+
+  /** This chat's messages that Firestore keeps on the phone: nothing is read from the server. */
+  const loadSavedMessages = async (): Promise<ChatMessage[]> => {
+    const path = mode === 'group' ? 'groupMessages' : `privateThreads/${activeThreadId}/messages`;
+    const snap = await getDocsFromCache(query(collection(db, path), orderBy('createdAt', 'desc'), limit(3000)));
+    return snap.docs.map((d) =>
+      mode === 'group' ? toGroupMessage(d.id, d.data()) : ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) } as ChatMessage)
+    );
   };
 
   const openFileMessage = async (msg: ChatMessage) => {
@@ -2630,6 +2645,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full active:bg-white/10"
               >
                 <ImagesSquare weight="duotone" color={GOLD} className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSearch(true)}
+                aria-label="ابحث داخل المحادثة"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full active:bg-white/10"
+              >
+                <MagnifyingGlass weight="duotone" color={GOLD} className="h-4 w-4" />
               </button>
             </div>
             <div className="mt-0.5 flex h-[18px] items-center gap-1.5 whitespace-nowrap text-[12px] leading-none text-[#B9A68A]">
@@ -3898,6 +3921,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </SheetPortal>
       )}
 
+      {showSearch && (
+        <ChatSearch
+          key={activeThreadId || 'group'}
+          title={inPrivateThread && livePeer ? `سوالف ${livePeer.displayName}` : 'سوالف الديوانية'}
+          messages={[...(olderForSheet.thread === (activeThreadId || 'group') ? olderForSheet.list : []), ...displayedMessages]}
+          hidden={hiddenSet}
+          loadSaved={loadSavedMessages}
+          loadOlder={() => loadOlderForSheet(100)}
+          reachedAt={
+            olderForSheet.thread === (activeThreadId || 'group') && olderForSheet.list[0]?.createdAt
+              ? olderForSheet.list[0].createdAt.toMillis()
+              : null
+          }
+          canJump={(id) => visibleMessages.some((m) => m.id === id)}
+          onJump={(id) => {
+            setShowSearch(false);
+            // Not at the bottom any more: the closing keyboard must not pull the feed back down.
+            stickToBottomRef.current = false;
+            setPendingScrollId(id);
+          }}
+          nameOf={(uid, saved) => (uid === currentUid ? 'أنت' : nameOf(uid, saved))}
+          labelOf={(m) => (m.type === 'text' || m.type === 'poll' ? names.liveMentions(m.text) : getPreviewLabel(m.type, m.text, m.fileName, m.voiceDurationSec))}
+          onClose={() => setShowSearch(false)}
+        />
+      )}
+
       {/* Favourites */}
       {showMediaSheet && (
         <ChatMediaSheet
@@ -3917,7 +3966,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }
           }}
           onOpenFile={(m) => void openFileMessage(m)}
-          onLoadOlder={loadOlderForSheet}
+          onLoadOlder={() => loadOlderForSheet()}
         />
       )}
 
