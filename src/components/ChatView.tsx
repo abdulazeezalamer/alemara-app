@@ -10,7 +10,6 @@ import {
   deleteField,
   doc,
   getDocs,
-  getDocsFromCache,
   limit,
   onSnapshot,
   orderBy,
@@ -527,6 +526,11 @@ const VoiceSideButtons: React.FC<{
   );
 };
 
+/** Reading old messages: how many are added each way at a time. */
+const PAST_STEP = 40;
+/** A message still on its way has no time yet: it's the newest. */
+const msgTime = (m: ChatMessage) => m.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER;
+
 export const ChatView: React.FC<ChatViewProps> = ({
   currentUid,
   currentName,
@@ -806,6 +810,72 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const displayedMessages = mode === 'group' ? groupMessages : privateMessages;
 
+  /* ---------- Old messages: search, and opening the chat at one of them ---------- */
+
+  const [showSearch, setShowSearch] = useState(false);
+  // Older messages fetched from the server (media sheet, search), keyed by chat.
+  const [olderForSheet, setOlderForSheet] = useState<{ thread: string; list: ChatMessage[] }>({ thread: '', list: [] });
+  /** The feed shows an older part of the chat, between these two times (to = Infinity: up to now). */
+  const [past, setPast] = useState<{ from: number; to: number } | null>(null);
+  /** This chat's messages kept on the phone by Firestore. Listens to the phone only: no reads. */
+  const [savedHere, setSavedHere] = useState<ChatMessage[] | null>(null);
+  const needSaved = showSearch || past !== null;
+  useEffect(() => {
+    setShowSearch(false);
+    setPast(null);
+  }, [activeThreadId, threadOpen]);
+  useEffect(() => {
+    setSavedHere(null);
+    if (!needSaved || !activeThreadId) return;
+    const group = mode === 'group';
+    const path = group ? 'groupMessages' : `privateThreads/${activeThreadId}/messages`;
+    return onSnapshot(
+      query(collection(db, path), orderBy('createdAt', 'desc'), limit(3000)),
+      { source: 'cache' },
+      (snap) =>
+        setSavedHere(
+          snap.docs.map((d) => (group ? toGroupMessage(d.id, d.data()) : ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) } as ChatMessage)))
+        ),
+      () => setSavedHere([])
+    );
+  }, [needSaved, mode, activeThreadId]);
+  /** All of this chat that the phone has, oldest first (only while searching or reading old messages). */
+  const allHere = useMemo(() => {
+    if (!needSaved) return displayedMessages;
+    const byId = new Map<string, ChatMessage>();
+    if (olderForSheet.thread === (activeThreadId || 'group')) olderForSheet.list.forEach((m) => byId.set(m.id, m));
+    (savedHere || []).forEach((m) => byId.set(m.id, m));
+    // The live copy wins.
+    displayedMessages.forEach((m) => byId.set(m.id, m));
+    return [...byId.values()].sort((a, b) => msgTime(a) - msgTime(b));
+  }, [needSaved, olderForSheet, savedHere, displayedMessages, activeThreadId]);
+  /** What the feed shows: the live end of the chat, or the older part that was opened. */
+  const feedMessages = useMemo(
+    () => (past ? allHere.filter((m) => msgTime(m) >= past.from && msgTime(m) <= past.to) : displayedMessages),
+    [past, allHere, displayedMessages]
+  );
+  const pastHasOlder = past !== null && allHere.length > 0 && msgTime(allHere[0]) < past.from;
+  const pastAtEnd = past !== null && past.to === Infinity;
+  /** True only once the opened message is in place, so the jump itself doesn't move the window. */
+  const pastSettledRef = useRef(false);
+  const inPastRef = useRef(false);
+  inPastRef.current = past !== null;
+
+  /** Opens the chat at an old message, with what was said around it. */
+  const openPastAt = (id: string) => {
+    const i = allHere.findIndex((m) => m.id === id);
+    if (i < 0) return;
+    const end = i + PAST_STEP >= allHere.length - 1;
+    pastSettledRef.current = false;
+    setPast({ from: msgTime(allHere[Math.max(0, i - PAST_STEP)]), to: end ? Infinity : msgTime(allHere[i + PAST_STEP]) });
+  };
+  const leavePast = () => {
+    setPast(null);
+    stickToBottomRef.current = true;
+    setNewBelow(false);
+    requestAnimationFrame(() => scrollFeedToBottom(false));
+  };
+
   // Unread badge: mark the open conversation read on open, on new messages, and on return.
   const activeUnread =
     activeThreadId === 'group'
@@ -835,8 +905,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const readersById = useMemo(() => {
     const out = new Map<string, Set<string>>();
     const acc = new Set<string>();
-    for (let i = displayedMessages.length - 1; i >= 0; i -= 1) {
-      const m = displayedMessages[i];
+    for (let i = feedMessages.length - 1; i >= 0; i -= 1) {
+      const m = feedMessages[i];
       // Old messages carry their readers; new ones are covered by the hub's read marks.
       (m.readBy || []).forEach((u) => acc.add(u));
       if (m.createdAt) {
@@ -850,7 +920,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [displayedMessages, hubMarks, hubMarksVersion]);
+  }, [feedMessages, hubMarks, hubMarksVersion]);
   const readersOf = (m: { id: string; senderUid: string }) => [...(readersById.get(m.id) || [])].filter((u) => u !== m.senderUid);
 
 
@@ -881,7 +951,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
     if (!lastMsgId) return;
-    if (lastMsg?.senderUid === currentUid || stickToBottomRef.current) {
+    // I wrote something while reading old messages: back to the end of the chat.
+    if (lastMsg?.senderUid === currentUid && inPastRef.current) setPast(null);
+    if (lastMsg?.senderUid === currentUid || (stickToBottomRef.current && !inPastRef.current)) {
       stickToBottomRef.current = true;
       setNewBelow(false);
       scrollFeedToBottom(true);
@@ -895,7 +967,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const feed = messagesEndRef.current?.parentElement;
     if (!feed || !newBelow) return;
     const onScroll = () => {
-      if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80) setNewBelow(false);
+      if (!inPastRef.current && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80) setNewBelow(false);
     };
     feed.addEventListener('scroll', onScroll, { passive: true });
     return () => feed.removeEventListener('scroll', onScroll);
@@ -911,7 +983,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     let resizingUntil = 0;
     const onScroll = () => {
       if (Date.now() < resizingUntil) return;
-      stickToBottomRef.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+      // The end of an opened old part isn't the end of the chat.
+      stickToBottomRef.current = !inPastRef.current && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
     };
     const toBottom = () => {
       feed.scrollTop = feed.scrollHeight;
@@ -1746,15 +1819,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const nameOf = (uid: string | null | undefined, saved?: string | null) => names.getFirstName(uid, saved);
   const messageById = useMemo(() => {
     const map = new Map<string, ChatMessage>();
-    displayedMessages.forEach((m) => map.set(m.id, m));
+    feedMessages.forEach((m) => map.set(m.id, m));
     return map;
-  }, [displayedMessages]);
+  }, [feedMessages]);
   // Old names saved on messages let an "@old name" still point at the renamed member.
   useEffect(() => {
     rememberSavedNames(
-      displayedMessages.filter((m) => !isSystemMessage(m)).map((m) => ({ uid: m.senderUid, name: m.senderName }))
+      feedMessages.filter((m) => !isSystemMessage(m)).map((m) => ({ uid: m.senderUid, name: m.senderName }))
     );
-  }, [displayedMessages]);
+  }, [feedMessages]);
   /** Who the reply quotes: the quoted message's sender, else whoever had the saved name. */
   const replyNameOf = (msg: ChatMessage) => {
     const uid = messageById.get(msg.replyToId)?.senderUid || names.uidByName(msg.replyToName);
@@ -1778,8 +1851,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [myStickers, setMyStickers] = useLocalList<string[]>(currentUid, 'myStickers', []);
   const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
   const visibleMessages = useMemo(
-    () => displayedMessages.filter((m) => !hiddenSet.has(m.id)),
-    [displayedMessages, hiddenSet]
+    () => feedMessages.filter((m) => !hiddenSet.has(m.id)),
+    [feedMessages, hiddenSet]
   );
 
   /**
@@ -1790,6 +1863,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const seenHereById = useMemo(() => {
     const out = new Map<string, string[]>();
     const placed = new Set<string>();
+    // Reading an old part: their last seen message is further down.
+    if (past && !pastAtEnd) return out;
     const shown = visibleMessages;
     for (let i = shown.length - 1; i >= 0; i -= 1) {
       const m = shown[i];
@@ -1805,7 +1880,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       });
     }
     return out;
-  }, [visibleMessages, readersById, currentUid]);
+  }, [visibleMessages, readersById, currentUid, past, pastAtEnd]);
 
   /* ---------- Toast ---------- */
 
@@ -1861,8 +1936,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (!visibleMessages.some((m) => m.id === pendingScrollId)) return;
     const id = pendingScrollId;
     setPendingScrollId(null);
-    window.setTimeout(() => scrollToMessage(id), 350);
+    if (inPastRef.current) document.getElementById(`msg-${id}`)?.scrollIntoView({ block: 'center' });
+    window.setTimeout(() => {
+      scrollToMessage(id);
+      window.setTimeout(() => (pastSettledRef.current = true), 700);
+    }, 350);
   }, [pendingScrollId, visibleMessages, scrollToMessage]);
+
+  // Reading an old part: reaching its end brings the next messages, up to the live end of the chat.
+  useEffect(() => {
+    const feed = messagesEndRef.current?.parentElement;
+    if (!feed || !past) return;
+    const onScroll = () => {
+      if (!pastSettledRef.current) return;
+      const left = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+      if (past.to !== Infinity) {
+        if (left > 600) return;
+        const i = allHere.findIndex((m) => msgTime(m) > past.to);
+        const next = i < 0 ? -1 : i + PAST_STEP;
+        setPast({ from: past.from, to: next < 0 || next >= allHere.length - 1 ? Infinity : msgTime(allHere[next]) });
+      } else if (left < 4) {
+        // All the way down: an ordinary chat again.
+        stickToBottomRef.current = true;
+        setNewBelow(false);
+        setPast(null);
+      }
+    };
+    feed.addEventListener('scroll', onScroll, { passive: true });
+    return () => feed.removeEventListener('scroll', onScroll);
+  }, [past, allHere]);
+  /** «رسايل أقدم»: adds them above and keeps what he's looking at in its place. */
+  const keepPlaceRef = useRef<number | null>(null);
+  const showOlderPast = () => {
+    const feed = messagesEndRef.current?.parentElement;
+    if (!feed || !past) return;
+    const i = allHere.findIndex((m) => msgTime(m) >= past.from);
+    if (i <= 0) return;
+    keepPlaceRef.current = feed.scrollHeight - feed.scrollTop;
+    setPast({ ...past, from: msgTime(allHere[Math.max(0, i - PAST_STEP)]) });
+  };
+  useLayoutEffect(() => {
+    const feed = messagesEndRef.current?.parentElement;
+    if (!feed || keepPlaceRef.current === null) return;
+    feed.scrollTop = feed.scrollHeight - keepPlaceRef.current;
+    keepPlaceRef.current = null;
+  }, [past]);
 
   /* ---------- Long-press menu ---------- */
 
@@ -2067,11 +2185,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [showStarred, setShowStarred] = useState(false);
   const [showMediaSheet, setShowMediaSheet] = useState(false);
-  // Older messages fetched only for «الوسائط والروابط والملفات» (keyed by chat).
-  const [olderForSheet, setOlderForSheet] = useState<{ thread: string; list: ChatMessage[] }>({ thread: '', list: [] });
-
-  const [showSearch, setShowSearch] = useState(false);
-  useEffect(() => setShowSearch(false), [activeThreadId]);
+  // Sending a file or a voice note from an old part of the chat: its bubble is at the end.
+  useEffect(() => {
+    if (outgoing.length > 0 && inPastRef.current) leavePast();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outgoing.length]);
 
   const loadOlderForSheet = async (size = 60): Promise<number> => {
     const thread = activeThreadId || 'group';
@@ -2089,15 +2207,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
       .reverse();
     setOlderForSheet({ thread, list: [...page, ...have] });
     return page.length;
-  };
-
-  /** This chat's messages that Firestore keeps on the phone: nothing is read from the server. */
-  const loadSavedMessages = async (): Promise<ChatMessage[]> => {
-    const path = mode === 'group' ? 'groupMessages' : `privateThreads/${activeThreadId}/messages`;
-    const snap = await getDocsFromCache(query(collection(db, path), orderBy('createdAt', 'desc'), limit(3000)));
-    return snap.docs.map((d) =>
-      mode === 'group' ? toGroupMessage(d.id, d.data()) : ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) } as ChatMessage)
-    );
   };
 
   const openFileMessage = async (msg: ChatMessage) => {
@@ -2767,6 +2876,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
+            {pastHasOlder && (
+              <div className="flex justify-center py-2">
+                <button
+                  type="button"
+                  onClick={showOlderPast}
+                  className="min-h-[40px] rounded-full border border-[#D4AF37]/40 bg-[#1C130C]/80 px-5 text-[13px] font-bold text-[#D4AF37] active:scale-95"
+                >
+                  رسايل أقدم
+                </button>
+              </div>
+            )}
+
             {visibleMessages.map((msg, idx) => withSeen(msg, (() => {
               const isOwn = msg.senderUid === currentUid;
               const prev = visibleMessages[idx - 1];
@@ -2800,7 +2921,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               const reactionValues = Object.values(msg.reactions || {});
               const reactionEmojis = Array.from(new Set(reactionValues)).slice(0, 3);
 
-              const animate = knownIds !== null && !knownIds.has(msg.id);
+              const animate = !past && knownIds !== null && !knownIds.has(msg.id);
 
               const timeRow = (
                 <span
@@ -3236,24 +3357,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
             ))}
 
             {/* What the others are doing here: typing, recording, sending (from the Hub) */}
-            <ActivityStrip items={activities} memberByUid={memberByUid} nameOf={nameOf} />
+            {(!past || pastAtEnd) && <ActivityStrip items={activities} memberByUid={memberByUid} nameOf={nameOf} />}
 
             <div ref={messagesEndRef} />
           </div>
 
           {/* Reading old messages and something new came in */}
           <div className="relative h-0">
-            {newBelow && (
+            {(newBelow || past) && (
               <button
                 type="button"
                 onClick={() => {
+                  if (past) return leavePast();
                   stickToBottomRef.current = true;
                   setNewBelow(false);
                   scrollFeedToBottom(true);
                 }}
                 className="chat-fade-in absolute bottom-2 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-[#D4AF37]/50 bg-[#1C130C]/95 px-3.5 py-1.5 text-[12.5px] font-bold text-[#F3D98B] shadow-[0_6px_18px_rgba(0,0,0,0.5)] active:scale-95"
               >
-                ↓ رسالة جديدة
+                {newBelow ? '↓ رسالة جديدة' : '↓ آخر الرسايل'}
               </button>
             )}
           </div>
@@ -3495,7 +3617,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       // The keyboard takes ~½ s to come up: keep the last message right above it.
                       const feed = messagesEndRef.current?.parentElement;
                       if (!feed) return;
-                      if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 240) {
+                      if (!inPastRef.current && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 240) {
                         stickToBottomRef.current = true;
                         [60, 300, 650].forEach((ms) => window.setTimeout(() => (feed.scrollTop = feed.scrollHeight), ms));
                       }
@@ -3720,7 +3842,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Who reacted, and with what (tap the reaction pill) */}
       {reactMsg && (() => {
-        const live = displayedMessages.find((m) => m.id === reactMsg.id) || reactMsg;
+        const live = feedMessages.find((m) => m.id === reactMsg.id) || reactMsg;
         const entries = Object.entries(live.reactions || {});
         const mine = live.reactions?.[currentUid];
         return (
@@ -3925,24 +4047,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <ChatSearch
           key={activeThreadId || 'group'}
           title={inPrivateThread && livePeer ? `سوالف ${livePeer.displayName}` : 'سوالف الديوانية'}
-          messages={[...(olderForSheet.thread === (activeThreadId || 'group') ? olderForSheet.list : []), ...displayedMessages]}
+          messages={allHere}
+          ready={savedHere !== null}
           hidden={hiddenSet}
-          loadSaved={loadSavedMessages}
           loadOlder={() => loadOlderForSheet(100)}
           reachedAt={
             olderForSheet.thread === (activeThreadId || 'group') && olderForSheet.list[0]?.createdAt
               ? olderForSheet.list[0].createdAt.toMillis()
               : null
           }
-          canJump={(id) => visibleMessages.some((m) => m.id === id)}
           onJump={(id) => {
             setShowSearch(false);
+            // Not among the latest ones: the chat opens there, at the message itself.
+            if (displayedMessages.some((m) => m.id === id)) setPast(null);
+            else openPastAt(id);
             // Not at the bottom any more: the closing keyboard must not pull the feed back down.
             stickToBottomRef.current = false;
             setPendingScrollId(id);
           }}
           nameOf={(uid, saved) => (uid === currentUid ? 'أنت' : nameOf(uid, saved))}
-          labelOf={(m) => (m.type === 'text' || m.type === 'poll' ? names.liveMentions(m.text) : getPreviewLabel(m.type, m.text, m.fileName, m.voiceDurationSec))}
           onClose={() => setShowSearch(false)}
         />
       )}
