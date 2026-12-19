@@ -592,15 +592,17 @@ async function handleMemoryAdded(req: Request, env: Env, claims: Claims, cors: R
   const body = (await req.json().catch(() => null)) as { id?: unknown } | null;
   const id = typeof body?.id === 'string' ? body.id : '';
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) return json({ error: 'id' }, 400, cors);
-  const doneKey = `mem:done:${id}`;
-  if (await kvGet(env, doneKey)) return json({ ok: true, already: true }, 200, cors);
   const f = await getDoc(env, `memories/${id}`);
   if (!f || f.uid !== claims.uid) return json({ error: 'not yours' }, 404, cors);
+  // البرواز (s<slot>) ينعاد استخدامه لو انحذفت صورته، فالعلامة على البرواز والصورة سوا
+  const media = String(f.mediaId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 60);
+  const doneKey = `mem:done:${id}:${media}`;
+  if (await kvGet(env, doneKey)) return json({ ok: true, already: true }, 200, cors);
   const name = clip(f.name, 40) || 'واحد من الربع';
   const caption = clip(f.caption, 80);
   const text = `🖼️ أضاف ${name} صورة جديدة في ألبوم العائلة${caption ? `: «${caption}»` : ''}\nلمشاهدتها اضغط هنا، أو اضغط على صورة عمي فرحان أبو عيسى في الديوانية.`;
   try {
-    await writeBotMessage(env, 'group', '', text, 'love', `botmem_${id}`.slice(0, 120), { memoryId: toValue(id) });
+    await writeBotMessage(env, 'group', '', text, 'love', `botmem_${id}_${media}`.slice(0, 120), { memoryId: toValue(id) });
   } catch {
     // Already written (the id exists): fine.
   }

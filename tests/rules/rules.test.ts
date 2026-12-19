@@ -798,41 +798,49 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('shared game: admin deletes', assertSucceeds(deleteDoc(doc(BOSS, 'sharedGames/sg1'))));
 }
 
-// جدار الذكريات (memories)
+// جدار الذكريات (memories): كل صورة ببروازها، والرقم s<slot>
 {
   const BOSS = env.authenticatedContext('boss', tok).firestore();
   const img = (owner: string) => ({ ownerUid: owner, kind: 'chat_image', mimeType: 'image/webp', dataUrl: 'r2file', r2Key: 'chat_image/0123456789abcdef0123456789abcdef0abc', size: 120000, createdAt: serverTimestamp() });
-  const mem = (uid: string, mediaId: string, extra: Record<string, unknown> = {}) => ({ uid, name: uid, mediaId, w: 1200, h: 900, caption: 'طلعة البر', takenAt: 1766000000000, createdAt: serverTimestamp(), ...extra });
+  const mem = (uid: string, mediaId: string, slot: number, extra: Record<string, unknown> = {}) => ({ uid, name: uid, mediaId, w: 1200, h: 900, caption: 'طلعة البر', takenAt: 1766000000000, slot, createdAt: serverTimestamp(), ...extra });
   await t('memory: photo uploaded', assertSucceeds(setDoc(doc(A, 'media/memimg1'), img('alice'))));
   await t('memory: bob photo uploaded', assertSucceeds(setDoc(doc(B, 'media/memimg2'), img('bob'))));
-  await t('memory: member adds', assertSucceeds(setDoc(doc(A, 'memories/mem1'), mem('alice', 'memimg1'))));
-  await t("memory: someone else's photo denied", assertFails(setDoc(doc(A, 'memories/mem2'), mem('alice', 'memimg2'))));
-  await t('memory: as someone else denied', assertFails(setDoc(doc(A, 'memories/mem3'), mem('bob', 'memimg1'))));
-  await t('memory: long caption denied', assertFails(setDoc(doc(A, 'memories/mem4'), mem('alice', 'memimg1', { caption: 'x'.repeat(81) }))));
-  await t('memory: extra field denied', assertFails(setDoc(doc(A, 'memories/mem5'), mem('alice', 'memimg1', { pinned: true }))));
-  await t('memory: pending denied', assertFails(setDoc(doc(P, 'memories/mem6'), mem('pend', 'memimg1'))));
-  await t('memory: member lists', assertSucceeds(getDocs(query(collection(B, 'memories'), orderBy('createdAt', 'desc'), limit(9)))));
+  await t('memory: member hangs in frame 0', assertSucceeds(setDoc(doc(A, 'memories/s0'), mem('alice', 'memimg1', 0))));
+  await t('memory: frame already taken denied', assertFails(setDoc(doc(B, 'memories/s0'), mem('bob', 'memimg2', 0))));
+  await t('memory: owner overwrites his frame denied', assertFails(setDoc(doc(A, 'memories/s0'), mem('alice', 'memimg1', 0, { caption: 'x' }))));
+  await t('memory: id not matching slot denied', assertFails(setDoc(doc(B, 'memories/s5'), mem('bob', 'memimg2', 4))));
+  await t('memory: no slot denied', assertFails(setDoc(doc(B, 'memories/mem1'), { uid: 'bob', name: 'bob', mediaId: 'memimg2', w: 10, h: 10, caption: '', takenAt: 1766000000000, createdAt: serverTimestamp() })));
+  await t('memory: slot too big denied', assertFails(setDoc(doc(B, 'memories/s9000'), mem('bob', 'memimg2', 9000))));
+  await t('memory: second wall frame', assertSucceeds(setDoc(doc(B, 'memories/s12'), mem('bob', 'memimg2', 12, { fx: 0.4, fy: 0.25, z: 2.5, fit: 'cover' }))));
+  await t("memory: someone else's photo denied", assertFails(setDoc(doc(A, 'memories/s1'), mem('alice', 'memimg2', 1))));
+  await t('memory: as someone else denied', assertFails(setDoc(doc(A, 'memories/s2'), mem('bob', 'memimg1', 2))));
+  await t('memory: long caption denied', assertFails(setDoc(doc(A, 'memories/s3'), mem('alice', 'memimg1', 3, { caption: 'x'.repeat(81) }))));
+  await t('memory: extra field denied', assertFails(setDoc(doc(A, 'memories/s3'), mem('alice', 'memimg1', 3, { pinned: true }))));
+  await t('memory: focus out of range denied', assertFails(setDoc(doc(A, 'memories/s3'), mem('alice', 'memimg1', 3, { fx: 1.5 }))));
+  await t('memory: zoom too big denied', assertFails(setDoc(doc(A, 'memories/s3'), mem('alice', 'memimg1', 3, { z: 6 }))));
+  await t('memory: bad fit denied', assertFails(setDoc(doc(A, 'memories/s3'), mem('alice', 'memimg1', 3, { fit: 'stretch' }))));
+  await t('memory: pending denied', assertFails(setDoc(doc(P, 'memories/s4'), mem('pend', 'memimg1', 4))));
+  await t('memory: member lists a wall', assertSucceeds(getDocs(query(collection(B, 'memories'), where('slot', '>=', 0), where('slot', '<', 9), orderBy('slot'), limit(9)))));
+  await t('memory: member lists newest', assertSucceeds(getDocs(query(collection(B, 'memories'), orderBy('createdAt', 'desc'), limit(9)))));
   await t('memory: list without limit denied', assertFails(getDocs(query(collection(B, 'memories'), orderBy('createdAt', 'desc')))));
   await t('memory: guest lists denied', assertFails(getDocs(query(collection(G, 'memories'), limit(9)))));
-  await t('memory: pending reads denied', assertFails(getDoc(doc(P, 'memories/mem1'))));
-  await t('memory: bob reacts', assertSucceeds(updateDoc(doc(B, 'memories/mem1'), { 'reactions.bob': '❤️' })));
-  await t("memory: bob sets alice's reaction denied", assertFails(updateDoc(doc(B, 'memories/mem1'), { 'reactions.alice': '😂' })));
-  await t('memory: bob edits caption denied', assertFails(updateDoc(doc(B, 'memories/mem1'), { caption: 'x' })));
-  await t('memory: owner edits caption denied', assertFails(updateDoc(doc(A, 'memories/mem1'), { caption: 'x' })));
-  await t('memory: adds with focus', assertSucceeds(setDoc(doc(A, 'memories/mem8'), mem('alice', 'memimg1', { fx: 0.4, fy: 0.25, fit: 'cover' }))));
-  await t('memory: focus out of range denied', assertFails(setDoc(doc(A, 'memories/mem9'), mem('alice', 'memimg1', { fx: 1.5, fy: 0.2 }))));
-  await t('memory: bad fit denied', assertFails(setDoc(doc(A, 'memories/mem9'), mem('alice', 'memimg1', { fit: 'stretch' }))));
-  await t('memory: owner adjusts', assertSucceeds(updateDoc(doc(A, 'memories/mem1'), { fx: 0.3, fy: 0.2, fit: 'contain' })));
-  await t('memory: owner adjusts to 0 and 1', assertSucceeds(updateDoc(doc(A, 'memories/mem1'), { fx: 0, fy: 1, fit: 'cover' })));
-  await t('memory: admin adjusts', assertSucceeds(updateDoc(doc(BOSS, 'memories/mem1'), { fx: 0.5, fy: 0.5 })));
-  await t("memory: bob adjusts alice's denied", assertFails(updateDoc(doc(B, 'memories/mem1'), { fx: 0.1 })));
-  await t('memory: adjust out of range denied', assertFails(updateDoc(doc(A, 'memories/mem1'), { fy: -0.1 })));
-  await t('memory: adjust with caption denied', assertFails(updateDoc(doc(A, 'memories/mem1'), { fx: 0.2, caption: 'x' })));
-  await t('memory: bob removes his reaction', assertSucceeds(updateDoc(doc(B, 'memories/mem1'), { 'reactions.bob': deleteField() })));
-  await t("memory: bob deletes alice's denied", assertFails(deleteDoc(doc(B, 'memories/mem1'))));
-  await t('memory: owner deletes', assertSucceeds(deleteDoc(doc(A, 'memories/mem1'))));
-  await t('memory: re-add', assertSucceeds(setDoc(doc(A, 'memories/mem7'), mem('alice', 'memimg1'))));
-  await t('memory: admin deletes', assertSucceeds(deleteDoc(doc(BOSS, 'memories/mem7'))));
+  await t('memory: pending reads denied', assertFails(getDoc(doc(P, 'memories/s0'))));
+  await t('memory: bob reacts', assertSucceeds(updateDoc(doc(B, 'memories/s0'), { 'reactions.bob': '❤️' })));
+  await t("memory: bob sets alice's reaction denied", assertFails(updateDoc(doc(B, 'memories/s0'), { 'reactions.alice': '😂' })));
+  await t('memory: bob edits caption denied', assertFails(updateDoc(doc(B, 'memories/s0'), { caption: 'x' })));
+  await t('memory: owner edits caption denied', assertFails(updateDoc(doc(A, 'memories/s0'), { caption: 'x' })));
+  await t('memory: owner moves slot denied', assertFails(updateDoc(doc(A, 'memories/s0'), { slot: 3 })));
+  await t('memory: owner adjusts', assertSucceeds(updateDoc(doc(A, 'memories/s0'), { fx: 0.3, fy: 0.2, z: 3, fit: 'contain' })));
+  await t('memory: owner adjusts to edges', assertSucceeds(updateDoc(doc(A, 'memories/s0'), { fx: 0, fy: 1, z: 1, fit: 'cover' })));
+  await t('memory: admin adjusts', assertSucceeds(updateDoc(doc(BOSS, 'memories/s0'), { fx: 0.5, fy: 0.5, z: 1.25 })));
+  await t("memory: bob adjusts alice's denied", assertFails(updateDoc(doc(B, 'memories/s0'), { fx: 0.1 })));
+  await t('memory: adjust out of range denied', assertFails(updateDoc(doc(A, 'memories/s0'), { z: 0.5 })));
+  await t('memory: adjust with caption denied', assertFails(updateDoc(doc(A, 'memories/s0'), { fx: 0.2, caption: 'x' })));
+  await t('memory: bob removes his reaction', assertSucceeds(updateDoc(doc(B, 'memories/s0'), { 'reactions.bob': deleteField() })));
+  await t("memory: bob deletes alice's denied", assertFails(deleteDoc(doc(B, 'memories/s0'))));
+  await t('memory: owner deletes', assertSucceeds(deleteDoc(doc(A, 'memories/s0'))));
+  await t('memory: frame free again', assertSucceeds(setDoc(doc(B, 'memories/s0'), mem('bob', 'memimg2', 0))));
+  await t('memory: admin deletes', assertSucceeds(deleteDoc(doc(BOSS, 'memories/s0'))));
 }
 
 // game save backups (users/{uid}/gameSaves)

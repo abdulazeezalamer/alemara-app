@@ -1450,14 +1450,15 @@ service cloud.firestore {
     // جدار الذكريات (١٩ ديسمبر): أي عضو معتمد يضيف صورة (من R2، ملفه هو) مع كلمة وتاريخ.
     // يقراها الأعضاء بس (مو الضيوف)، والتفاعل كل واحد يغيّر خانته بس، والحذف لصاحبها أو المشرف.
     function isValidMemory(d) {
-      return d.keys().hasAll(['uid', 'name', 'mediaId', 'w', 'h', 'caption', 'takenAt', 'createdAt']) &&
-        d.keys().hasOnly(['uid', 'name', 'mediaId', 'w', 'h', 'caption', 'takenAt', 'createdAt', 'reactions', 'fx', 'fy', 'fit']) &&
+      return d.keys().hasAll(['uid', 'name', 'mediaId', 'w', 'h', 'caption', 'takenAt', 'createdAt', 'slot']) &&
+        d.keys().hasOnly(['uid', 'name', 'mediaId', 'w', 'h', 'caption', 'takenAt', 'createdAt', 'reactions', 'slot', 'fx', 'fy', 'z', 'fit']) &&
         d.uid is string && d.name is string && d.name.size() <= 40 &&
         d.mediaId is string && isValidId(d.mediaId) &&
         d.w is int && d.w > 0 && d.w <= 4096 && d.h is int && d.h > 0 && d.h <= 4096 &&
         d.caption is string && d.caption.size() <= 80 &&
         d.takenAt is int && d.takenAt > 0 && d.takenAt < 4102444800000 &&
         (!('reactions' in d) || (d.reactions is map && d.reactions.size() == 0)) &&
+        d.slot is int && d.slot >= 0 && d.slot < 9000 &&
         isValidMemoryFocus(d);
     }
 
@@ -1465,13 +1466,14 @@ service cloud.firestore {
     function isValidMemoryFocus(d) {
       return (!('fx' in d) || (d.fx is number && d.fx >= 0 && d.fx <= 1)) &&
         (!('fy' in d) || (d.fy is number && d.fy >= 0 && d.fy <= 1)) &&
+        (!('z' in d) || (d.z is number && d.z >= 1 && d.z <= 5)) &&
         (!('fit' in d) || d.fit in ['cover', 'contain']);
     }
 
     // ضبط الصورة بعد ما تتعلق: صاحبها أو المشرف، والنقطة و«كاملة» بس
     function isValidMemoryAdjust() {
       return (isAdmin() || existing().uid == request.auth.uid) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['fx', 'fy', 'fit']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fx', 'fy', 'z', 'fit']) &&
         isValidMemoryFocus(incoming());
     }
 
@@ -1486,7 +1488,9 @@ service cloud.firestore {
     match /memories/{memId} {
       allow get: if isValidId(memId) && isApprovedMember();
       allow list: if isApprovedMember() && request.query.limit <= 60;
+      // رقم الذكرى = s<البرواز>، فالبرواز ما ياخذ صورتين (اللي يجي ثاني يصير تعديل وينرفض)
       allow create: if isValidId(memId) && isApprovedMember() && isValidMemory(incoming()) &&
+        memId == 's' + string(incoming().slot) &&
         incoming().uid == request.auth.uid &&
         incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/media/$(incoming().mediaId)) &&
