@@ -6,37 +6,54 @@
 import type { CSSProperties } from 'react';
 
 export type MemoryFit = 'cover' | 'contain';
+/**
+ * القصة: `fx`/`fy` نص اللي يبين من الصورة (من ٠ لـ١)، و`z` التكبير فوق «مالية البرواز» (١ لين ٥).
+ * `fit: 'contain'` = الصورة كاملة على ورق البرواز.
+ */
 export interface MemoryFocus {
   fx: number;
   fy: number;
+  z: number;
   fit: MemoryFit;
 }
 
-export const DEFAULT_FOCUS: MemoryFocus = { fx: 0.5, fy: 0.5, fit: 'cover' };
+export const DEFAULT_FOCUS: MemoryFocus = { fx: 0.5, fy: 0.5, z: 1, fit: 'cover' };
+export const MAX_ZOOM = 5;
 /** ورق البرواز ورا الصورة الكاملة */
 export const MAT_COLOR = '#EFE3C8';
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
-/**
- * موقع الصورة داخل برواز نسبته `frameAspect` (العرض÷الطول) عشان النقطة تصير بالنص قد ما نقدر.
- * بـ object-position النسبة p تعني: الإزاحة = p × (البرواز − الصورة). فنحسب p اللي تحط النقطة بالنص.
- */
-function axisPos(focus: number, ratio: number): number {
-  // ratio = طول الصورة المعروضة ÷ طول البرواز على هالمحور (١ = ما فيه قص)
-  if (ratio <= 1.0001) return 0.5;
-  return clamp01((focus * ratio - 0.5) / (ratio - 1));
+/** كم الصورة أكبر من البرواز (عرض وطول) لما تكون مالية البرواز بالتكبير z */
+export function cropScale(imgAspect: number, frameAspect: number, z: number) {
+  const a = imgAspect > 0 ? imgAspect : 1;
+  const zz = Math.min(MAX_ZOOM, Math.max(1, z || 1));
+  return { sx: zz * Math.max(1, a / frameAspect), sy: zz * Math.max(1, frameAspect / a), z: zz };
 }
 
+/** يرجّع النص لمكان ما يطلع فيه فراغ داخل البرواز */
+export function clampFocus(imgAspect: number, frameAspect: number, f: MemoryFocus): MemoryFocus {
+  const { sx, sy, z } = cropScale(imgAspect, frameAspect, f.z);
+  const hx = 0.5 / sx;
+  const hy = 0.5 / sy;
+  return { ...f, z, fx: Math.min(1 - hx, Math.max(hx, clamp01(f.fx))), fy: Math.min(1 - hy, Math.max(hy, clamp01(f.fy))) };
+}
+
+/** ستايل الصورة داخل برواز (`position: relative; overflow: hidden`) */
 export function photoStyle(imgAspect: number, frameAspect: number, f: Partial<MemoryFocus> | undefined): CSSProperties {
-  const fit = f?.fit === 'contain' ? 'contain' : 'cover';
-  if (fit === 'contain') return { objectFit: 'contain', objectPosition: '50% 50%', background: MAT_COLOR };
-  const a = imgAspect > 0 ? imgAspect : 1;
-  const rx = Math.max(1, a / frameAspect);
-  const ry = Math.max(1, frameAspect / a);
-  const px = axisPos(clamp01(f?.fx ?? 0.5), rx);
-  const py = axisPos(clamp01(f?.fy ?? 0.5), ry);
-  return { objectFit: 'cover', objectPosition: `${(px * 100).toFixed(1)}% ${(py * 100).toFixed(1)}%` };
+  if (f?.fit === 'contain') {
+    return { position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: MAT_COLOR, maxWidth: 'none' };
+  }
+  const full = clampFocus(imgAspect, frameAspect, { fx: f?.fx ?? 0.5, fy: f?.fy ?? 0.5, z: f?.z ?? 1, fit: 'cover' });
+  const { sx, sy } = cropScale(imgAspect, frameAspect, full.z);
+  return {
+    position: 'absolute',
+    width: `${sx * 100}%`,
+    height: `${sy * 100}%`,
+    left: `${(0.5 - full.fx * sx) * 100}%`,
+    top: `${(0.5 - full.fy * sy) * 100}%`,
+    maxWidth: 'none',
+  };
 }
 
 /**

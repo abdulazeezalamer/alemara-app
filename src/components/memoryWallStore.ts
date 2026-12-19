@@ -8,12 +8,21 @@ import { auth } from '../firebaseConfig';
 export const MEMORIES_SEEN_KEY = 'alemara:memories:seen';
 
 let open = false;
+/** الذكرى اللي نبي نفتح جدارها ونكبّرها (زر رسالة البوت) */
+let target: string | null = null;
 const subs = new Set<() => void>();
 const emit = () => subs.forEach((f) => f());
 
-export function openMemoryWall() {
+export function openMemoryWall(memoryId?: string) {
+  target = memoryId || null;
   open = true;
   emit();
+}
+/** يرجّع الذكرى المطلوبة مرة وحدة */
+export function takeMemoryTarget(): string | null {
+  const t = target;
+  target = null;
+  return t;
 }
 export function closeMemoryWall() {
   open = false;

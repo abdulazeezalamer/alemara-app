@@ -2815,7 +2815,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        openMemoryWall();
+                        openMemoryWall(msg.memoryId);
                       }}
                       onPointerDown={(e) => e.stopPropagation()}
                       className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/15 py-2 text-[13.5px] font-black text-[#F3D98B] active:bg-[#D4AF37]/30"
