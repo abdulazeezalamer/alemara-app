@@ -23,7 +23,10 @@ export function fold(s: string): { text: string; at: number[] } {
   return { text, at };
 }
 
-export const searchWords = (q: string): string[] => [...new Set(fold(q).text.split(/\s+/).filter(Boolean))];
+/** «القهوة» finds «قهوة» too (and still «القهوة»). Short ones (الله، الآن) stay as they are. */
+const withoutAl = (w: string) => (w.startsWith('ال') && w.length >= 5 ? w.slice(2) : w);
+
+export const searchWords = (q: string): string[] => [...new Set(fold(q).text.split(/\s+/).filter(Boolean).map(withoutAl))];
 
 /** Where the words are in the original text (merged, in order), or null unless all of them are there. */
 export function findWords(s: string, words: string[]): [number, number][] | null {

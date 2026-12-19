@@ -3,6 +3,7 @@ import { hubBusy, hubHold, hubReady, hubSend, onHub } from '../../realtime/hub';
 import { getIceServers } from '../../utils/iceServers';
 import { createSafeId } from '../../utils/media';
 import { getSharedAudioContext } from '../../calls/ringtone';
+import { watchPair } from '../../calls/meshWatch';
 import { setVoiceActive } from '../iosAudio';
 import { setGameSoundDuck } from '../plot4/sfx';
 import { setMusicDuck } from './music';
@@ -81,6 +82,7 @@ export function useTableVoice(tableId: string | null, uid: string, active: boole
   const deafRef = useRef(false);
   deafRef.current = deaf;
   const onRef = useRef(false);
+  const insideRef = useRef<Inside[]>([]);
   const idRef = useRef(tableId);
   idRef.current = tableId;
 
@@ -136,6 +138,14 @@ export function useTableVoice(tableId: string | null, uid: string, active: boole
     pc.onicecandidate = (e) => {
       if (e.candidate) hubSend({ t: 'hv:cand', to: who, pair: pairId, c: e.candidate.toJSON() });
     };
+    // ضاع الخط مع واحد: نعيد التوصيل معه لحاله (meshWatch.ts)
+    watchPair(pc, offerer, () => {
+      if (!onRef.current || peers.current.get(who)?.pc !== pc) return;
+      const p = insideRef.current.find((x) => x.uid === who);
+      if (!p || pairId !== `${sessionRef.current}_${p.session}`) return;
+      closePeer(who);
+      void offerTo(p, pairId);
+    });
     const flush = () => entry.pending.splice(0).forEach((c) => pc.addIceCandidate(c).catch(() => {}));
     return { pc, flush };
   };
@@ -261,6 +271,7 @@ export function useTableVoice(tableId: string | null, uid: string, active: boole
           session: String(x.session || ''),
           muted: x.muted === true,
         }));
+        insideRef.current = list;
         setInside(list);
         sync(list);
       }),

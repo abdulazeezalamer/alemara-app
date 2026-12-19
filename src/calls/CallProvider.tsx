@@ -18,6 +18,7 @@ import { toArabicDigits } from '../utils/memberLocations';
 import { getSharedAudioContext, installAudioUnlock, playEndTone, RingHandle, startRing } from './ringtone';
 import { IncomingCallScreen, InCallScreen } from './CallScreens';
 import { CallRecovery } from './reconnect';
+import { watchPair } from './meshWatch';
 import { stopAllMedia } from '../utils/mediaPlayback';
 import { MajlisSheet } from './MajlisSheet';
 import { CALL_FILTERS, FilterPipeline, saveFilterId, savedFilterId } from './videoFilter';
@@ -1180,9 +1181,13 @@ export const CallProvider: React.FC<{
     pc.onicecandidate = (e) => {
       if (e.candidate) hubSend({ t: 'mj:cand', to: remoteUid, pair: pairId, c: e.candidate.toJSON() });
     };
-    pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'failed') console.warn('[majlis] ICE failed with', remoteUid);
-    };
+    watchPair(pc, pairId.startsWith(`${sessionRef.current}_`), () => {
+      if (!inMajlisRef.current || peersRef.current.get(remoteUid)?.pc !== pc) return;
+      const p = participantsRef.current.find((x) => x.uid === remoteUid);
+      if (!p || pairId !== `${sessionRef.current}_${p.session}`) return;
+      closePeer(remoteUid);
+      void offerToOne(p, pairId);
+    });
     const flush = () => {
       entry.pending.splice(0).forEach((c) => pc.addIceCandidate(c).catch(() => {}));
     };

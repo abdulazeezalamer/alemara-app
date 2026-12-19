@@ -29,6 +29,8 @@ import {
 } from '../../radio/radioSync';
 import { compressForRadio, isRadioAudioFile, probeAudioDuration, radioMimeOf } from '../../radio/radioEncode';
 import { FloorSheet } from './FloorSheet';
+import { holdUpdate } from '../../utils/appUpdate';
+import { keepScreenOn, soundSeconds } from '../../utils/voiceGuard';
 
 /** "٣:٠٥" */
 export const clipTime = (sec: number) => {
@@ -70,13 +72,14 @@ const AddClip: React.FC<{ onDone: () => void }> = ({ onDone }) => {
 
   // Mic recording (max 10 minutes).
   const [recSec, setRecSec] = useState<number | null>(null);
-  const recRef = useRef<{ rec: MediaRecorder; stream: MediaStream; parts: Blob[]; start: number; timer: number; cancel: boolean } | null>(null);
+  const recRef = useRef<{ rec: MediaRecorder; stream: MediaStream; parts: Blob[]; start: number; timer: number; cancel: boolean; asked: boolean } | null>(null);
   useEffect(
     () => () => {
       abortRef.current?.abort();
       const r = recRef.current;
       if (r) {
         r.cancel = true;
+        r.asked = true;
         window.clearInterval(r.timer);
         if (r.rec.state !== 'inactive') r.rec.stop();
         r.stream.getTracks().forEach((t) => t.stop());
@@ -84,6 +87,17 @@ const AddClip: React.FC<{ onDone: () => void }> = ({ onDone }) => {
     },
     []
   );
+  // The screen went off or he left the app: stop here, so the length stays honest.
+  const recording = recSec != null;
+  useEffect(() => {
+    if (!recording) return;
+    const onHide = () => {
+      const r = recRef.current;
+      if (document.visibilityState === 'hidden' && r && r.rec.state !== 'inactive') r.rec.stop();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, [recording]);
 
   const pickFile = async (file: File) => {
     setError(null);
@@ -124,28 +138,59 @@ const AddClip: React.FC<{ onDone: () => void }> = ({ onDone }) => {
       MediaRecorder.isTypeSupported?.(t)
     );
     const rec = mime ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 96_000 }) : new MediaRecorder(stream);
-    const r = { rec, stream, parts: [] as Blob[], start: Date.now(), timer: 0, cancel: false };
+    const r = { rec, stream, parts: [] as Blob[], start: Date.now(), timer: 0, cancel: false, asked: false };
     recRef.current = r;
-    rec.ondataavailable = (e) => e.data.size > 0 && r.parts.push(e.data);
+    let heardMs = 0;
+    let lastPart = Date.now();
+    rec.ondataavailable = (e) => {
+      if (e.data.size === 0) return;
+      r.parts.push(e.data);
+      // A long gap = the phone was asleep, not recording.
+      const now = Date.now();
+      heardMs += Math.min(3000, now - lastPart);
+      lastPart = now;
+    };
+    const letScreenSleep = keepScreenOn();
+    holdUpdate((RADIO_MAX_SEC + 60) * 1000);
     rec.onstop = () => {
       window.clearInterval(r.timer);
+      letScreenSleep();
+      holdUpdate(0);
       stream.getTracks().forEach((t) => t.stop());
       recRef.current = null;
       setRecSec(null);
       if (r.cancel) return;
-      const durationSec = Math.min(RADIO_MAX_SEC, (Date.now() - r.start) / 1000);
+      // Not asked to stop = the phone stopped it: the clock can't be trusted.
+      const cut = !r.asked;
+      const durationSec = Math.min(RADIO_MAX_SEC, (cut ? heardMs : Date.now() - r.start) / 1000);
       if (durationSec < 1 || r.parts.length === 0) {
         setError('التسجيل قصير حيل');
         return;
       }
       const type = (rec.mimeType || mime || 'audio/webm').split(';')[0];
-      setDraft({ blob: new Blob(r.parts, { type }), mimeType: type, durationSec, name: '', recorded: true });
+      const blob = new Blob(r.parts, { type });
+      setDraft({ blob, mimeType: type, durationSec, name: '', recorded: true });
       setTitle('');
+      if (!cut) return;
+      holdUpdate(30 * 60_000);
+      setError('انقطع التسجيل لما طفت الشاشة أو طلعت من التطبيق. هذا اللي انسجل، سمّه وشغّله أو سجّل من جديد');
+      void soundSeconds(blob).then((real) => {
+        if (real > 0) setDraft((d) => (d?.blob === blob ? { ...d, durationSec: Math.min(RADIO_MAX_SEC, real) } : d));
+      });
     };
+    let lastTick = Date.now();
     r.timer = window.setInterval(() => {
+      // Frozen with no warning: same as the screen going off.
+      const frozen = Date.now() - lastTick > 4000;
+      lastTick = Date.now();
+      if (rec.state === 'inactive') return;
+      if (frozen) return rec.stop();
       const s = (Date.now() - r.start) / 1000;
       setRecSec(s);
-      if (s >= RADIO_MAX_SEC) rec.stop();
+      if (s >= RADIO_MAX_SEC) {
+        r.asked = true;
+        rec.stop();
+      }
     }, 250);
     rec.start(1000);
     setRecSec(0);
@@ -153,8 +198,10 @@ const AddClip: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   const stopRecording = (cancel: boolean) => {
     const r = recRef.current;
     if (!r) return;
+    if (r.rec.state === 'inactive') return;
     r.cancel = cancel;
-    if (r.rec.state !== 'inactive') r.rec.stop();
+    r.asked = true;
+    r.rec.stop();
   };
 
   const send = async () => {
@@ -191,6 +238,7 @@ const AddClip: React.FC<{ onDone: () => void }> = ({ onDone }) => {
         onProgress: setProgress,
         signal: ac.signal,
       });
+      holdUpdate(0);
       rememberRadioClip(mediaId, blob);
       await radio.addClip({ mediaId, title: name, durationSec: Math.max(1, Math.round(draft.durationSec)) });
       onDone();
@@ -266,7 +314,11 @@ const AddClip: React.FC<{ onDone: () => void }> = ({ onDone }) => {
             <span className="truncate">
               {draft.recorded ? '🎙 تسجيلك' : `📁 ${draft.name || 'ملف صوتي'}`} · {clipTime(draft.durationSec)}
             </span>
-            <button type="button" onClick={() => setDraft(null)} aria-label="غيّر المقطع" className="flex h-8 w-8 items-center justify-center rounded-lg">
+            <button type="button" onClick={() => {
+                setDraft(null);
+                setError(null);
+                holdUpdate(0);
+              }} aria-label="غيّر المقطع" className="flex h-8 w-8 items-center justify-center rounded-lg">
               <X className="h-4 w-4 text-[#D4AF37]" />
             </button>
           </div>
