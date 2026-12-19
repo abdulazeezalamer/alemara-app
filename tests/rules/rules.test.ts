@@ -488,6 +488,10 @@ await t('reads: no listing', assertFails(getDocs(query(collection(A, 'userReads'
 // stories
 const exp = Timestamp.fromMillis(Date.now() + 24 * 3600 * 1000);
 await t('story create', assertSucceeds(setDoc(doc(A, 'stories/st1'), { uid: 'alice', type: 'text', mediaRef: '', mimeType: '', text: 'هلا', bg: 'x', caption: '', durationSec: 5, createdAt: serverTimestamp(), expiresAt: exp })));
+const longStory = (durationSec: number) => ({ uid: 'alice', type: 'video', mediaRef: 'mx_long', mimeType: 'video/mp4', text: '', bg: '', caption: '', durationSec, createdAt: serverTimestamp(), expiresAt: exp });
+await t('story: a 40 second video', assertSucceeds(setDoc(doc(A, 'stories/st40'), longStory(40))));
+await t('story: over the limit fails', assertFails(setDoc(doc(A, 'stories/st60'), longStory(60))));
+await t('story: remove the 40 second one', assertSucceeds(deleteDoc(doc(A, 'stories/st40'))));
 await t('story for other fails', assertFails(setDoc(doc(B, 'stories/st2'), { uid: 'alice', type: 'text', mediaRef: '', text: 'x', bg: '', caption: '', createdAt: serverTimestamp(), expiresAt: exp })));
 await t('stories query', assertSucceeds(getDocs(query(collection(B, 'stories'), where('expiresAt', '>', Timestamp.now()), orderBy('expiresAt', 'asc'), limit(100)))));
 await t('pending no stories', assertFails(getDocs(query(collection(P, 'stories'), limit(10)))));

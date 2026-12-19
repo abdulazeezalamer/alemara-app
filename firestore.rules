@@ -1559,7 +1559,8 @@ service cloud.firestore {
         (incoming().type != 'text' || incoming().text.size() > 0) &&
         isValidString(incoming().bg, 0, 200) &&
         isValidString(incoming().caption, 0, 200) &&
-        (!('durationSec' in incoming()) || (incoming().durationSec is number && incoming().durationSec >= 0 && incoming().durationSec <= 31)) &&
+        // Same limit as the app (MAX_VIDEO_SEC = 40 in StoryComposer), plus one for rounding.
+        (!('durationSec' in incoming()) || (incoming().durationSec is number && incoming().durationSec >= 0 && incoming().durationSec <= 41)) &&
         incoming().createdAt == request.time &&
         incoming().expiresAt is timestamp &&
         incoming().expiresAt > request.time &&
