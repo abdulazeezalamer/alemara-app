@@ -23,6 +23,13 @@ async function latestBuild(): Promise<string | null> {
   }
 }
 
+/* A voice note being recorded (or one waiting for «أرسل / احذف») must not be lost to a reload.
+   It runs out by itself, so a forgotten one never keeps an old version on the phone. */
+let heldUntil = 0;
+export const holdUpdate = (forMs: number) => {
+  heldUntil = forMs > 0 ? Date.now() + forMs : 0;
+};
+
 function typing(): boolean {
   const el = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
   if (!el) return false;
@@ -96,7 +103,7 @@ export function useAppUpdate(busy: boolean) {
     const tryApply = () => {
       window.clearTimeout(retry);
       if (!pending || stopped) return;
-      if (busyRef.current || hubBusy() || typing() || document.visibilityState !== 'visible') {
+      if (busyRef.current || hubBusy() || typing() || Date.now() < heldUntil || document.visibilityState !== 'visible') {
         setWaiting(busyRef.current ? pending : null);
         retry = window.setTimeout(tryApply, BUSY_RETRY_MS);
         return;

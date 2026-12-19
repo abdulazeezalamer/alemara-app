@@ -75,6 +75,8 @@ import {
 } from '../types/diwaniya';
 import { formatRelativeArabic, formatTimeArabic } from '../utils/arabicTime';
 import { useLockBodyScroll, useViewport } from '../utils/viewport';
+import { holdUpdate } from '../utils/appUpdate';
+import { keepCutVoice, keepScreenOn, keptCutVoice, soundSeconds, type CutVoice } from '../utils/voiceGuard';
 import { cycleVoiceRate, pauseVoice, playVoice, registerVoice, seekVoice, stopVoice, useVoiceRate, useVoiceView } from '../utils/mediaPlayback';
 import {
   blobToDataUrl,
@@ -593,7 +595,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const recordChunksRef = useRef<Blob[]>([]);
   const recordStartRef = useRef<number>(0);
   const recordTimerRef = useRef<number | null>(null);
-  const cancelledRef = useRef<boolean>(false);
+  /** Why the recorder stops. null when it fires = the phone stopped it by itself (screen off, a call): same as 'cut'. */
+  const stopReasonRef = useRef<'send' | 'cancel' | 'cut' | null>(null);
+  /** Sound really received, in ms (the wall clock keeps going while a locked phone records nothing). */
+  const recordedMsRef = useRef(0);
+  const [cutVoice, setCutVoiceState] = useState<CutVoice | null>(keptCutVoice);
+  const setCutVoice = (v: CutVoice | null) => {
+    keepCutVoice(v);
+    setCutVoiceState(v);
+    holdUpdate(v ? 30 * 60_000 : 0);
+  };
   // The mic takes a moment to open; Delete/Send pressed meanwhile is remembered and done after.
   const startingRef = useRef(false);
   const stopAskRef = useRef<'send' | 'cancel' | null>(null);
@@ -1458,14 +1469,53 @@ export const ChatView: React.FC<ChatViewProps> = ({
     sendOtherFile(file);
   };
 
+  /** Uploads and sends a voice note. Goes through refs: the recorder's callback is made once. */
+  const sendVoiceNote = (blob: Blob, mimeType: string, durationSec: number) => {
+    runUploadRef.current?.(
+      { kind: 'voice', durationSec },
+      async (onProgress, signal) => {
+        const mediaId = await uploadChunkedVoiceAsset({ ownerUid: currentUid, mimeType, blob, onProgress, signal });
+        if (signal.aborted) throw new DOMException('cancelled', 'AbortError');
+        // The newest sender: it knows the reply and the chat as they are when Send is pressed.
+        await sendPayloadRef.current?.({
+          type: 'voice',
+          text: '',
+          mediaId,
+          voiceDurationSec: durationSec,
+          voiceMimeType: mimeType,
+          waveform: [],
+        });
+      },
+      () => sendVoiceNote(blob, mimeType, durationSec)
+    );
+  };
+
+  /** A recording the phone cut, waiting in this chat for «أرسل اللي انسجل» or «احذفه». */
+  const cutHere = cutVoice && cutVoice.uid === currentUid && cutVoice.threadId === activeThreadId ? cutVoice : null;
+
+  // The app went to the background (screen off, another app) while recording: stop here and ask on return.
+  useEffect(() => {
+    if (!recording) return;
+    const onHide = () => {
+      if (document.visibilityState !== 'hidden') return;
+      const r = mediaRecorderRef.current;
+      if (r && r.state === 'recording') {
+        stopReasonRef.current = 'cut';
+        r.stop();
+      }
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, [recording]);
+
   // Voice note (48kHz, Opus 64kbps / AAC 96kbps, chunked lossless storage up to 3 mins).
   // Press starts at once; lifting the finger keeps recording; the bar then has Delete and Send.
   const startVoiceRecording = async () => {
-    if (recording || sending || startingRef.current) return;
+    if (recording || sending || startingRef.current || cutHere) return;
     startingRef.current = true;
     stopAskRef.current = null;
     setErrorNote('');
-    cancelledRef.current = false;
+    stopReasonRef.current = null;
     // The bar shows at once; the mic itself takes a moment to open.
     setRecordSeconds(0);
     setRecording(true);
@@ -1514,12 +1564,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       recordChunksRef.current = [];
       recordStartRef.current = Date.now();
+      recordedMsRef.current = 0;
+      let lastChunkAt = Date.now();
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+        if (ev.data.size === 0) return;
+        recordChunksRef.current.push(ev.data);
+        // A long gap means the phone was asleep, not that it recorded all that time.
+        const now = Date.now();
+        recordedMsRef.current += Math.min(2000, now - lastChunkAt);
+        lastChunkAt = now;
       };
 
-      recorder.onstop = async () => {
+      const letScreenSleep = keepScreenOn();
+      holdUpdate(5 * 60_000);
+
+      recorder.onstop = () => {
+        letScreenSleep();
+        holdUpdate(0);
+        const reason = stopReasonRef.current ?? 'cut';
         stream.getTracks().forEach((t) => t.stop());
         if (recordTimerRef.current) {
           window.clearInterval(recordTimerRef.current);
@@ -1533,32 +1596,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
         setRecordSeconds(0);
         sendActivity(recordTargetRef.current, 'rec', false);
 
-        if (cancelledRef.current || durationSec < 1 || recordChunksRef.current.length === 0) {
-          if (!cancelledRef.current) setErrorNote('الفويس قصير مرة، سجّل مرة ثانية.');
+        if (reason === 'cancel') return;
+        if (recordChunksRef.current.length === 0) {
+          setErrorNote(reason === 'cut' ? 'انقطع التسجيل قبل ما ينسجل شي، سجّل مرة ثانية.' : 'الفويس قصير مرة، سجّل مرة ثانية.');
           return;
         }
 
         const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
         const blob = new Blob(recordChunksRef.current, { type: mimeType });
-        const sendVoice = () =>
-          runUploadRef.current?.(
-            { kind: 'voice', durationSec },
-            async (onProgress, signal) => {
-              const mediaId = await uploadChunkedVoiceAsset({ ownerUid: currentUid, mimeType, blob, onProgress, signal });
-              if (signal.aborted) throw new DOMException('cancelled', 'AbortError');
-              // The newest sender: it knows the reply and the chat as they are when Send is pressed.
-              await sendPayloadRef.current?.({
-                type: 'voice',
-                text: '',
-                mediaId,
-                voiceDurationSec: durationSec,
-                voiceMimeType: mimeType,
-                waveform: [],
-              });
-            },
-            sendVoice
-          );
-        sendVoice();
+        if (reason === 'send') {
+          sendVoiceNote(blob, mimeType, durationSec);
+          return;
+        }
+        // Cut by the phone: never sent by itself. He chooses, and sees how much was recorded.
+        const asSeconds = (s: number) => Math.min(VALIDATION_LIMITS.VOICE_MAX_SECONDS, Math.max(1, Math.round(s)));
+        const cut: CutVoice = {
+          uid: currentUid,
+          threadId: recordTargetRef.current || '',
+          blob,
+          mimeType,
+          durationSec: asSeconds(recordedMsRef.current / 1000),
+        };
+        setCutVoice(cut);
+        void soundSeconds(blob).then((real) => {
+          if (real > 0 && keptCutVoice() === cut) setCutVoice({ ...cut, durationSec: asSeconds(real) });
+        });
       };
 
       recorder.start(250);
@@ -1567,7 +1629,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
       // «فلان يسجّل…» for the others while I record (kept alive every 4 s below).
       recordTargetRef.current = activeThreadId;
       sendActivity(recordTargetRef.current, 'rec', true);
+      let lastTick = Date.now();
       recordTimerRef.current = window.setInterval(() => {
+        // The phone froze the app without telling it first: same as the screen going off.
+        const frozen = Date.now() - lastTick > 4000;
+        lastTick = Date.now();
+        if (frozen && mediaRecorderRef.current?.state === 'recording') {
+          stopReasonRef.current = 'cut';
+          mediaRecorderRef.current.stop();
+          return;
+        }
         const secs = Math.floor((Date.now() - recordStartRef.current) / 1000);
         setRecordSeconds(secs);
         if (secs > 0 && secs % 4 === 0) sendActivity(recordTargetRef.current, 'rec', true);
@@ -1575,13 +1646,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
           secs >= VALIDATION_LIMITS.VOICE_MAX_SECONDS &&
           mediaRecorderRef.current?.state === 'recording'
         ) {
+          stopReasonRef.current = 'send';
           mediaRecorderRef.current.stop();
         }
       }, 300);
       // Delete or Send was pressed while the mic was still opening.
       if (stopAskRef.current) {
-        cancelledRef.current = stopAskRef.current === 'cancel';
+        stopReasonRef.current = stopAskRef.current;
         stopAskRef.current = null;
+        recorder.stop();
+      } else if (document.visibilityState === 'hidden') {
+        // The screen went off while the mic was opening: nothing to keep.
+        stopReasonRef.current = 'cancel';
         recorder.stop();
       }
     } catch {
@@ -1593,18 +1669,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const stopVoiceRecording = (cancel = false) => {
-    cancelledRef.current = cancel;
     const r = mediaRecorderRef.current;
-    if (r && r.state === 'recording') r.stop();
+    if (r && r.state === 'recording') {
+      stopReasonRef.current = cancel ? 'cancel' : 'send';
+      r.stop();
+    }
     else if (startingRef.current) stopAskRef.current = cancel ? 'cancel' : 'send';
   };
 
   // Leaving the chat (or going back to the list) with a recording open: drop it, so the mic never stays on.
   useEffect(
     () => () => {
-      cancelledRef.current = true;
       const r = mediaRecorderRef.current;
-      if (r && r.state === 'recording') r.stop();
+      if (r && r.state === 'recording') {
+        stopReasonRef.current = 'cancel';
+        r.stop();
+      }
       else if (startingRef.current) stopAskRef.current = 'cancel';
     },
     [activeThreadId, view]
@@ -1928,7 +2008,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   /** The mic beside a friend's voice note: one tap records the reply to it. */
   const replyWithVoice = (msg: ChatMessage) => {
-    if (recording || sending || editingMsg) return;
+    if (recording || sending || editingMsg || cutHere) return;
     setReplyTo(msg);
     void startVoiceRecording();
   };
@@ -3118,7 +3198,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <VoiceSideButtons
                         messageId={msg.id}
                         isOwn={isOwn}
-                        micDisabled={recording || sending || Boolean(editingMsg)}
+                        micDisabled={recording || sending || Boolean(editingMsg) || Boolean(cutHere)}
                         onReply={() => replyWithVoice(msg)}
                       />
                     )}
@@ -3282,10 +3362,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
+            {/* The phone cut my recording: send what was recorded, or delete it */}
+            {cutHere && (
+              <div role="alert" className="chat-fade-in space-y-2.5 px-3 py-3">
+                <p className="flex items-center gap-2 text-[13.5px] font-bold text-[#F1E6D4]">
+                  <Microphone weight="duotone" color={GOLD} className="h-5 w-5 shrink-0" />
+                  <span>انقطع التسجيل لما طفت الشاشة أو طلعت من التطبيق</span>
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCutVoice(null);
+                      sendVoiceNote(cutHere.blob, cutHere.mimeType, cutHere.durationSec);
+                    }}
+                    style={{ background: GOLD_BUTTON_BG }}
+                    className="min-h-[46px] flex-1 rounded-full px-3 text-[14px] font-extrabold text-[#1A110B] transition-transform active:scale-95"
+                  >
+                    أرسل اللي انسجل (<span className="tabular-nums">{formatClockSec(cutHere.durationSec)}</span>)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCutVoice(null)}
+                    className="min-h-[46px] rounded-full border border-red-500/40 px-5 text-[14px] font-bold text-red-300 transition-transform active:scale-95"
+                  >
+                    احذفه
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Composer */}
             <form
               onSubmit={editingMsg ? handleSaveEdit : handleSendText}
-              className="flex items-center gap-2 px-2.5 py-2"
+              className={cutHere ? 'hidden' : 'flex items-center gap-2 px-2.5 py-2'}
             >
               <input
                 ref={imageInputRef}
