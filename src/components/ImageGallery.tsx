@@ -38,7 +38,9 @@ export const ImageGallery: React.FC<{
   onReply?: (msgId: string) => void;
   /** شي زيادة فوق أزرار تحت (جدار الذكريات: التفاعل والحذف) */
   extra?: (item: GalleryItem, close: () => void) => React.ReactNode;
-}> = ({ items, startIndex, onClose, onToast, onReply, extra }) => {
+  /** فوق وش يطلع (جدار الذكريات فوق ٩٠) */
+  zIndex?: number;
+}> = ({ items, startIndex, onClose, onToast, onReply, extra, zIndex }) => {
   const [index, setIndex] = useState(Math.max(0, Math.min(items.length - 1, startIndex)));
   const [srcs, setSrcs] = useState<Record<string, string | null>>(() =>
     Object.fromEntries(items.filter((i) => i.src).map((i) => [i.mediaId, i.src as string]))
@@ -323,8 +325,9 @@ export const ImageGallery: React.FC<{
     <SheetPortal>
       <div
         dir="rtl"
-        className="fixed inset-0 z-[80] flex flex-col"
+        className="fixed inset-0 flex flex-col"
         style={{
+          zIndex: zIndex ?? 80,
           background: `rgba(0,0,0,${entered ? pullFade : 0})`,
           transition: animating || !entered ? 'background 200ms ease-out' : 'none',
           fontFamily: "'Tajawal', 'Cairo', sans-serif",

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, GridFour, Plus, Trash, X } from '@phosphor-icons/react';
+import { ArrowLeft, ArrowRight, Crop, GridFour, Plus, Trash, X } from '@phosphor-icons/react';
 import {
   collection,
   deleteDoc,
@@ -22,6 +22,7 @@ import { SheetPortal } from './SheetPortal';
 import { ImageGallery, type GalleryItem } from './ImageGallery';
 import { createSafeId, deleteMediaAsset, fetchMediaDataUrl, prepareChatImage, uploadMediaAsset } from '../utils/media';
 import { MEMORIES_SEEN_KEY, announceMemory } from './memoryWallStore';
+import { DEFAULT_FOCUS, MAT_COLOR, detectFocus, photoStyle, type MemoryFocus } from './memoryFocus';
 
 /**
  * جدار الذكريات (١٩ ديسمبر، عزيز): ينفتح من البرواز اليمين بالديوانية.
@@ -45,6 +46,9 @@ const FRAMES: [number, number, number, number][] = [
   [79, 1329, 177, 189],
 ];
 const PER = FRAMES.length;
+const frameAspect = (i: number) => FRAMES[i][2] / FRAMES[i][3];
+/** المعاينة: الكبير، والطويل، والمربع */
+const PREVIEW = [0, 5, 7];
 const REACTIONS = ['❤️', '😂', '🔥', '👏'];
 
 export interface Memory {
@@ -58,6 +62,9 @@ export interface Memory {
   takenAt: number;
   createdAt: number;
   reactions: Record<string, string>;
+  fx: number;
+  fy: number;
+  fit: 'cover' | 'contain';
 }
 
 const toMemory = (d: QueryDocumentSnapshot): Memory => {
@@ -74,6 +81,9 @@ const toMemory = (d: QueryDocumentSnapshot): Memory => {
     takenAt: Number(x.takenAt) || 0,
     createdAt: ts && typeof ts.toMillis === 'function' ? ts.toMillis() : Date.now(),
     reactions: (x.reactions as Record<string, string>) || {},
+    fx: typeof x.fx === 'number' ? x.fx : 0.5,
+    fy: typeof x.fy === 'number' ? x.fy : 0.5,
+    fit: x.fit === 'contain' ? 'contain' : 'cover',
   };
 };
 
@@ -102,12 +112,12 @@ function useMediaSrc(mediaId: string | null): string | null {
   return src;
 }
 
-const FramePhoto: React.FC<{ m: Memory; onOpen: () => void }> = ({ m, onOpen }) => {
+const FramePhoto: React.FC<{ m: Memory; aspect: number; onOpen: () => void }> = ({ m, aspect, onOpen }) => {
   const src = useMediaSrc(m.mediaId);
   const count = Object.keys(m.reactions).length;
   return (
     <button type="button" onClick={onOpen} className="mem-in relative block h-full w-full overflow-hidden bg-[#2A1F16]" aria-label={m.caption || `ذكرى من ${m.name}`}>
-      {src ? <img src={src} alt="" className="h-full w-full object-cover" draggable={false} /> : <div className="h-full w-full animate-pulse bg-[#3A2C20]" />}
+      {src ? <img src={src} alt="" className="h-full w-full" style={photoStyle(m.w / m.h, aspect, m)} draggable={false} /> : <div className="h-full w-full animate-pulse bg-[#3A2C20]" />}
       {count > 0 && <span className="absolute bottom-0.5 left-0.5 rounded-full bg-black/60 px-1.5 text-[10px] font-bold leading-[16px] text-white">❤️ {toAr(count)}</span>}
     </button>
   );
@@ -117,9 +127,86 @@ const Thumb: React.FC<{ m: Memory; onOpen: () => void }> = ({ m, onOpen }) => {
   const src = useMediaSrc(m.mediaId);
   return (
     <button type="button" onClick={onOpen} className="relative aspect-square overflow-hidden rounded-xl bg-[#2A1F16]">
-      {src ? <img src={src} alt="" className="h-full w-full object-cover" /> : <div className="h-full w-full animate-pulse bg-[#3A2C20]" />}
+      {src ? <img src={src} alt="" className="h-full w-full" style={photoStyle(m.w / m.h, 1, m)} /> : <div className="h-full w-full animate-pulse bg-[#3A2C20]" />}
       {m.caption && <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 to-transparent px-1.5 pb-1 pt-3 text-right text-[10.5px] font-bold text-white">{m.caption}</span>}
     </button>
+  );
+};
+
+/**
+ * ضبط الصورة: الصورة كاملة وعليها دائرة تسحبها على الوجوه، وتحتها معاينة بثلاث براويز (الكبير والطويل والمربع)،
+ * و«مليانة / كاملة». النقطة اللي تنحفظ تنفع لكل البراويز لأن الصورة تتنقل بينها.
+ */
+const FocusEditor: React.FC<{
+  src: string;
+  aspect: number;
+  value: MemoryFocus;
+  onChange: (v: MemoryFocus) => void;
+  auto: 'busy' | 'done' | 'none' | null;
+  onAuto: () => void;
+}> = ({ src, aspect, value, onChange, auto, onAuto }) => {
+  const box = useRef<HTMLDivElement | null>(null);
+  const dragging = useRef(false);
+  const setFrom = (e: React.PointerEvent) => {
+    const r = box.current?.getBoundingClientRect();
+    if (!r) return;
+    const fx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const fy = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    onChange({ ...value, fx, fy, fit: 'cover' });
+  };
+  const cover = value.fit === 'cover';
+  return (
+    <div className="mb-3">
+      <div className="mx-auto flex max-h-[30vh] justify-center" style={{ aspectRatio: `${aspect}` }}>
+        <div
+          ref={box}
+          className="relative h-full max-h-[30vh] touch-none select-none overflow-hidden rounded-xl"
+          style={{ aspectRatio: `${aspect}`, maxWidth: '100%' }}
+          onPointerDown={(e) => {
+            dragging.current = true;
+            (e.target as Element).setPointerCapture?.(e.pointerId);
+            setFrom(e);
+          }}
+          onPointerMove={(e) => dragging.current && setFrom(e)}
+          onPointerUp={() => (dragging.current = false)}
+          onPointerCancel={() => (dragging.current = false)}
+        >
+          <img src={src} alt="" className="h-full w-full object-contain" draggable={false} />
+          {cover && (
+            <span
+              className="pointer-events-none absolute h-12 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-[#F3D98B] shadow-[0_0_0_2px_rgba(0,0,0,.55),0_0_14px_rgba(243,217,139,.7)]"
+              style={{ left: `${value.fx * 100}%`, top: `${value.fy * 100}%` }}
+            >
+              <span className="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#F3D98B]" />
+            </span>
+          )}
+        </div>
+      </div>
+      <p className="mt-1.5 text-center text-[11.5px] text-[#B9A590]">
+        {cover ? 'حط الدائرة على الوجوه، وشوف تحت كيف بتطلع بكل برواز' : 'الصورة بتطلع كاملة على ورق البرواز'}
+      </p>
+      <div className="mt-2 flex items-end justify-center gap-2.5" dir="ltr">
+        {PREVIEW.map((i) => {
+          const a = frameAspect(i);
+          return (
+            <div key={i} className="overflow-hidden rounded-md border-[3px] border-[#5A3A22] bg-[#2A1F16] shadow" style={{ height: 74, width: Math.round(74 * a) }}>
+              <img src={src} alt="" className="h-full w-full" style={photoStyle(aspect, a, value)} draggable={false} />
+            </div>
+          );
+        })}
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+        <button type="button" onClick={() => onChange({ ...value, fit: 'cover' })} className={`rounded-full px-3 py-1.5 text-[12px] font-bold ${cover ? 'bg-[#D4AF37] text-[#1A1206]' : 'bg-white/10'}`}>
+          مليانة
+        </button>
+        <button type="button" onClick={() => onChange({ ...value, fit: 'contain' })} className={`rounded-full px-3 py-1.5 text-[12px] font-bold ${!cover ? 'bg-[#D4AF37] text-[#1A1206]' : 'bg-white/10'}`} style={!cover ? undefined : { boxShadow: `inset 0 0 0 1px ${MAT_COLOR}55` }}>
+          كاملة
+        </button>
+        <button type="button" disabled={auto === 'busy'} onClick={onAuto} className="rounded-full bg-white/10 px-3 py-1.5 text-[12px] font-bold disabled:opacity-60">
+          {auto === 'busy' ? 'أدوّر الوجوه…' : auto === 'none' ? 'ما لقيت وجوه، حطها بإيدك' : '✨ على الوجوه'}
+        </button>
+      </div>
+    </div>
   );
 };
 
@@ -145,6 +232,14 @@ export const MemoryWall: React.FC<{
   const [date, setDate] = useState(todayIso());
   const [busy, setBusy] = useState<number | null>(null);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  const [focus, setFocus] = useState<MemoryFocus>(DEFAULT_FOCUS);
+  const [auto, setAuto] = useState<'busy' | 'done' | 'none' | null>(null);
+  /** يدّل إن العضو حرّك الدائرة بنفسه (فاللقط التلقائي ما يغطي عليه) */
+  const touched = useRef(false);
+  const autoRun = useRef(0);
+  /** ضبط صورة متعلقة (صاحبها أو المشرف) */
+  const [adjust, setAdjust] = useState<{ m: Memory; src: string } | null>(null);
+  const [adjustBusy, setAdjustBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const [entered, setEntered] = useState(false);
@@ -229,10 +324,63 @@ export const MemoryWall: React.FC<{
       setDraft(prepared);
       setCaption('');
       setDate(todayIso());
+      setFocus(DEFAULT_FOCUS);
+      touched.current = false;
+      void runAuto(prepared.dataUrl, false);
     } catch (e) {
       setToast(e instanceof Error ? e.message : 'ما قدرنا نفتح الصورة');
     }
   };
+  /** يلقط الوجوه ويحط الدائرة عليها (لو العضو ما حرّكها، أو ضغط الزر) */
+  const runAuto = async (src: string, force: boolean) => {
+    const run = ++autoRun.current;
+    setAuto('busy');
+    const r = await detectFocus(src);
+    if (run !== autoRun.current) return;
+    setAuto(r ? 'done' : 'none');
+    if (r && (force || !touched.current)) setFocus((f) => ({ ...f, fx: r.fx, fy: r.fy, fit: 'cover' }));
+  };
+  const changeFocus = (v: MemoryFocus) => {
+    touched.current = true;
+    setFocus(v);
+  };
+  const cleanFocus = (f: MemoryFocus): MemoryFocus => ({
+    fx: Math.round(Math.min(1, Math.max(0, f.fx)) * 1000) / 1000,
+    fy: Math.round(Math.min(1, Math.max(0, f.fy)) * 1000) / 1000,
+    fit: f.fit === 'contain' ? 'contain' : 'cover',
+  });
+  const openAdjust = async (m: Memory) => {
+    try {
+      const src = await fetchMediaDataUrl(m.mediaId);
+      if (!src) throw new Error('no src');
+      setFocus({ fx: m.fx, fy: m.fy, fit: m.fit });
+      touched.current = true;
+      setAuto(null);
+      setViewer(null);
+      setConfirmDel(null);
+      setAdjust({ m, src });
+    } catch {
+      setToast('ما قدرنا نفتح الصورة');
+    }
+  };
+  const saveAdjust = async () => {
+    if (!adjust || adjustBusy) return;
+    setAdjustBusy(true);
+    const f = cleanFocus(focus);
+    try {
+      await updateDoc(doc(db, 'memories', adjust.m.id), f);
+      const upd = (x: Memory) => (x.id === adjust.m.id ? { ...x, ...f } : x);
+      setOlder((o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { ...v, list: v.list.map(upd) }])));
+      setAll((a) => (a ? a.map(upd) : a));
+      setAdjust(null);
+      setToast('انضبطت الصورة 👌');
+    } catch {
+      setToast('ما انحفظ الضبط');
+    } finally {
+      setAdjustBusy(false);
+    }
+  };
+
   const save = async () => {
     if (!draft || busy !== null) return;
     setBusy(0);
@@ -254,6 +402,7 @@ export const MemoryWall: React.FC<{
         h: Math.max(1, Math.min(4096, Math.round(draft.height))),
         caption: caption.trim().slice(0, 80),
         takenAt: Number.isFinite(t) && t > 0 ? Math.round(t) : Date.now(),
+        ...cleanFocus(focus),
         createdAt: serverTimestamp(),
       });
       void announceMemory(memId);
@@ -369,7 +518,7 @@ export const MemoryWall: React.FC<{
                   style={{ left: `${((x - 1) / W) * 100}%`, top: `${((y - 1) / H) * 100}%`, width: `${((w + 2) / W) * 100}%`, height: `${((h + 2) / H) * 100}%` }}
                 >
                   {m ? (
-                    <FramePhoto key={m.id} m={m} onOpen={() => setViewer({ list: current!, index: i })} />
+                    <FramePhoto key={m.id} m={m} aspect={frameAspect(i)} onOpen={() => setViewer({ list: current!, index: i })} />
                   ) : current ? (
                     <button type="button" onClick={pick} className="flex h-full w-full flex-col items-center justify-center gap-0.5 text-[#8A7458] active:bg-black/5" aria-label="أضف ذكرى">
                       <Plus weight="bold" className="h-5 w-5" />
@@ -414,9 +563,9 @@ export const MemoryWall: React.FC<{
         {/* إضافة ذكرى */}
         {draft && (
           <div className="absolute inset-0 z-[96] flex items-end justify-center bg-black/60" onClick={() => busy === null && setDraft(null)}>
-            <div className="w-full max-w-md rounded-t-3xl border-t border-[#D4AF37]/40 bg-[#1B1410] p-4" style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }} onClick={(e) => e.stopPropagation()}>
+            <div className="max-h-[94%] w-full max-w-md overflow-y-auto rounded-t-3xl border-t border-[#D4AF37]/40 bg-[#1B1410] p-4" style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }} onClick={(e) => e.stopPropagation()}>
               <div className="mb-3 text-center text-base font-black text-[#F3D98B]">ذكرى جديدة 🖼️</div>
-              <img src={draft.dataUrl} alt="" className="mx-auto mb-3 max-h-[34vh] rounded-xl object-contain" />
+              <FocusEditor src={draft.dataUrl} aspect={draft.width / draft.height} value={focus} onChange={changeFocus} auto={auto} onAuto={() => void runAuto(draft.dataUrl, true)} />
               <input
                 value={caption}
                 onChange={(e) => setCaption(e.target.value.slice(0, 80))}
@@ -433,6 +582,31 @@ export const MemoryWall: React.FC<{
                   {busy !== null ? `يرفع… ${toAr(Math.round(busy * 100))}٪` : 'علّقها على الجدار'}
                 </button>
                 <button type="button" disabled={busy !== null} onClick={() => setDraft(null)} className="rounded-full bg-white/10 px-5 py-2.5 font-bold disabled:opacity-40">
+                  إلغاء
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ضبط صورة متعلقة */}
+        {adjust && (
+          <div className="absolute inset-0 z-[96] flex items-end justify-center bg-black/60" onClick={() => !adjustBusy && setAdjust(null)}>
+            <div className="max-h-[94%] w-full max-w-md overflow-y-auto rounded-t-3xl border-t border-[#D4AF37]/40 bg-[#1B1410] p-4" style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }} onClick={(e) => e.stopPropagation()}>
+              <div className="mb-3 text-center text-base font-black text-[#F3D98B]">اضبط الصورة</div>
+              <FocusEditor
+                src={adjust.src}
+                aspect={adjust.m.w / adjust.m.h}
+                value={focus}
+                onChange={changeFocus}
+                auto={auto}
+                onAuto={() => void runAuto(adjust.src, true)}
+              />
+              <div className="flex gap-2">
+                <button type="button" disabled={adjustBusy} onClick={() => void saveAdjust()} className="flex-1 rounded-full bg-[#D4AF37] py-2.5 font-black text-[#1A1206] disabled:opacity-60">
+                  {adjustBusy ? 'يحفظ…' : 'احفظ'}
+                </button>
+                <button type="button" disabled={adjustBusy} onClick={() => setAdjust(null)} className="rounded-full bg-white/10 px-5 py-2.5 font-bold disabled:opacity-40">
                   إلغاء
                 </button>
               </div>
@@ -471,6 +645,7 @@ export const MemoryWall: React.FC<{
           <ImageGallery
             items={galleryItems}
             startIndex={viewer.index}
+            zIndex={95}
             onClose={() => {
               setViewer(null);
               setConfirmDel(null);
@@ -484,6 +659,7 @@ export const MemoryWall: React.FC<{
               const canDel = m.uid === currentUid || isAdmin;
               return (
                 <div className="flex flex-wrap items-center justify-center gap-1.5 pb-1">
+                  {toast && <div className="w-full pb-1 text-center text-[12.5px] font-bold text-[#F3D98B]">{toast}</div>}
                   {counts.map(({ e, n }) => (
                     <button
                       key={e}
@@ -495,6 +671,11 @@ export const MemoryWall: React.FC<{
                       {n > 0 && <span className="text-[12px] font-bold text-white">{toAr(n)}</span>}
                     </button>
                   ))}
+                  {canDel && (
+                    <button type="button" onClick={() => void openAdjust(m)} className="flex h-9 items-center gap-1 rounded-full bg-white/10 px-3 text-[12.5px] font-bold text-white/85">
+                      <Crop weight="bold" className="h-4 w-4" /> اضبط
+                    </button>
+                  )}
                   {canDel &&
                     (confirmDel === m.id ? (
                       <button type="button" onClick={() => void remove(m, close)} className="flex h-9 items-center gap-1 rounded-full bg-[#9C2B1C] px-3 text-[12.5px] font-black text-white">
