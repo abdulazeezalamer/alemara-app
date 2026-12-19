@@ -12,6 +12,7 @@ export type HubStatus = 'off' | 'connecting' | 'open';
 
 const PING_MS = 25_000;
 const PONG_WAIT_MS = 8_000;
+const CONNECT_WAIT_MS = 12_000;
 
 function hubUrl(): string {
   const raw = ((import.meta.env.VITE_HUB_ENDPOINT as string | undefined) || (import.meta.env.VITE_PUSH_ENDPOINT as string | undefined) || '').trim();
@@ -109,17 +110,41 @@ function scheduleRetry() {
   retryTimer = window.setTimeout(() => void connect(), delay);
 }
 
+/** Each connection attempt has its number; an abandoned one that wakes up late does nothing. */
+let connectNo = 0;
+let connectAt = 0;
+let connectTimer = 0;
+
 async function connect() {
   if (!wanted || status !== 'off') return;
   const base = hubUrl();
   if (!base) return;
+  const no = ++connectNo;
+  connectAt = Date.now();
   setStatus('connecting');
+  // A network that swallows everything leaves this hanging with no error: give up and try again.
+  window.clearTimeout(connectTimer);
+  connectTimer = window.setTimeout(() => {
+    if (no !== connectNo || status !== 'connecting') return;
+    const sock = ws;
+    ws = null;
+    connectNo += 1;
+    clearTimers();
+    try {
+      sock?.close();
+    } catch {
+      // ignore
+    }
+    setStatus('off');
+    scheduleRetry();
+  }, CONNECT_WAIT_MS);
   let token: string | null = null;
   try {
     token = await tokenGetter();
   } catch {
     token = null;
   }
+  if (no !== connectNo) return;
   if (!wanted) return setStatus('off');
   if (!token) {
     setStatus('off');
@@ -247,6 +272,42 @@ function poke() {
     window.clearTimeout(retryTimer);
     void connect();
   }
+}
+
+/** Drops a dead line at once (its own close can take long without a network) and opens a new one. */
+function replaceLine() {
+  const sock = ws;
+  ws = null;
+  connectNo += 1;
+  clearTimers();
+  try {
+    sock?.close();
+  } catch {
+    // ignore
+  }
+  setStatus('off');
+  attempt = 0;
+  void connect();
+}
+
+/** A call lost its path: make sure quickly that this line is alive (it usually died with it). */
+export function hubCheck() {
+  if (!wanted) return;
+  if (status === 'connecting') {
+    if (Date.now() - connectAt > 6000) replaceLine();
+    return;
+  }
+  if (status === 'off') return poke();
+  const sock = ws;
+  try {
+    sock?.send('ping');
+  } catch {
+    // ignore
+  }
+  window.clearTimeout(pongTimer);
+  pongTimer = window.setTimeout(() => {
+    if (ws === sock) replaceLine();
+  }, 3000);
 }
 
 /** While a call or the majlis is on, the line stays open even with the app in the background. */

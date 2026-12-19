@@ -247,7 +247,7 @@ export const InCallScreen: React.FC<{
         : call.phase === 'connecting'
           ? 'يتصل…'
           : net.lost
-            ? `انقطع الاتصال عند ${call.peerName}…`
+            ? 'ضاع الخط، نرجّع الاتصال…'
             : formatCallDuration((now - (call.connectedAt || now)) / 1000);
 
   // Small diagnostics line: ICE / connection state, then the route once connected.

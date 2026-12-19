@@ -17,6 +17,7 @@ import { pushUrls, sendPush } from '../utils/push';
 import { toArabicDigits } from '../utils/memberLocations';
 import { getSharedAudioContext, installAudioUnlock, playEndTone, RingHandle, startRing } from './ringtone';
 import { IncomingCallScreen, InCallScreen } from './CallScreens';
+import { CallRecovery } from './reconnect';
 import { stopAllMedia } from '../utils/mediaPlayback';
 import { MajlisSheet } from './MajlisSheet';
 import { CALL_FILTERS, FilterPipeline, saveFilterId, savedFilterId } from './videoFilter';
@@ -63,7 +64,7 @@ export interface CallNetInfo {
   /** Addresses sent to / received from the other phone. */
   sent?: number;
   got?: number;
-  /** Mid-call: nothing from the other phone for a few seconds (his phone died, or no signal). */
+  /** Mid-call: the path is lost and both phones are looking for a new one (reconnect.ts). */
   lost?: boolean;
 }
 const EMPTY_NET: CallNetInfo = { ice: '', conn: '', route: '' };
@@ -225,6 +226,9 @@ export const CallProvider: React.FC<{
   const ringRef = useRef<RingHandle | null>(null);
   const ringTimerRef = useRef<number>(0);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const recoveryRef = useRef<CallRecovery | null>(null);
+  /** Calls this phone was in and ended: if the other one is still looking for me, tell it. */
+  const endedIdsRef = useRef<Set<string>>(new Set());
   const endCallRef = useRef<(note?: string | null) => void>(() => {});
   const [net, setNet] = useState<CallNetInfo>(EMPTY_NET);
   /** Addresses sent / received for this call (shown small under «يتصل…»). */
@@ -249,6 +253,8 @@ export const CallProvider: React.FC<{
 
   const teardownMedia = useCallback(() => {
     stopRing();
+    recoveryRef.current?.stop();
+    recoveryRef.current = null;
     window.clearTimeout(ringTimerRef.current);
     unsubsRef.current.forEach((u) => u());
     unsubsRef.current = [];
@@ -280,7 +286,10 @@ export const CallProvider: React.FC<{
       teardownMedia();
       const cur = callRef.current;
       if (!cur) return;
-      if (cur.phase === 'active' || cur.phase === 'connecting') playEndTone();
+      if (cur.phase === 'active' || cur.phase === 'connecting') {
+        endedIdsRef.current.add(cur.id);
+        playEndTone();
+      }
       setCall({ ...cur, phase: 'ended', endNote: note });
       window.setTimeout(() => {
         setCall((c) => (c && c.id === cur.id ? null : c));
@@ -342,46 +351,57 @@ export const CallProvider: React.FC<{
           readRoute(pc).then((route) => setNet((n) => ({ ...n, route })));
         }
       };
-      // The other phone went quiet mid-call (battery died, no signal): say so after 4 s,
-      // and end the call by itself if nothing comes back within 15 s.
+      // The path is lost mid-call (weak signal, WiFi ↔ 4G, his battery died): both phones look for a
+      // new one for a while, and only then does the call end.
       let lostTimer = 0;
-      let giveUpTimer = 0;
-      const clearLost = () => {
+      const recovery = new CallRecovery({
+        pc,
+        role: callRef.current?.role === 'callee' ? 'callee' : 'caller',
+        callId,
+        peerUid,
+        iceServers: getIceServers,
+        gathered,
+        flushCandidates,
+        onLost: (lost) => {
+          if (pcRef.current !== pc) return;
+          setNet((n) => ({ ...n, lost }));
+          if (!lost) readRoute(pc).then((route) => pcRef.current === pc && setNet((n) => ({ ...n, route })));
+        },
+        onGiveUp: () => {
+          if (pcRef.current === pc) endCallRef.current(`انقطع الاتصال عند ${callRef.current?.peerName || 'الطرف الثاني'}`);
+        },
+      });
+      recoveryRef.current = recovery;
+      const onFailed = () => {
+        if (pcRef.current !== pc) return;
         window.clearTimeout(lostTimer);
-        window.clearTimeout(giveUpTimer);
-        setNet((n) => (n.lost ? { ...n, lost: false } : n));
+        if (callRef.current?.phase === 'active') recovery.start();
+        else endCallRef.current('ما زبط الاتصال، جرّب مرة ثانية');
       };
       pc.oniceconnectionstatechange = () => {
         const st = pc.iceConnectionState;
         setNet((n) => ({ ...n, ice: st }));
         if (st === 'connected' || st === 'completed') {
-          clearLost();
+          window.clearTimeout(lostTimer);
+          recovery.done();
           markActive();
         } else if (st === 'disconnected' && callRef.current?.phase === 'active') {
+          // Often heals by itself within a moment.
           window.clearTimeout(lostTimer);
-          window.clearTimeout(giveUpTimer);
           lostTimer = window.setTimeout(() => {
-            if (pcRef.current === pc) setNet((n) => ({ ...n, lost: true }));
-          }, 4000);
-          giveUpTimer = window.setTimeout(() => {
-            if (pcRef.current === pc && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
-              endCallRef.current(`انقطع الاتصال عند ${callRef.current?.peerName || 'الطرف الثاني'}`);
-            }
-          }, 15000);
+            if (pcRef.current === pc && pc.iceConnectionState === 'disconnected') recovery.start();
+          }, 2000);
         } else if (st === 'failed') {
-          clearLost();
-          endCallRef.current(callRef.current?.phase === 'active' ? `انقطع الاتصال عند ${callRef.current?.peerName || 'الطرف الثاني'}` : 'ما زبط الاتصال، جرّب مرة ثانية');
+          onFailed();
         } else if (st === 'closed') {
           window.clearTimeout(lostTimer);
-          window.clearTimeout(giveUpTimer);
         }
       };
       pc.onconnectionstatechange = () => {
         const st = pc.connectionState;
         setNet((n) => ({ ...n, conn: st }));
         if (st === 'connected') markActive();
-        else if (st === 'failed')
-          endCallRef.current(callRef.current?.phase === 'active' ? `انقطع الاتصال عند ${callRef.current?.peerName || 'الطرف الثاني'}` : 'ما زبط الاتصال، جرّب مرة ثانية');
+        else if (st === 'failed') onFailed();
       };
       return pc;
     },
@@ -450,7 +470,8 @@ export const CallProvider: React.FC<{
         // My other phone (if any) stops ringing too.
         hubSend({ t: 'call:taken', to: currentUid, callId: cur.id });
       } else {
-        const dur = cur.connectedAt ? (Date.now() - cur.connectedAt) / 1000 : 0;
+        // Time spent looking for a lost path isn't talk time.
+        const dur = cur.connectedAt ? ((recoveryRef.current?.lostAt || Date.now()) - cur.connectedAt) / 1000 : 0;
         hubSend({ t: 'call:end', to: cur.peerUid, callId: cur.id });
         postCallLog(cur, cur.connectedAt ? 'done' : 'missed', dur);
       }
@@ -643,8 +664,12 @@ export const CallProvider: React.FC<{
         setSigStats((s) => ({ ...s, got: s.got + 1 }));
         const cand = d.c as RTCIceCandidateInit;
         const pc = pcRef.current;
-        if (pc && pc.remoteDescription) pc.addIceCandidate(cand).catch(() => {});
-        else pendingCandidatesRef.current.push(cand);
+        const keep = () => {
+          if (pendingCandidatesRef.current.length < 80) pendingCandidatesRef.current.push(cand);
+        };
+        // Refused = it belongs to a new path whose offer/answer is still on its way: kept until then.
+        if (pc && pc.remoteDescription) pc.addIceCandidate(cand).catch(keep);
+        else keep();
       }),
       onHub('call:decline', (d) => {
         const cur = mine(d);
@@ -706,6 +731,22 @@ export const CallProvider: React.FC<{
           console.warn('[calls] video answer not applied', e);
         }
       }),
+      /* ---- the path was lost: a new one for the same call (reconnect.ts) ---- */
+      ...(['call:rneed', 'call:roffer', 'call:ranswer'] as const).map((t) =>
+        onHub(t, (d) => {
+          const id = String(d.callId || '');
+          if (!mine(d)) {
+            // I hung up while he couldn't hear it. (My other phone, never in this call, says nothing.)
+            if (endedIdsRef.current.has(id)) hubSend({ t: 'call:end', to: String(d.from || ''), callId: id });
+            return;
+          }
+          const r = recoveryRef.current;
+          if (!r) return;
+          if (t === 'call:rneed') r.onNeed();
+          else if (t === 'call:roffer' && d.offer) r.onOffer(Number(d.n), d.offer as RTCSessionDescriptionInit);
+          else if (t === 'call:ranswer' && d.answer) void r.onAnswer(Number(d.n), d.answer as RTCSessionDescriptionInit);
+        })
+      ),
       // I answered (or declined) on my other phone.
       onHub('call:taken', (d) => {
         const cur = mine(d);
