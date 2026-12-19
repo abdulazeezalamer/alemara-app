@@ -798,6 +798,34 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t('shared game: admin deletes', assertSucceeds(deleteDoc(doc(BOSS, 'sharedGames/sg1'))));
 }
 
+// جدار الذكريات (memories)
+{
+  const BOSS = env.authenticatedContext('boss', tok).firestore();
+  const img = (owner: string) => ({ ownerUid: owner, kind: 'chat_image', mimeType: 'image/webp', dataUrl: 'r2file', r2Key: 'chat_image/0123456789abcdef0123456789abcdef0abc', size: 120000, createdAt: serverTimestamp() });
+  const mem = (uid: string, mediaId: string, extra: Record<string, unknown> = {}) => ({ uid, name: uid, mediaId, w: 1200, h: 900, caption: 'طلعة البر', takenAt: 1766000000000, createdAt: serverTimestamp(), ...extra });
+  await t('memory: photo uploaded', assertSucceeds(setDoc(doc(A, 'media/memimg1'), img('alice'))));
+  await t('memory: bob photo uploaded', assertSucceeds(setDoc(doc(B, 'media/memimg2'), img('bob'))));
+  await t('memory: member adds', assertSucceeds(setDoc(doc(A, 'memories/mem1'), mem('alice', 'memimg1'))));
+  await t("memory: someone else's photo denied", assertFails(setDoc(doc(A, 'memories/mem2'), mem('alice', 'memimg2'))));
+  await t('memory: as someone else denied', assertFails(setDoc(doc(A, 'memories/mem3'), mem('bob', 'memimg1'))));
+  await t('memory: long caption denied', assertFails(setDoc(doc(A, 'memories/mem4'), mem('alice', 'memimg1', { caption: 'x'.repeat(81) }))));
+  await t('memory: extra field denied', assertFails(setDoc(doc(A, 'memories/mem5'), mem('alice', 'memimg1', { pinned: true }))));
+  await t('memory: pending denied', assertFails(setDoc(doc(P, 'memories/mem6'), mem('pend', 'memimg1'))));
+  await t('memory: member lists', assertSucceeds(getDocs(query(collection(B, 'memories'), orderBy('createdAt', 'desc'), limit(9)))));
+  await t('memory: list without limit denied', assertFails(getDocs(query(collection(B, 'memories'), orderBy('createdAt', 'desc')))));
+  await t('memory: guest lists denied', assertFails(getDocs(query(collection(G, 'memories'), limit(9)))));
+  await t('memory: pending reads denied', assertFails(getDoc(doc(P, 'memories/mem1'))));
+  await t('memory: bob reacts', assertSucceeds(updateDoc(doc(B, 'memories/mem1'), { 'reactions.bob': '❤️' })));
+  await t("memory: bob sets alice's reaction denied", assertFails(updateDoc(doc(B, 'memories/mem1'), { 'reactions.alice': '😂' })));
+  await t('memory: bob edits caption denied', assertFails(updateDoc(doc(B, 'memories/mem1'), { caption: 'x' })));
+  await t('memory: owner edits caption denied', assertFails(updateDoc(doc(A, 'memories/mem1'), { caption: 'x' })));
+  await t('memory: bob removes his reaction', assertSucceeds(updateDoc(doc(B, 'memories/mem1'), { 'reactions.bob': deleteField() })));
+  await t("memory: bob deletes alice's denied", assertFails(deleteDoc(doc(B, 'memories/mem1'))));
+  await t('memory: owner deletes', assertSucceeds(deleteDoc(doc(A, 'memories/mem1'))));
+  await t('memory: re-add', assertSucceeds(setDoc(doc(A, 'memories/mem7'), mem('alice', 'memimg1'))));
+  await t('memory: admin deletes', assertSucceeds(deleteDoc(doc(BOSS, 'memories/mem7'))));
+}
+
 // game save backups (users/{uid}/gameSaves)
 {
   const gs = (extra: Record<string, unknown> = {}) => ({ key: '0A1B2C3D', system: 'snes', title: 'لعبة', slot: '1', state: 'H4sI', at: serverTimestamp(), ...extra });

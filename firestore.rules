@@ -1447,6 +1447,40 @@ service cloud.firestore {
       allow delete: if isValidId(gameId) && isAdmin();
     }
 
+    // جدار الذكريات (١٩ ديسمبر): أي عضو معتمد يضيف صورة (من R2، ملفه هو) مع كلمة وتاريخ.
+    // يقراها الأعضاء بس (مو الضيوف)، والتفاعل كل واحد يغيّر خانته بس، والحذف لصاحبها أو المشرف.
+    function isValidMemory(d) {
+      return d.keys().hasAll(['uid', 'name', 'mediaId', 'w', 'h', 'caption', 'takenAt', 'createdAt']) &&
+        d.keys().hasOnly(['uid', 'name', 'mediaId', 'w', 'h', 'caption', 'takenAt', 'createdAt', 'reactions']) &&
+        d.uid is string && d.name is string && d.name.size() <= 40 &&
+        d.mediaId is string && isValidId(d.mediaId) &&
+        d.w is int && d.w > 0 && d.w <= 4096 && d.h is int && d.h > 0 && d.h <= 4096 &&
+        d.caption is string && d.caption.size() <= 80 &&
+        d.takenAt is int && d.takenAt > 0 && d.takenAt < 4102444800000 &&
+        (!('reactions' in d) || (d.reactions is map && d.reactions.size() == 0));
+    }
+
+    function isValidMemoryReact() {
+      let before = existing().get('reactions', {});
+      let after = incoming().get('reactions', {});
+      return incoming().diff(existing()).affectedKeys().hasOnly(['reactions']) &&
+        after.diff(before).affectedKeys().hasOnly([request.auth.uid]) &&
+        (!(request.auth.uid in after) || (after[request.auth.uid] is string && after[request.auth.uid].size() <= 8));
+    }
+
+    match /memories/{memId} {
+      allow get: if isValidId(memId) && isApprovedMember();
+      allow list: if isApprovedMember() && request.query.limit <= 60;
+      allow create: if isValidId(memId) && isApprovedMember() && isValidMemory(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/media/$(incoming().mediaId)) &&
+        get(/databases/$(database)/documents/media/$(incoming().mediaId)).data.ownerUid == request.auth.uid &&
+        get(/databases/$(database)/documents/media/$(incoming().mediaId)).data.kind == 'chat_image';
+      allow update: if isValidId(memId) && isApprovedMember() && isValidMemoryReact();
+      allow delete: if isValidId(memId) && (isAdmin() || (isApprovedMember() && existing().uid == request.auth.uid));
+    }
+
     // 12. Media Assets & Voice Chunks
     match /media/{mediaId} {
       // Shared games are for approved members only (not guests).

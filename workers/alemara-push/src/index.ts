@@ -127,6 +127,7 @@ export default {
       if (url.pathname === '/hijri') return await handleHijri(req, env, claims, cors);
       if (url.pathname === '/family') return await handleFamily(req, env, claims, cors);
       if (url.pathname === '/poll') return await handlePollResult(req, env, claims, cors);
+      if (url.pathname === '/memory') return await handleMemoryAdded(req, env, claims, cors);
       return json({ error: 'not found' }, 404, cors);
     } catch (err) {
       console.error('request failed', err);
@@ -233,7 +234,7 @@ async function othersOnline(env: Env, uid: string): Promise<boolean> {
 const botId = () => `bot${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
 
 /** His message: in the group, or in his private chat with `uid` (thread row updated too). */
-async function writeBotMessage(env: Env, where: 'group' | 'dm', uid: string, text: string, face: BotFace | null, id = botId()) {
+async function writeBotMessage(env: Env, where: 'group' | 'dm', uid: string, text: string, face: BotFace | null, id = botId(), extra: Record<string, FsValue> = {}) {
   const base: Record<string, FsValue> = {
     senderUid: toValue(BOT_UID),
     senderName: toValue(BOT_NAME),
@@ -248,6 +249,7 @@ async function writeBotMessage(env: Env, where: 'group' | 'dm', uid: string, tex
     readBy: toValue([BOT_UID]),
   };
   if (face) base.botFace = toValue(face);
+  Object.assign(base, extra);
   const stamp = [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }];
   if (where === 'group') {
     base.senderAvatarKey = toValue(BOT_AVATAR);
@@ -572,6 +574,35 @@ async function handlePollResult(req: Request, env: Env, claims: Claims, cors: Re
     await writeBotMessage(env, 'group', '', text, voters.size ? 'party' : 'shrug', `botpoll_${id}`.slice(0, 120));
   } catch {
     // Already written by another phone's request (the id exists): fine.
+  }
+  await kvPut(env, doneKey, '1', 60 * 60 * 24 * 30);
+  return json({ ok: true }, 200, cors);
+}
+
+/* ============================== /memory ============================== */
+
+/**
+ * جدار الذكريات: اللي أضاف صورة يطلب هالمسار، والبوت يعلن بالقروب «أضاف فلان صورة جديدة…»
+ * مع `memoryId` (التطبيق يحط تحت الرسالة زر يفتح الجدار). مرة وحدة لكل صورة (رقم ثابت وعلامة KV).
+ * قراءة Firestore وحدة وكتابة وحدة.
+ */
+async function handleMemoryAdded(req: Request, env: Env, claims: Claims, cors: Record<string, string>) {
+  const caller = await loadCaller(env, claims);
+  if (!caller.approved) return json({ error: 'not a member' }, 403, cors);
+  const body = (await req.json().catch(() => null)) as { id?: unknown } | null;
+  const id = typeof body?.id === 'string' ? body.id : '';
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) return json({ error: 'id' }, 400, cors);
+  const doneKey = `mem:done:${id}`;
+  if (await kvGet(env, doneKey)) return json({ ok: true, already: true }, 200, cors);
+  const f = await getDoc(env, `memories/${id}`);
+  if (!f || f.uid !== claims.uid) return json({ error: 'not yours' }, 404, cors);
+  const name = clip(f.name, 40) || 'واحد من الربع';
+  const caption = clip(f.caption, 80);
+  const text = `🖼️ أضاف ${name} صورة جديدة في ألبوم العائلة${caption ? `: «${caption}»` : ''}\nلمشاهدتها اضغط هنا، أو اضغط على صورة عمي فرحان أبو عيسى في الديوانية.`;
+  try {
+    await writeBotMessage(env, 'group', '', text, 'love', `botmem_${id}`.slice(0, 120), { memoryId: toValue(id) });
+  } catch {
+    // Already written (the id exists): fine.
   }
   await kvPut(env, doneKey, '1', 60 * 60 * 24 * 30);
   return json({ ok: true }, 200, cors);
