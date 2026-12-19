@@ -705,3 +705,31 @@ select {
 /* المبخرة: the embers breathing */
 @keyframes mabkhara-ember { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 .mabkhara-ember { animation: mabkhara-ember 2.4s ease-in-out infinite; }
+
+/* بروازين الديوانية: ضو ذهبي يلف حول الإطار (النسب وجدار الذكريات، ١٩ ديسمبر) */
+.frame-glow {
+  position: absolute;
+  inset: -3px;
+  padding: 2px;
+  border-radius: 4px;
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0.85;
+}
+.frame-glow-run {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 250%;
+  height: 250%;
+  transform: translate(-50%, -50%);
+  background: conic-gradient(from 0deg, transparent 0 66%, rgba(255, 215, 106, 0.25) 76%, #ffd76a 88%, #fff6d0 94%, transparent 97%);
+  animation: frame-run 3.2s linear infinite;
+}
+.frame-glow-new { padding: 3px; opacity: 1; filter: drop-shadow(0 0 4px #ffd76a); }
+.frame-glow-new .frame-glow-run { animation-duration: 1.4s; }
+@keyframes frame-run { to { transform: translate(-50%, -50%) rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .frame-glow-run { animation-duration: 8s; } }

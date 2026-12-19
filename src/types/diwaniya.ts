@@ -348,6 +348,8 @@ export interface ChatMessage {
   videoThumb?: string;
   /** «بوت عبدالعزيز»: which reaction picture goes with his message (public/bot/r-<face>.webp). */
   botFace?: string;
+  /** جدار الذكريات: إعلان البوت عن صورة جديدة (تحته زر يفتح الجدار). */
+  memoryId?: string;
   fileName?: string;
   /** Location messages: the point and (optional) area name. */
   lat?: number;

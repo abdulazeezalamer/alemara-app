@@ -10,4 +10,5 @@ export const GamesViewLazy = lazyWithPreload(() => import('./components/GamesVie
 export const EventsViewLazy = lazyWithPreload(() => import('./components/EventsView').then((m) => ({ default: m.EventsView })));
 export const JamiaViewLazy = lazyWithPreload(() => import('./components/JamiaView').then((m) => ({ default: m.JamiaView })));
 export const AdminPanelLazy = lazyWithPreload(() => import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })));
+export const MemoryWallLazy = lazyWithPreload(() => import('./components/MemoryWall').then((m) => ({ default: m.MemoryWall })));
 export const FamilyTreeViewLazy = lazyWithPreload(() => import('./family/FamilyTreeView').then((m) => ({ default: m.FamilyTreeView })));

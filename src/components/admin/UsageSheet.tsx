@@ -42,6 +42,7 @@ const WRITE = '#E0674F';
 /** What each collection is, in the members' words. */
 const SECTION_NAMES: Record<string, string> = {
   groupMessages: 'رسايل الديوانية',
+  memories: 'جدار الذكريات',
   privateThreads: 'قائمة الخاص',
   'privateThreads/messages': 'رسايل الخاص',
   members: 'الأعضاء',

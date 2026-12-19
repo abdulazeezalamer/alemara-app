@@ -5,7 +5,8 @@ import { DiwaniyaAmbience } from './DiwaniyaAmbience';
 import { useDiwaniyaMood } from '../diwaniya/season';
 import { useHubLights } from '../realtime/hub';
 import { Bell, Coffee, Crown, FilmStrip, House, MapPin, Paperclip, Phone, SpeakerHigh, UserCircle, UserPlus, Users } from '@phosphor-icons/react';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { MEMORIES_SEEN_KEY, openMemoryWall, useMemoryWallOpen } from './memoryWallStore';
 import { db, handleFirestoreError, OperationType } from '../firebaseConfig';
 import { CanonicalStatusLocation, CharacterId, ChatMessage, DIWANIYA_CHARACTERS, DIWANIYA_ROOM_BG, DiwaniyaCharacterSlot, FamilyEvent, GUEST_SEAT_COORDS, GuestSession, JamiaCollection, Member, getStatusMeta } from '../types/diwaniya';
 import { DiwaniyaClock } from './DiwaniyaClock';
@@ -124,6 +125,30 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
   const [showProfileSheet, setShowProfileSheet] = useState(false);
   /** «نسب الإمارة» (members only, not guests). */
   const [showFamily, setShowFamily] = useState(false);
+  // جدار الذكريات: آخر ذكرى (قراءة وحدة)، عشان البرواز اليمين يلمع أقوى لو فيه جديد ما شفته
+  const [latestMemory, setLatestMemory] = useState(0);
+  const wallOpen = useMemoryWallOpen();
+  const canWall = !isGuest && currentMember?.approvalStatus === 'approved';
+  useEffect(() => {
+    if (!canWall) return;
+    return onSnapshot(
+      query(collection(db, 'memories'), orderBy('createdAt', 'desc'), limit(1)),
+      (snap) => {
+        const ts = snap.docs[0]?.data().createdAt as { toMillis?: () => number } | undefined;
+        setLatestMemory(ts && typeof ts.toMillis === 'function' ? ts.toMillis() : 0);
+      },
+      () => undefined
+    );
+  }, [canWall]);
+  const seenMemory = (() => {
+    void wallOpen; // re-read after the wall closes
+    try {
+      return Number(localStorage.getItem(MEMORIES_SEEN_KEY)) || 0;
+    } catch {
+      return 0;
+    }
+  })();
+  const newMemory = latestMemory > seenMemory + 1000;
   const [showNameEdit, setShowNameEdit] = useState(false);
   const [nameToast, setNameToast] = useState(false);
   useEffect(() => {
@@ -738,20 +763,22 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
         <DiwaniyaClock />
         <DiwaniyaTV members={members} visible={assetsReady} lightsOff={lights.off} poll={openPoll} onOpenPoll={onOpenGroupChat} />
 
-        {/* The two portraits on the back wall open «نسب الإمارة» (measured on diwaniya_bg.webp 1080×2341) */}
-        {!isGuest &&
-          currentMember?.approvalStatus === 'approved' &&
+        {/* The two portraits on the back wall (measured on diwaniya_bg.webp 1080×2341):
+            the left opens «نسب الإمارة», the right (عمي فرحان أبو عيسى) opens جدار الذكريات (١٩ ديسمبر).
+            Both have a golden light running round them; the right one runs brighter when there's a new memory. */}
+        {canWall &&
           [
-            { x: 265, w: 158 },
-            { x: 670, w: 158 },
+            { x: 265, w: 158, wall: false },
+            { x: 670, w: 158, wall: true },
           ].map((f) => (
             <button
               key={f.x}
               type="button"
-              aria-label="نسب الإمارة"
+              aria-label={f.wall ? 'جدار الذكريات' : 'نسب الإمارة'}
               onClick={() => {
                 lightHaptic();
-                setShowFamily(true);
+                if (f.wall) openMemoryWall();
+                else setShowFamily(true);
               }}
               className="chat-no-callout absolute rounded-[3px] focus:outline-none active:bg-[#D4AF37]/15"
               style={{
@@ -760,7 +787,12 @@ export const DiwaniyaRoom: React.FC<DiwaniyaRoomProps> = ({
                 width: `${(f.w / 1080) * 100}%`,
                 height: `${(213 / 2341) * 100}%`,
               }}
-            />
+            >
+              <span className={`frame-glow ${f.wall && newMemory ? 'frame-glow-new' : ''}`} aria-hidden>
+                <span className="frame-glow-run" />
+              </span>
+              {f.wall && newMemory && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-[#FFD76A] shadow-[0_0_6px_#FFD76A]" aria-hidden />}
+            </button>
           ))}
 
         {/* The majlis floor: prayer times, next event, notices, the جمعية box… */}

@@ -36,7 +36,9 @@ export const ImageGallery: React.FC<{
   onClose: () => void;
   onToast: (text: string) => void;
   onReply?: (msgId: string) => void;
-}> = ({ items, startIndex, onClose, onToast, onReply }) => {
+  /** شي زيادة فوق أزرار تحت (جدار الذكريات: التفاعل والحذف) */
+  extra?: (item: GalleryItem, close: () => void) => React.ReactNode;
+}> = ({ items, startIndex, onClose, onToast, onReply, extra }) => {
   const [index, setIndex] = useState(Math.max(0, Math.min(items.length - 1, startIndex)));
   const [srcs, setSrcs] = useState<Record<string, string | null>>(() =>
     Object.fromEntries(items.filter((i) => i.src).map((i) => [i.mediaId, i.src as string]))
@@ -371,9 +373,10 @@ export const ImageGallery: React.FC<{
 
         {/* Bottom: save, share, reply */}
         <div
-          className="absolute inset-x-0 bottom-0 z-10 flex items-center justify-center gap-2 bg-gradient-to-t from-black/80 to-transparent px-3 pb-[calc(env(safe-area-inset-bottom)+12px)] pt-8 transition-opacity duration-200"
+          className="absolute inset-x-0 bottom-0 z-10 flex flex-wrap items-center justify-center gap-2 bg-gradient-to-t from-black/80 to-transparent px-3 pb-[calc(env(safe-area-inset-bottom)+12px)] pt-8 transition-opacity duration-200"
           style={{ opacity: chrome && entered ? 1 : 0, pointerEvents: chrome ? 'auto' : 'none' }}
         >
+          {extra && <div className="w-full">{extra(item, close)}</div>}
           <button type="button" onClick={save} disabled={!src || !!busy} className="flex h-11 items-center gap-1.5 rounded-full bg-white/10 px-4 text-[13px] font-bold text-white disabled:opacity-50">
             <DownloadSimple weight="duotone" color="#F0CF7C" className="h-5 w-5" />
             حفظ

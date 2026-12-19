@@ -1,6 +1,7 @@
 import { hubOnline, hubStatus, onHubOnline, onHubStatus } from './realtime/hub';
 import { HandInviteBanner } from './games/hand/HandInviteBanner';
 import { TrixInviteBanner } from './games/trix/TrixInviteBanner';
+import { closeMemoryWall, useMemoryWallOpen } from './components/memoryWallStore';
 import { GameInviteBanner } from './games/GameInviteBanner';
 import { toGroupMessage } from './utils/systemMessages';
 import { SharedStickerHost } from './stickers/SharedStickerHost';
@@ -87,6 +88,7 @@ import {
   JamiaViewLazy as JamiaView,
   AdminPanelLazy as AdminPanel,
   FamilyTreeViewLazy,
+  MemoryWallLazy,
 } from './lazyParts';
 import { ChunkBoundary, preloadSoon } from './utils/lazyChunk';
 import type { MapPinRequest } from './components/MapView';
@@ -365,13 +367,14 @@ function DiwaniyaAppShell() {
     currentMember && (currentMember.approvalStatus === 'approved' || isAdmin)
   );
   const isActiveGuest = Boolean(!isApproved && currentGuest);
+  const memoryWallOpen = useMemoryWallOpen();
   const canEnterRoom = Boolean(user && (isApproved || isActiveGuest));
 
   // The map and the retro games are loaded only when opened: fetch them quietly once, a few seconds in,
   // so an update that lands meanwhile can't leave this app without them (utils/lazyChunk.tsx).
   useEffect(() => {
     if (!isApproved) return;
-    preloadSoon([GamesView, EventsView, JamiaView, FamilyTreeViewLazy, MapView, LocationPickerSheetLazy, RetroLauncherLazy, AdminPanel]);
+    preloadSoon([GamesView, EventsView, JamiaView, FamilyTreeViewLazy, MemoryWallLazy, MapView, LocationPickerSheetLazy, RetroLauncherLazy, AdminPanel]);
   }, [isApproved]);
 
   // 3. Real-time Presence & Privacy-Safe Approximate Location on Open
@@ -928,6 +931,15 @@ function DiwaniyaAppShell() {
             setActiveTab('games');
           }}
         />
+      )}
+
+      {/* جدار الذكريات: ينفتح من برواز الديوانية اليمين أو من زر رسالة البوت (للأعضاء بس) */}
+      {isApproved && user && memoryWallOpen && (
+        <ChunkBoundary>
+          <React.Suspense fallback={null}>
+            <MemoryWallLazy currentUid={user.uid} currentMember={currentMember} isAdmin={isAdmin} members={members} onClose={closeMemoryWall} />
+          </React.Suspense>
+        </ChunkBoundary>
       )}
 
       {isApproved && user && (

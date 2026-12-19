@@ -94,6 +94,7 @@ import { MediaViewer, MediaViewerItem } from './MediaViewer';
 import { MessageAction, MessageActionsOverlay, QUICK_REACTIONS } from './MessageActionsOverlay';
 import { PollCard, PollComposer, announcePollResult } from './Poll';
 import { ImageGallery, type GalleryItem } from './ImageGallery';
+import { openMemoryWall } from './memoryWallStore';
 import { ActivityStrip, OutgoingBubble, tinyThumb, type Activity, type ActivityKind, type OutgoingUpload } from './ChatActivity';
 import { SHEET_PANEL, SheetPortal } from './SheetPortal';
 import {
@@ -2809,6 +2810,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         })}
                   </p>
                   {link && <LinkPreviewCard href={link} own={isOwn} />}
+                  {msg.senderUid === BOT_UID && msg.memoryId && !isGuest && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openMemoryWall();
+                      }}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/15 py-2 text-[13.5px] font-black text-[#F3D98B] active:bg-[#D4AF37]/30"
+                    >
+                      🖼️ اضغط هنا وشوف الصورة
+                    </button>
+                  )}
                   {msg.senderUid === BOT_UID && <BotSpeakButton id={msg.id} text={msg.text} />}
                   </>
                 );
