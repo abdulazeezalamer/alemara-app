@@ -1451,13 +1451,28 @@ service cloud.firestore {
     // يقراها الأعضاء بس (مو الضيوف)، والتفاعل كل واحد يغيّر خانته بس، والحذف لصاحبها أو المشرف.
     function isValidMemory(d) {
       return d.keys().hasAll(['uid', 'name', 'mediaId', 'w', 'h', 'caption', 'takenAt', 'createdAt']) &&
-        d.keys().hasOnly(['uid', 'name', 'mediaId', 'w', 'h', 'caption', 'takenAt', 'createdAt', 'reactions']) &&
+        d.keys().hasOnly(['uid', 'name', 'mediaId', 'w', 'h', 'caption', 'takenAt', 'createdAt', 'reactions', 'fx', 'fy', 'fit']) &&
         d.uid is string && d.name is string && d.name.size() <= 40 &&
         d.mediaId is string && isValidId(d.mediaId) &&
         d.w is int && d.w > 0 && d.w <= 4096 && d.h is int && d.h > 0 && d.h <= 4096 &&
         d.caption is string && d.caption.size() <= 80 &&
         d.takenAt is int && d.takenAt > 0 && d.takenAt < 4102444800000 &&
-        (!('reactions' in d) || (d.reactions is map && d.reactions.size() == 0));
+        (!('reactions' in d) || (d.reactions is map && d.reactions.size() == 0)) &&
+        isValidMemoryFocus(d);
+    }
+
+    // نقطة الوجه بالصورة (fx، fy من ٠ لـ١) و«كاملة» (fit)، كلها اختيارية
+    function isValidMemoryFocus(d) {
+      return (!('fx' in d) || (d.fx is number && d.fx >= 0 && d.fx <= 1)) &&
+        (!('fy' in d) || (d.fy is number && d.fy >= 0 && d.fy <= 1)) &&
+        (!('fit' in d) || d.fit in ['cover', 'contain']);
+    }
+
+    // ضبط الصورة بعد ما تتعلق: صاحبها أو المشرف، والنقطة و«كاملة» بس
+    function isValidMemoryAdjust() {
+      return (isAdmin() || existing().uid == request.auth.uid) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fx', 'fy', 'fit']) &&
+        isValidMemoryFocus(incoming());
     }
 
     function isValidMemoryReact() {
@@ -1477,7 +1492,7 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/media/$(incoming().mediaId)) &&
         get(/databases/$(database)/documents/media/$(incoming().mediaId)).data.ownerUid == request.auth.uid &&
         get(/databases/$(database)/documents/media/$(incoming().mediaId)).data.kind == 'chat_image';
-      allow update: if isValidId(memId) && isApprovedMember() && isValidMemoryReact();
+      allow update: if isValidId(memId) && isApprovedMember() && (isValidMemoryReact() || isValidMemoryAdjust());
       allow delete: if isValidId(memId) && (isAdmin() || (isApprovedMember() && existing().uid == request.auth.uid));
     }
 

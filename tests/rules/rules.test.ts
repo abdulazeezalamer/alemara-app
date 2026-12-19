@@ -819,6 +819,15 @@ await t('pending cannot rename self', assertFails(updateDoc(doc(P, 'members/pend
   await t("memory: bob sets alice's reaction denied", assertFails(updateDoc(doc(B, 'memories/mem1'), { 'reactions.alice': '😂' })));
   await t('memory: bob edits caption denied', assertFails(updateDoc(doc(B, 'memories/mem1'), { caption: 'x' })));
   await t('memory: owner edits caption denied', assertFails(updateDoc(doc(A, 'memories/mem1'), { caption: 'x' })));
+  await t('memory: adds with focus', assertSucceeds(setDoc(doc(A, 'memories/mem8'), mem('alice', 'memimg1', { fx: 0.4, fy: 0.25, fit: 'cover' }))));
+  await t('memory: focus out of range denied', assertFails(setDoc(doc(A, 'memories/mem9'), mem('alice', 'memimg1', { fx: 1.5, fy: 0.2 }))));
+  await t('memory: bad fit denied', assertFails(setDoc(doc(A, 'memories/mem9'), mem('alice', 'memimg1', { fit: 'stretch' }))));
+  await t('memory: owner adjusts', assertSucceeds(updateDoc(doc(A, 'memories/mem1'), { fx: 0.3, fy: 0.2, fit: 'contain' })));
+  await t('memory: owner adjusts to 0 and 1', assertSucceeds(updateDoc(doc(A, 'memories/mem1'), { fx: 0, fy: 1, fit: 'cover' })));
+  await t('memory: admin adjusts', assertSucceeds(updateDoc(doc(BOSS, 'memories/mem1'), { fx: 0.5, fy: 0.5 })));
+  await t("memory: bob adjusts alice's denied", assertFails(updateDoc(doc(B, 'memories/mem1'), { fx: 0.1 })));
+  await t('memory: adjust out of range denied', assertFails(updateDoc(doc(A, 'memories/mem1'), { fy: -0.1 })));
+  await t('memory: adjust with caption denied', assertFails(updateDoc(doc(A, 'memories/mem1'), { fx: 0.2, caption: 'x' })));
   await t('memory: bob removes his reaction', assertSucceeds(updateDoc(doc(B, 'memories/mem1'), { 'reactions.bob': deleteField() })));
   await t("memory: bob deletes alice's denied", assertFails(deleteDoc(doc(B, 'memories/mem1'))));
   await t('memory: owner deletes', assertSucceeds(deleteDoc(doc(A, 'memories/mem1'))));
