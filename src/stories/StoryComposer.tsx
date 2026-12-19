@@ -4,6 +4,7 @@ import { SHEET_PANEL, SheetPortal } from '../components/SheetPortal';
 import {
   blobToDataUrl,
   compressVideoForStory,
+  isPortableVideo,
   isVideoFile,
   probeVideo,
   uploadChunkedBlobAsset,
@@ -14,9 +15,25 @@ import { VALIDATION_LIMITS } from '../types/diwaniya';
 import type { Story } from './StoriesProvider';
 import { STORY_BACKGROUNDS } from './StoriesProvider';
 import { textStorySize } from './StoryViewer';
+import { STORY_MAX_PARTS, STORY_PART_SEC, StoryStopped, StoryUnreadable, StoryVideoCutter, storyParts, type StoryPart } from './storyVideo';
+import { holdUpdate } from '../utils/appUpdate';
+import { keepScreenOn } from '../utils/voiceGuard';
 
 const FONT: React.CSSProperties = { fontFamily: "'Tajawal', 'Cairo', sans-serif" };
-const MAX_VIDEO_SEC = 40;
+/** The Firestore rule for stories (durationSec) has the same limit: change both together. */
+const MAX_VIDEO_SEC = STORY_PART_SEC;
+/** "٢:٠٥" */
+const clock = (sec: number) => {
+  const s = Math.max(0, Math.round(sec));
+  return `${toArabicDigits(Math.floor(s / 60))}:${toArabicDigits(String(s % 60).padStart(2, '0'))}`;
+};
+const partsWord = (n: number) => (n === 2 ? 'جزئين' : `${toArabicDigits(n)} أجزاء`);
+
+/** A video on its way: what is done stays done, so «كمّل» goes on from where it stopped. */
+interface VideoJob {
+  cutter: StoryVideoCutter | null;
+  items: (StoryPart & { out?: { blob: Blob; mimeType: string; durationSec: number }; mediaRef?: string; done?: boolean })[];
+}
 /** Story files live 24 h; R2 gets one more hour as a margin, then deletes them for good. */
 const STORY_FILE_TTL_SEC = 25 * 60 * 60;
 
@@ -69,7 +86,7 @@ async function compressStoryImage(file: File): Promise<{ blob: Blob; mimeType: s
 
 export const StoryComposer: React.FC<{
   currentUid: string;
-  onPublish: (data: Omit<Story, 'id' | 'uid' | 'createdAt' | 'expiresAt'>) => Promise<void>;
+  onPublish: (data: Omit<Story, 'id' | 'uid' | 'createdAt' | 'expiresAt'>, part?: { first: boolean; last: boolean }) => Promise<void>;
   onClose: () => void;
   toast: (t: string) => void;
 }> = ({ currentUid, onPublish, onClose, toast }) => {
@@ -78,6 +95,25 @@ export const StoryComposer: React.FC<{
   const [text, setText] = useState('');
   const [bg, setBg] = useState(STORY_BACKGROUNDS[0]);
   const [trimStart, setTrimStart] = useState(0);
+  /** A long video: all of it in parts, or 40 seconds only. */
+  const [inParts, setInParts] = useState(true);
+  const jobRef = useRef<VideoJob | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  /** Why the video stopped, and that «كمّل» can go on. */
+  const [stopped, setStopped] = useState('');
+  const dropJob = () => {
+    jobRef.current?.cutter?.dispose();
+    jobRef.current = null;
+    setStopped('');
+  };
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      jobRef.current?.cutter?.dispose();
+      jobRef.current = null;
+    },
+    []
+  );
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState('');
@@ -106,6 +142,8 @@ export const StoryComposer: React.FC<{
         setPreparing('نفحص المقطع…');
         const probe = await probeVideo(file);
         if (probe.playable && probe.duration > 0) {
+          dropJob();
+          setInParts(true);
           setTrimStart(0);
           setDraft({ kind: 'video', file, url: URL.createObjectURL(file), duration: probe.duration, converted: false });
           return;
@@ -122,6 +160,7 @@ export const StoryComposer: React.FC<{
         const converted = new File([out.blob], `story.${ext}`, { type: out.mimeType });
         const check = await probeVideo(converted);
         if (!check.playable) throw new Error('ما قدرنا نشغّل المقطع حتى بعد التحويل، جرّب مقطع ثاني');
+        dropJob();
         setTrimStart(0);
         setDraft({
           kind: 'video',
@@ -142,6 +181,115 @@ export const StoryComposer: React.FC<{
     } finally {
       setPreparing('');
       setPrepProgress(0);
+    }
+  };
+
+  const publishVideo = async (d: Extract<Draft, { kind: 'video' }>) => {
+    let job = jobRef.current;
+    if (!job) {
+      const long = d.duration > MAX_VIDEO_SEC + 0.5;
+      job = {
+        cutter: d.converted ? null : new StoryVideoCutter(d.file),
+        items: d.converted
+          ? [{ start: 0, secs: d.duration, out: { blob: d.file, mimeType: d.file.type || 'video/mp4', durationSec: Math.round(d.duration) } }]
+          : long
+            ? storyParts(d.duration, trimStart, inParts)
+            : [{ start: 0, secs: d.duration }],
+      };
+      jobRef.current = job;
+    }
+    const { cutter, items } = job;
+    // Still inside the tap: this is what lets the phone play it with sound.
+    if (cutter?.supported) cutter.prime();
+    setStopped('');
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const letScreenSleep = keepScreenOn();
+    holdUpdate(15 * 60_000);
+    const n = items.length;
+    const full = d.duration <= MAX_VIDEO_SEC + 0.5;
+    const asIs = () => ({ blob: d.file as Blob, mimeType: d.file.type || (isPortableVideo(d.file) ? 'video/mp4' : 'video/quicktime'), durationSec: Math.max(1, Math.round(d.duration)) });
+    try {
+      for (let i = 0; i < n; i += 1) {
+        const it = items[i];
+        if (it.done) continue;
+        const label = n > 1 ? `الجزء ${toArabicDigits(i + 1)} من ${toArabicDigits(n)}: ` : '';
+        const at = (f: number) => setProgress((i + f) / n);
+        if (!it.out && !it.mediaRef) {
+          if (!cutter?.supported) {
+            if (!full) throw new Error('جوالك ما يقدر يقص المقطع، اختر مقطع ما يزيد عن ٤٠ ثانية');
+            it.out = asIs();
+          } else {
+            const left = (f: number) => items.slice(i).reduce((s, x) => s + (x.out || x.done ? 0 : x.secs), 0) - it.secs * f;
+            setStage(`${label}نجهّز المقطع`);
+            try {
+              it.out = await cutter.cut(it, {
+                signal: ac.signal,
+                onProgress: (f) => {
+                  at(f * 0.7);
+                  setStage(`${label}نجهّز المقطع، باقي ${clock(left(f))}`);
+                },
+              });
+              // A short one that was already smaller goes up as it is.
+              if (full && isPortableVideo(d.file) && d.file.size < it.out.blob.size) it.out = asIs();
+            } catch (err) {
+              if (err instanceof DOMException && err.name === 'AbortError') throw err;
+              console.warn('[story] preparing failed', i, err);
+              if (err instanceof StoryStopped) {
+                throw new Error(
+                  document.visibilityState === 'hidden' || err.message === 'hidden'
+                    ? 'انقطع التجهيز لأن الشاشة طفت أو طلعت من التطبيق. خلّك هنا واضغط «كمّل»'
+                    : 'وقف المقطع وهو يتجهز، اضغط «كمّل»'
+                );
+              }
+              // It plays here, only preparing it failed: a short one can go up as it is.
+              if (full && !(err instanceof StoryUnreadable)) it.out = asIs();
+              else if (err instanceof StoryUnreadable) throw new Error('جوالك ما قدر يقرأ هالمقطع، جرّب مقطع ثاني');
+              else throw new Error('ما قدرنا نقص المقطع على هالجوال، جرّب مقطع ما يزيد عن ٤٠ ثانية');
+            }
+          }
+        }
+        const out = it.out!;
+        if (!it.mediaRef) {
+          setStage(`${label}نرفع…`);
+          it.mediaRef = await uploadChunkedBlobAsset({
+            ownerUid: currentUid,
+            kind: 'chat_video',
+            mimeType: out.mimeType,
+            blob: out.blob,
+            onProgress: (f) => at(0.7 + f * 0.3),
+            signal: ac.signal,
+            ttlSec: STORY_FILE_TTL_SEC,
+          });
+        }
+        await onPublish(
+          {
+            type: 'video',
+            mediaRef: it.mediaRef,
+            mimeType: out.mimeType,
+            text: '',
+            bg: '',
+            caption: i === 0 ? caption.trim() : '',
+            durationSec: Math.min(MAX_VIDEO_SEC, out.durationSec),
+          },
+          { first: i === 0, last: i === n - 1 }
+        );
+        it.done = true;
+        it.out = undefined;
+      }
+      return true;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setStopped('وقّفته. اضغط «كمّل» لو غيّرت رايك');
+        return false;
+      }
+      console.warn('[story] video failed', err);
+      setStopped(friendly(err, 'ما نزل الستوري، تأكد من النت واضغط «كمّل»'));
+      return false;
+    } finally {
+      abortRef.current = null;
+      letScreenSleep();
+      holdUpdate(0);
     }
   };
 
@@ -186,44 +334,7 @@ export const StoryComposer: React.FC<{
         }
         await onPublish({ type: 'image', mediaRef, mimeType, text: '', bg: '', caption: caption.trim(), durationSec: 6 });
       } else {
-        let out: { blob: Blob; mimeType: string; durationSec: number };
-        if (draft.converted) {
-          out = { blob: draft.file, mimeType: draft.file.type || 'video/mp4', durationSec: Math.round(draft.duration) };
-        } else {
-          setStage('نجهّز المقطع (٧٢٠p)…');
-          out = await compressVideoForStory(draft.file, {
-            startSec: draft.duration > MAX_VIDEO_SEC ? trimStart : 0,
-            maxSec: MAX_VIDEO_SEC,
-            onProgress: (f) => setProgress(f * 0.6),
-          });
-        }
-        setStage('نرفع…');
-        const base = draft.converted ? 0 : 0.6;
-        let mediaRef: string;
-        try {
-          mediaRef = await uploadChunkedBlobAsset({
-            ownerUid: currentUid,
-            kind: 'chat_video',
-            mimeType: out.mimeType,
-            blob: out.blob,
-            onProgress: (f) => setProgress(base + f * (1 - base)),
-            ttlSec: STORY_FILE_TTL_SEC,
-          });
-        } catch (err) {
-          console.warn('[story] video upload failed', err);
-          throw new Error(
-            friendly(err, out.blob.size > 9 * 1024 * 1024 ? 'المقطع كبير مرة وما انرفع، قصّره وجرّب' : 'ما انرفع المقطع، تأكد من النت وجرّب مرة ثانية')
-          );
-        }
-        await onPublish({
-          type: 'video',
-          mediaRef,
-          mimeType: out.mimeType,
-          text: '',
-          bg: '',
-          caption: caption.trim(),
-          durationSec: Math.min(MAX_VIDEO_SEC, out.durationSec || draft.duration),
-        });
+        if (!(await publishVideo(draft))) return;
       }
       onClose();
     } catch (err) {
@@ -298,7 +409,7 @@ export const StoryComposer: React.FC<{
                 )}
               </div>
             )}
-            <p className="mt-3 text-center text-[11.5px] text-[#8E7963]">يختفي بعد ٢٤ ساعة · المقطع لين ٤٠ ثانية</p>
+            <p className="mt-3 text-center text-[11.5px] text-[#8E7963]">يختفي بعد ٢٤ ساعة · المقطع الطويل ينزل على أجزاء، لين دقيقتين</p>
             {inputs}
           </div>
         </div>
@@ -308,13 +419,19 @@ export const StoryComposer: React.FC<{
 
   /* ---------- Step 2: edit + publish ---------- */
   const tooLong = draft.kind === 'video' && draft.duration > MAX_VIDEO_SEC + 0.5;
+  const span = STORY_PART_SEC * (inParts ? STORY_MAX_PARTS : 1);
+  const maxStart = draft.kind === 'video' ? Math.max(0, Math.floor(draft.duration - span)) : 0;
   return (
     <SheetPortal>
       <div dir="rtl" style={FONT} className="chat-fade-in fixed inset-0 z-[100] flex flex-col bg-black">
         <div className="flex items-center justify-between px-3 pt-[calc(env(safe-area-inset-top)+8px)]">
           <button
             type="button"
-            onClick={() => (busy ? undefined : setDraft(null))}
+            onClick={() => {
+              if (busy) return;
+              dropJob();
+              setDraft(null);
+            }}
             className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10"
             aria-label="رجوع"
           >
@@ -365,34 +482,77 @@ export const StoryComposer: React.FC<{
           {busy && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55">
               <span className="h-10 w-10 animate-spin rounded-full border-2 border-[#D4AF37] border-t-transparent" />
-              <p className="text-sm font-bold text-white">{stage}</p>
+              <p className="px-4 text-center text-sm font-bold tabular-nums text-white">{stage}</p>
               {progress > 0 && (
                 <div className="h-1.5 w-40 overflow-hidden rounded-full bg-white/20">
                   <div className="h-full bg-[#D4AF37]" style={{ width: `${Math.round(progress * 100)}%` }} />
                 </div>
+              )}
+              {draft.kind === 'video' && (
+                <>
+                  <p className="px-6 text-center text-[13px] text-[#F3D98B]">خلّك هنا ولا تقفل الجوال لين يخلص</p>
+                  <button
+                    type="button"
+                    onClick={() => abortRef.current?.abort()}
+                    className="min-h-[44px] rounded-full border border-white/40 px-6 text-[14px] font-bold text-white active:scale-95"
+                  >
+                    وقّف
+                  </button>
+                </>
               )}
             </div>
           )}
         </div>
 
         <div className="space-y-2.5 px-3 pb-[calc(env(safe-area-inset-bottom)+14px)]">
-          {tooLong && (
+          {tooLong && !jobRef.current && (
             <div className="rounded-2xl border border-[#D4AF37]/30 bg-[#1E130C] p-3">
-              <p className="text-[13px] font-bold text-[#F3D98B]">المقطع لازم ما يزيد عن ٤٠ ثانية — اختر من وين يبدأ:</p>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(0, Math.floor(draft.duration - MAX_VIDEO_SEC))}
-                step={1}
-                value={trimStart}
-                onChange={(e) => setTrimStart(Number(e.target.value))}
-                className="mt-2 w-full accent-[#D4AF37]"
-                dir="ltr"
-              />
-              <p className="text-[12px] text-[#B9A590]">
-                من {toArabicDigits(trimStart)} ثانية لين {toArabicDigits(trimStart + MAX_VIDEO_SEC)}
+              <p className="text-[13px] font-bold text-[#F3D98B]">المقطع طويل ({clock(draft.duration)}). كيف تبيه ينزل؟</p>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                {[true, false].map((all) => (
+                  <button
+                    key={String(all)}
+                    type="button"
+                    aria-pressed={inParts === all}
+                    onClick={() => {
+                      setInParts(all);
+                      setTrimStart(0);
+                    }}
+                    className={`min-h-[44px] rounded-xl border px-2 text-[13.5px] font-bold ${
+                      inParts === all ? 'border-[#D4AF37] bg-[#D4AF37] text-[#1A110B]' : 'border-[#D4AF37]/30 text-[#F3D98B]'
+                    }`}
+                  >
+                    {all ? `على ${partsWord(storyParts(draft.duration, 0, true).length)}` : '٤٠ ثانية بس'}
+                  </button>
+                ))}
+              </div>
+              {maxStart > 0 && (
+                <>
+                  <input
+                    type="range"
+                    aria-label="من وين يبدأ"
+                    min={0}
+                    max={maxStart}
+                    step={1}
+                    value={trimStart}
+                    onChange={(e) => setTrimStart(Number(e.target.value))}
+                    className="mt-3 w-full accent-[#D4AF37]"
+                    dir="ltr"
+                  />
+                  <p className="text-[12px] tabular-nums text-[#B9A590]">
+                    من {clock(trimStart)} لين {clock(Math.min(draft.duration, trimStart + span))}
+                  </p>
+                </>
+              )}
+              <p className="mt-1 text-[12px] text-[#B9A590]">
+                التجهيز ياخذ تقريباً {clock(Math.min(span, draft.duration))}، ولازم تخلّي التطبيق مفتوح
               </p>
             </div>
+          )}
+          {stopped && !busy && (
+            <p role="alert" className="rounded-2xl border border-red-500/40 bg-red-950/80 px-3 py-2.5 text-center text-[13px] font-bold text-red-100">
+              {stopped}
+            </p>
           )}
           <div className="flex items-center gap-2">
             {draft.kind !== 'text' && (
@@ -414,7 +574,7 @@ export const StoryComposer: React.FC<{
               }`}
             >
               <PaperPlaneRight weight="fill" className="h-5 w-5" />
-              نزّله
+              {stopped ? 'كمّل' : 'نزّله'}
             </button>
           </div>
         </div>

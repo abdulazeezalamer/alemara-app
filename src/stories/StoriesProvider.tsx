@@ -255,7 +255,7 @@ export const StoriesProvider: React.FC<{
   }, [openUidRequest?.nonce, enabled, stories.length > 0]);
 
   const publish = useCallback(
-    async (data: Omit<Story, 'id' | 'uid' | 'createdAt' | 'expiresAt'>) => {
+    async (data: Omit<Story, 'id' | 'uid' | 'createdAt' | 'expiresAt'>, part?: { first: boolean; last: boolean }) => {
       const id = createSafeId('st');
       await setDoc(doc(db, 'stories', id), {
         uid: currentUid,
@@ -269,14 +269,15 @@ export const StoriesProvider: React.FC<{
         createdAt: serverTimestamp(),
         expiresAt: Timestamp.fromMillis(Date.now() + STORY_TTL_MS),
       });
-      sendPush({
+      // A long video comes down as a few stories: one notification, one «نزل».
+      if (!part || part.first) sendPush({
         type: 'story',
         title: currentName,
         body: `${currentName} نزّل ستوري جديد`,
         url: pushUrls.story(currentUid),
         tag: `story-${currentUid}`,
       });
-      toast('نزل الستوري ✨');
+      if (!part || part.last) toast('نزل الستوري ✨');
     },
     [currentUid, currentName, toast]
   );
